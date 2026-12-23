@@ -1,0 +1,31 @@
+{
+    "name": "whatsapp-photo-downloader",
+    "version": "0.1.0-beta.1",
+    "description": "Local-first & Docker-ready WhatsApp Web photo collector, OCR/map location validator, and Google Drive/Sheets exporter",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/hayupushrank/whatsapp-photo-downloader.git"
+    },
+    "homepage": "https://github.com/hayupushrank/whatsapp-photo-downloader#readme",
+    "bugs": {
+        "url": "https://github.com/hayupushrank/whatsapp-photo-downloader/issues"
+    },
+    "main": "server.js",
+    "scripts": {
+        "start": "node server.js",
+        "build": "npm --prefix client run build",
+        "dev:client": "npm --prefix client run dev",
+        "install:client": "npm --prefix client install",
+        "install:browser": "npx playwright install chromium",
+        "test": "node --test test/*.test.js"
+    },
+    "engines": {
+        "node": ">=22.5.0"
+    },
+    "dependencies": {
+        "express": "^4.21.2",
+        "playwright": "^1.50.1",
+        "tesseract.js": "^7.0.0"
+    }
+}

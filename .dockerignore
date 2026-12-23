@@ -1,0 +1,22 @@
+# Dependencies & build output (built inside Docker)
+node_modules/
+client/node_modules/
+client/dist/
+
+# Local runtime state & user data (never bake into image!)
+data/
+wa_profile/
+output_batches/
+
+# Tests, docs & git metadata
+test/
+docs/
+.git/
+.github/
+.gitignore
+*.log
+.env
+.env.*
+!.env.example
+README.md
+CHANGELOG.md

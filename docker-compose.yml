@@ -1,0 +1,60 @@
+services:
+  wa-foto:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ghcr.io/hayupushrank/whatsapp-photo-downloader:latest
+    container_name: wa-drive-batcher
+    restart: unless-stopped
+    init: true
+    shm_size: 1gb
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      - TZ=${TZ:-Asia/Jakarta}
+      - HOST=0.0.0.0
+      - PORT=3000
+      - IN_DOCKER=true
+      - HEADLESS=true
+      - APP_PASSWORD=${APP_PASSWORD:-}
+      - WA_DATA_DIR=/app/data
+      - WA_PROFILE_DIR=/app/wa_profile
+      - WA_OUTPUT_DIR=/app/output_batches
+      - WA_TESSDATA_DIR=/opt/tessdata
+    volumes:
+      - ./data:/app/data
+      - ./wa_profile:/app/wa_profile
+      - "${HOST_OUTPUT_DIR:-./output_batches}:/app/output_batches"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # Optional Google Drive sync sidecar for headless Linux servers & NAS devices
+  # where Google Drive for Desktop cannot run.
+  # Start with: docker compose --profile rclone up -d
+  rclone-sync:
+    image: rclone/rclone:latest
+    container_name: wa-drive-batcher-rclone
+    profiles:
+      - rclone
+    restart: unless-stopped
+    depends_on:
+      - wa-foto
+    environment:
+      - TZ=${TZ:-Asia/Jakarta}
+      - RCLONE_REMOTE=${RCLONE_REMOTE:-gdrive:WA_Foto}
+      - RCLONE_INTERVAL_SEC=${RCLONE_INTERVAL_SEC:-60}
+    volumes:
+      - "${HOST_OUTPUT_DIR:-./output_batches}:/output_batches:ro"
+      - "${RCLONE_CONFIG_DIR:-./rclone}:/config/rclone"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        echo "Starting rclone copy loop to $${RCLONE_REMOTE} every $${RCLONE_INTERVAL_SEC}s..."
+        while true; do
+          rclone copy /output_batches "$${RCLONE_REMOTE}" --transfers 4 --checkers 8 --log-level NOTICE || true
+          sleep "$${RCLONE_INTERVAL_SEC}"
+        done

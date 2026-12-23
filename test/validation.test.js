@@ -1,0 +1,283 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('path');
+const fs = require('fs');
+const fsp = require('fs/promises');
+
+const { StateStorage } = require('../src/storage/StateStorage');
+const { resolveGroupOutputFolder } = require('../src/services/batcher');
+const { LocalDriveSyncUploader } = require('../src/services/driveUploader');
+const {
+    LocalOcrEngine,
+    parseWatermarkMetadata,
+    renderValidatedFolderName,
+    coordinateCacheKey,
+} = require('../src/services/photoValidator');
+const { WatcherController, createApp } = require('../server');
+const { makeTempDir, startTestServer, httpPostJson, makeFakePng } = require('./helpers');
+
+test('photoValidator: parses AUCMA GPS & Timemark printed address watermarks and renders KDKMP_{district}_{village}', () => {
+    const aucma = parseWatermarkMetadata(
+        'AUCMA\n19 Nov 2026 • 13:46:27 WIB\nGPS -6.763201, 108.442256\nAkurasi ±452 m • lokasi saat pengambilan\nAlamat belum tersedia'
+    );
+    assert.equal(aucma.lat, -6.763201);
+    assert.equal(aucma.lng, 108.442256);
+    assert.equal(aucma.accuracyMeters, 452);
+    assert.equal(aucma.captureTimestamp, '19 Nov 2026 13:46:27 WIB');
+    assert.equal(coordinateCacheKey(aucma.lat, aucma.lng), '-6.7632,108.4423');
+
+    const timemark = parseWatermarkMetadata(
+        '18:50 | 10 Desember 2026\nKamis\nJl. Kenari, Cicau, Kec. Cikarang Pusat,\nKabupaten Bekasi, Jawa Barat 17530'
+    );
+    assert.equal(timemark.lat, null);
+    assert.equal(timemark.district, 'Cikarang Pusat');
+    assert.equal(timemark.village, 'Cicau');
+    assert.equal(timemark.captureTimestamp, '10 Desember 2026 18:50');
+    assert.equal(
+        renderValidatedFolderName('KDKMP_{district}_{village}', {
+            district: timemark.district,
+            village: timemark.village,
+        }),
+        'KDKMP_CIKARANGPUSAT_CICAU'
+    );
+
+    assert.equal(
+        renderValidatedFolderName('KDKMP_{district}_{village}', {
+            district: 'Kec. Ciwaringin',
+            village: 'Desa Gintung Kidul',
+        }),
+        'KDKMP_CIWARINGIN_GINTUNGKIDUL'
+    );
+
+    const unmarked = parseWatermarkMetadata('Random photo without any GPS or address');
+    assert.equal(unmarked.lat, null);
+    assert.equal(unmarked.district, '');
+    assert.equal(unmarked.village, '');
+});
+
+test('photoValidator regression: LocalOcrEngine falls back to full-image scan when bottom crop has no GPS/address', async () => {
+    const calls = [];
+    const mockWorker = {
+        recognize: async (_buf, opts) => {
+            calls.push(opts || null);
+            // Bottom crop fails to read watermark, full image finds GPS
+            if (opts && opts.rectangle) {
+                return { data: { text: 'blurry bottom text' } };
+            }
+            return { data: { text: 'GPS: -6.668103, 108.379199' } };
+        },
+        terminate: async () => {},
+    };
+
+    const engine = new LocalOcrEngine({ workerFactory: async () => mockWorker });
+    const fakePng = makeFakePng(1000, 1000, 1024);
+    const res = await engine.extractWatermark(fakePng);
+
+    assert.equal(calls.length, 3);
+    assert.ok(calls[0] && calls[0].rectangle); // Bottom-crop pass first
+    assert.ok(calls[1] && calls[1].rectangle); // Top-crop pass second
+    assert.equal(calls[2], null); // Full-image fallback pass third!
+    assert.equal(res.lat, -6.668103);
+    assert.equal(res.lng, 108.379199);
+
+    await engine.terminate();
+});
+
+test('photo validation pipeline: OCR + cached reverse geocode -> validated/KDKMP_{district}_{village}, rich manifest.json, manual override & whitespace lat/lng guard', async () => {
+    const tmpDir = await makeTempDir('wa-validation-pipeline-test-');
+    const syncDir = path.join(tmpDir, 'Drive');
+    const dbPath = path.join(tmpDir, 'wa_foto.db');
+
+    const storage = new StateStorage(dbPath);
+    const bytesByMsg = {
+        'val-1': Buffer.from('aucma-gintung-photo-1'),
+        'val-2': Buffer.from('aucma-gintung-photo-2'),
+        'val-3': Buffer.from('timemark-cicau-photo-3'),
+        'val-4': Buffer.from('unmarked-photo-4'),
+    };
+
+    const mockExtractor = {
+        isOpen: () => true,
+        extractPhotoByMessageId: async (id) => ({
+            buffer: bytesByMsg[id],
+            mimeType: 'image/jpeg',
+            originalFilename: null,
+            isThumbnailFallback: false,
+        }),
+    };
+
+    const mockOcrEngine = {
+        extractWatermark: async (buf) => {
+            const s = buf.toString('utf8');
+            if (s === 'aucma-gintung-photo-1') {
+                return parseWatermarkMetadata(
+                    '22 Des 2026 - 15:47:20 WIB\nGPS: -6.668103, 108.379199\nAkurasi 2.1 m'
+                );
+            }
+            if (s === 'aucma-gintung-photo-2') {
+                return parseWatermarkMetadata(
+                    '22 Des 2026 - 15:48:05 WIB\nGPS: -6.668112, 108.379205\nAkurasi 3.0 m'
+                );
+            }
+            if (s === 'timemark-cicau-photo-3') {
+                return parseWatermarkMetadata(
+                    '18:50 | 10 Desember 2026\nJl. Kenari, Cicau, Kec. Cikarang Pusat, Kabupaten Bekasi, Jawa Barat 17530'
+                );
+            }
+            return parseWatermarkMetadata('no watermark here');
+        },
+        terminate: async () => {},
+    };
+
+    let geocodeNetworkCalls = 0;
+    const mockGeocodeFn = async ({ lat, lng, storage: st }) => {
+        const key = coordinateCacheKey(lat, lng);
+        const cached = st.getCachedGeocode(key);
+        if (cached) return { ...cached, fromCache: true };
+        geocodeNetworkCalls += 1;
+        const rec =
+            Math.abs(lat - -6.6681) < 0.01
+                ? {
+                      coordKey: key,
+                      lat,
+                      lng,
+                      district: 'Ciwaringin',
+                      village: 'Gintung Kidul',
+                      regency: 'Cirebon',
+                      province: 'Jawa Barat',
+                      displayName: 'Gintung Kidul, Ciwaringin, Cirebon',
+                      provider: 'nominatim+bigdatacloud',
+                  }
+                : {
+                      coordKey: key,
+                      lat,
+                      lng,
+                      district: 'Dukupuntang',
+                      village: 'Sindangjawa',
+                      regency: 'Cirebon',
+                      province: 'Jawa Barat',
+                      displayName: 'Sindangjawa, Dukupuntang, Cirebon',
+                      provider: 'nominatim+bigdatacloud',
+                  };
+        st.saveCachedGeocode(rec);
+        return { ...rec, fromCache: false };
+    };
+
+    const controller = new WatcherController({
+        storage,
+        extractorFactory: () => mockExtractor,
+        uploaderFactory: (s) => new LocalDriveSyncUploader(s.driveSyncFolder),
+        ocrEngine: mockOcrEngine,
+        geocodeFn: mockGeocodeFn,
+    });
+
+    await controller.init();
+    await storage.updateSettings({
+        groupName: 'Delivery KSM cirebon',
+        driveSyncFolder: syncDir,
+        mediaFilters: { minFileSizeKb: 0, minImageDimensionPx: 0 },
+        saveDelayMinMs: 300,
+        saveDelayMaxMs: 300,
+    });
+
+    const settings = storage.getSettings();
+    const groupDir = resolveGroupOutputFolder(settings.groups[0], syncDir);
+    const uploader = new LocalDriveSyncUploader(groupDir);
+    const ts = new Date(2026, 11, 22, 15, 54, 0).toISOString();
+    const groupCtx = { groupName: settings.groups[0].name, outputRoot: groupDir };
+
+    const p1 = await controller._processSinglePhotoMessage(
+        { messageId: 'val-1', sender: 'SS', senderNumber: '+62 813-1003-719', timestamp: ts, caption: 'KDKMP_Gintungkidul' },
+        uploader, settings, () => false, groupCtx
+    );
+    await controller._processSinglePhotoMessage(
+        { messageId: 'val-2', sender: 'SS', senderNumber: '+62 813-1003-719', timestamp: ts, caption: 'KDKMP_Gintungkidul' },
+        uploader, settings, () => false, groupCtx
+    );
+    await controller._processSinglePhotoMessage(
+        { messageId: 'val-3', sender: 'Krisna', senderNumber: '+62 851-5620-4595', timestamp: ts, caption: '' },
+        uploader, settings, () => false, groupCtx
+    );
+    const p4 = await controller._processSinglePhotoMessage(
+        { messageId: 'val-4', sender: 'Krisna', senderNumber: '+62 851-5620-4595', timestamp: ts, caption: '' },
+        uploader, settings, () => false, groupCtx
+    );
+    for (const b of storage.getBatches()) {
+        await storage.setBatchStatus(b.batchId, 'Done');
+    }
+
+    const srv = await startTestServer(createApp(controller));
+
+    try {
+        const runRes = await httpPostJson(srv.port, '/api/validation/run', {});
+        assert.equal(runRes.status, 200);
+        assert.equal(runRes.json.ok, true);
+        assert.equal(runRes.json.validatedCount, 3);
+        assert.equal(runRes.json.needsReviewCount, 1);
+        assert.equal(runRes.json.failedCount, 0);
+        assert.equal(geocodeNetworkCalls, 1);
+
+        const validatedRoot = storage.resolveValidatedRootDir();
+
+        const gintungDir = path.join(validatedRoot, 'KDKMP_CIWARINGIN_GINTUNGKIDUL');
+        const gintungManifest = JSON.parse(await fsp.readFile(path.join(gintungDir, 'manifest.json'), 'utf8'));
+        assert.equal(gintungManifest.totalPhotos, 2);
+        assert.equal(gintungManifest.district, 'Ciwaringin');
+        assert.equal(gintungManifest.village, 'Gintung Kidul');
+        assert.deepEqual(gintungManifest.whatsappGroups, ['Delivery KSM cirebon']);
+        assert.equal(gintungManifest.photos[0].senderName, 'SS');
+        assert.equal(gintungManifest.photos[0].senderNumber, '+62 813-1003-719');
+        assert.equal(gintungManifest.photos[0].whatsappGroupName, 'Delivery KSM cirebon');
+        assert.equal(gintungManifest.photos[0].photoUploadedAt, ts);
+        assert.equal(gintungManifest.photos[0].photoCapturedAt, '22 Des 2026 15:47:20 WIB');
+        assert.ok(gintungManifest.photos[0].photoDownloadedAt);
+        assert.ok(gintungManifest.photos[0].photoValidatedAt);
+        assert.equal(gintungManifest.photos[0].coordinates.lat, -6.668103);
+        assert.equal(gintungManifest.photos[0].coordinates.lng, 108.379199);
+
+        const cicauManifest = JSON.parse(
+            await fsp.readFile(path.join(validatedRoot, 'KDKMP_CIKARANGPUSAT_CICAU', 'manifest.json'), 'utf8')
+        );
+        assert.equal(cicauManifest.totalPhotos, 1);
+        assert.equal(cicauManifest.district, 'Cikarang Pusat');
+        assert.equal(cicauManifest.village, 'Cicau');
+
+        // Regression check: whitespace lat/lng must NOT be parsed as 0,0!
+        const badManual = await httpPostJson(srv.port, '/api/validation/manual', {
+            batchId: p4.batchId,
+            filename: p4.filename,
+            district: '',
+            village: '',
+            lat: '   ',
+            lng: '   ',
+        });
+        assert.equal(badManual.status, 400);
+
+        // Valid manual override via Lat/Lng moves from _needs_review -> KDKMP_DUKUPUNTANG_SINDANGJAWA
+        assert.equal(fs.existsSync(path.join(validatedRoot, '_needs_review', p4.filename)), true);
+        const manualRes = await httpPostJson(srv.port, '/api/validation/manual', {
+            batchId: p4.batchId,
+            filename: p4.filename,
+            lat: -6.763201,
+            lng: 108.442256,
+        });
+        assert.equal(manualRes.status, 200);
+        assert.equal(manualRes.json.validatedFolder, 'KDKMP_DUKUPUNTANG_SINDANGJAWA');
+        assert.equal(fs.existsSync(path.join(validatedRoot, '_needs_review')), false);
+        assert.equal(
+            fs.existsSync(path.join(validatedRoot, 'KDKMP_DUKUPUNTANG_SINDANGJAWA', p4.filename)),
+            true
+        );
+
+        assert.equal(
+            fs.existsSync(path.join(groupDir, storage.getBatchById(p1.batchId).folderName, p1.filename)),
+            true
+        );
+    } finally {
+        await srv.close();
+    }
+
+    await storage.flush();
+    storage.close();
+    await fsp.rm(tmpDir, { recursive: true, force: true });
+});

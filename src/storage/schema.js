@@ -1,0 +1,286 @@
+const fsp = require('fs/promises');
+const {
+    DEFAULT_MEDIA_FILTERS,
+    MAX_LOG_ENTRIES,
+    createEmptyState,
+    normalizeGroupsList,
+    normalizeGoogleSheetsSettings,
+    normalizeValidationSettings,
+} = require('./defaults');
+
+/**
+ * Initialize SQLite pragmas, core tables, and idempotent column migrations.
+ */
+function initializeSchema(db) {
+    db.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA foreign_keys = ON;
+        PRAGMA synchronous = NORMAL;
+
+        CREATE TABLE IF NOT EXISTS meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value_json TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS groups (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            output_folder TEXT NOT NULL DEFAULT '',
+            sort_order INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS batches (
+            batch_id TEXT PRIMARY KEY,
+            folder_name TEXT NOT NULL,
+            group_name TEXT NOT NULL DEFAULT '',
+            output_root TEXT,
+            sender TEXT NOT NULL DEFAULT '',
+            anchor_key TEXT NOT NULL DEFAULT '',
+            photo_count INTEGER NOT NULL DEFAULT 0,
+            first_timestamp TEXT NOT NULL DEFAULT '',
+            last_timestamp TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'Queued',
+            sort_order INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS photos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            batch_id TEXT NOT NULL REFERENCES batches(batch_id) ON DELETE CASCADE,
+            filename TEXT NOT NULL,
+            file_path TEXT NOT NULL DEFAULT '',
+            group_name TEXT NOT NULL DEFAULT '',
+            sender TEXT NOT NULL DEFAULT '',
+            sender_name TEXT NOT NULL DEFAULT '',
+            sender_number TEXT NOT NULL DEFAULT '',
+            timestamp TEXT NOT NULL DEFAULT '',
+            downloaded_at TEXT NOT NULL DEFAULT '',
+            caption TEXT NOT NULL DEFAULT '',
+            sha256 TEXT NOT NULL DEFAULT '',
+            message_id TEXT,
+            is_duplicate INTEGER NOT NULL DEFAULT 0,
+            duplicate_of TEXT,
+            drive_url TEXT,
+            drive_file_id TEXT,
+            sheet_exported_at TEXT,
+            sheet_row_key TEXT,
+            validation_status TEXT NOT NULL DEFAULT 'pending',
+            validated_at TEXT,
+            validated_folder TEXT,
+            validated_file_path TEXT,
+            photo_lat REAL,
+            photo_lng REAL,
+            photo_accuracy_m REAL,
+            photo_captured_at TEXT,
+            district TEXT,
+            village TEXT,
+            regency TEXT,
+            province TEXT,
+            validation_source TEXT,
+            validation_error TEXT,
+            ocr_text TEXT,
+            UNIQUE(batch_id, filename)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_photos_batch_id ON photos(batch_id);
+        CREATE INDEX IF NOT EXISTS idx_photos_sheet_exported ON photos(sheet_exported_at);
+        CREATE INDEX IF NOT EXISTS idx_photos_drive_url ON photos(drive_url);
+
+        CREATE TABLE IF NOT EXISTS hashes (
+            hash_key TEXT PRIMARY KEY,
+            batch_id TEXT,
+            group_name TEXT NOT NULL DEFAULT '',
+            folder_name TEXT NOT NULL DEFAULT '',
+            filename TEXT NOT NULL DEFAULT '',
+            sender TEXT NOT NULL DEFAULT '',
+            timestamp TEXT NOT NULL DEFAULT '',
+            saved_at TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS processed_messages (
+            message_id TEXT PRIMARY KEY,
+            sha256 TEXT,
+            batch_id TEXT,
+            folder_name TEXT,
+            filename TEXT,
+            is_duplicate INTEGER NOT NULL DEFAULT 0,
+            album_id TEXT,
+            skipped_filtered INTEGER NOT NULL DEFAULT 0,
+            reason TEXT,
+            group_name TEXT,
+            saved_at TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS albums (
+            album_id TEXT PRIMARY KEY,
+            total_photos INTEGER NOT NULL DEFAULT 0,
+            downloaded_count INTEGER NOT NULL DEFAULT 0,
+            completed INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS retry_queue (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL DEFAULT 'photo',
+            message_id TEXT,
+            album_id TEXT,
+            group_name TEXT NOT NULL DEFAULT '',
+            sender TEXT NOT NULL DEFAULT '',
+            sender_number TEXT,
+            timestamp TEXT NOT NULL DEFAULT '',
+            caption TEXT NOT NULL DEFAULT '',
+            estimated_count INTEGER NOT NULL DEFAULT 1,
+            plus_overlay_count INTEGER NOT NULL DEFAULT 0,
+            attempts INTEGER NOT NULL DEFAULT 1,
+            last_error TEXT NOT NULL DEFAULT '',
+            added_at TEXT NOT NULL DEFAULT '',
+            last_attempt_at TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'Queued'
+        );
+
+        CREATE TABLE IF NOT EXISTS stats (
+            key TEXT PRIMARY KEY,
+            value INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS geocode_cache (
+            coord_key TEXT PRIMARY KEY,
+            lat REAL NOT NULL,
+            lng REAL NOT NULL,
+            district TEXT NOT NULL DEFAULT '',
+            village TEXT NOT NULL DEFAULT '',
+            regency TEXT NOT NULL DEFAULT '',
+            province TEXT NOT NULL DEFAULT '',
+            display_name TEXT NOT NULL DEFAULT '',
+            provider TEXT NOT NULL DEFAULT '',
+            cached_at TEXT NOT NULL DEFAULT ''
+        );
+    `);
+
+    // Idempotent ALTER TABLE upgrades for pre-validation wa_foto.db files
+    const existingCols = new Set(db.prepare('PRAGMA table_info(photos)').all().map((c) => c.name));
+    const optionalColumns = [
+        ['sender_name', "TEXT NOT NULL DEFAULT ''"],
+        ['sender_number', "TEXT NOT NULL DEFAULT ''"],
+        ['downloaded_at', "TEXT NOT NULL DEFAULT ''"],
+        ['validation_status', "TEXT NOT NULL DEFAULT 'pending'"],
+        ['validated_at', 'TEXT'],
+        ['validated_folder', 'TEXT'],
+        ['validated_file_path', 'TEXT'],
+        ['photo_lat', 'REAL'],
+        ['photo_lng', 'REAL'],
+        ['photo_accuracy_m', 'REAL'],
+        ['photo_captured_at', 'TEXT'],
+        ['district', 'TEXT'],
+        ['village', 'TEXT'],
+        ['regency', 'TEXT'],
+        ['province', 'TEXT'],
+        ['validation_source', 'TEXT'],
+        ['validation_error', 'TEXT'],
+        ['ocr_text', 'TEXT'],
+    ];
+    for (const [col, def] of optionalColumns) {
+        if (!existingCols.has(col)) {
+            db.exec(`ALTER TABLE photos ADD COLUMN ${col} ${def}`);
+        }
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_photos_validation_status ON photos(validation_status)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_photos_validated_folder ON photos(validated_folder)');
+}
+
+async function tryReadJson(filePath) {
+    try {
+        const raw = await fsp.readFile(filePath, 'utf8');
+        if (!raw.trim()) return null;
+        return JSON.parse(raw);
+    } catch (err) {
+        if (err.code !== 'ENOENT') {
+            console.error(`[storage] Failed to read ${filePath}:`, err.message);
+        }
+        return null;
+    }
+}
+
+/**
+ * Hydrate a legacy `state.json` object into the normalized v3 state structure
+ * for one-time import into SQLite.
+ */
+function hydrateLegacyState(raw) {
+    const base = createEmptyState();
+    const batches = Array.isArray(raw.batches) ? raw.batches : [];
+    const totalAcrossBatches = batches.reduce((sum, b) => sum + (Number(b.photoCount) || 0), 0);
+    const dupTagged =
+        raw.stats?.duplicatesTagged !== undefined
+            ? Number(raw.stats.duplicatesTagged) || 0
+            : batches.reduce(
+                (sum, b) => sum + (Array.isArray(b.photos) ? b.photos.filter((p) => p.isDuplicate).length : 0),
+                0
+            );
+
+    const rawSettings = raw.settings && typeof raw.settings === 'object' ? raw.settings : {};
+    const normalizedGroups = normalizeGroupsList(rawSettings.groups, rawSettings.groupName);
+    const firstEnabled = normalizedGroups.find((g) => g.enabled) || normalizedGroups[0];
+
+    const mergedSettings = {
+        ...base.settings,
+        ...rawSettings,
+        groups: normalizedGroups,
+        groupName: firstEnabled ? firstEnabled.name : String(rawSettings.groupName || '').trim(),
+        mediaFilters: {
+            ...DEFAULT_MEDIA_FILTERS,
+            ...(rawSettings.mediaFilters && typeof rawSettings.mediaFilters === 'object'
+                ? rawSettings.mediaFilters
+                : {}),
+        },
+        googleSheets: normalizeGoogleSheetsSettings(rawSettings.googleSheets),
+        validation: normalizeValidationSettings(rawSettings.validation),
+    };
+
+    // Sanitize poisoned album records (completed: true with 0 totalPhotos)
+    const rawAlbums = raw.albums && typeof raw.albums === 'object' ? raw.albums : {};
+    const sanitizedAlbums = {};
+    for (const [albumId, rec] of Object.entries(rawAlbums)) {
+        if (rec && rec.completed && (!rec.totalPhotos || Number(rec.totalPhotos) <= 0)) {
+            continue;
+        }
+        sanitizedAlbums[albumId] = rec;
+    }
+
+    return {
+        version: 3,
+        settings: mergedSettings,
+        hashes: raw.hashes && typeof raw.hashes === 'object' ? raw.hashes : {},
+        processedMessageIds:
+            raw.processedMessageIds && typeof raw.processedMessageIds === 'object'
+                ? raw.processedMessageIds
+                : {},
+        albums: sanitizedAlbums,
+        batches,
+        retryQueue: Array.isArray(raw.retryQueue) ? raw.retryQueue : [],
+        logs: Array.isArray(raw.logs) ? raw.logs.slice(-MAX_LOG_ENTRIES) : [],
+        stats: {
+            totalSaved: Math.max(
+                Number(raw.stats?.totalSaved) || 0,
+                totalAcrossBatches,
+                Object.keys(raw.hashes || {}).length
+            ),
+            duplicatesTagged: dupTagged,
+            duplicatesSkipped: Number(raw.stats?.duplicatesSkipped) || 0,
+            filteredSkipped: Number(raw.stats?.filteredSkipped) || 0,
+            failedCount:
+                Number(raw.stats?.failedCount) || (Array.isArray(raw.retryQueue) ? raw.retryQueue.length : 0),
+        },
+        updatedAt: raw.updatedAt || new Date().toISOString(),
+    };
+}
+
+module.exports = {
+    initializeSchema,
+    tryReadJson,
+    hydrateLegacyState,
+};

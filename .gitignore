@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+client/node_modules/
+
+# Build output
+client/dist/
+
+# Local runtime state, SQLite database, logs, and OCR language cache
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/txt.log
+data/state.json
+data/state.json.*
+data/tessdata/
+
+# Persistent Playwright WhatsApp Web profile, rclone tokens & downloaded photo outputs
+wa_profile/
+output_batches/
+rclone/
+
+# OS & Editor noise
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.*
+!.env.example

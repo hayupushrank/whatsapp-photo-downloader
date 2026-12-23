@@ -1,0 +1,92 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { fetchStatus } from '../api';
+import type { LogEntry, WatcherSnapshot } from '../types';
+
+export type StreamHealth = 'connecting' | 'live' | 'polling' | 'offline';
+
+export function useWatcherStream(enabled = true) {
+    const [snapshot, setSnapshot] = useState<WatcherSnapshot | null>(null);
+    const [logs, setLogs] = useState<LogEntry[]>([]);
+    const [streamHealth, setStreamHealth] = useState<StreamHealth>('connecting');
+    const pollTimerRef = useRef<number | null>(null);
+
+    const stopPolling = useCallback(() => {
+        if (pollTimerRef.current !== null) {
+            window.clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
+        }
+    }, []);
+
+    const applySnapshot = useCallback((next: WatcherSnapshot) => {
+        setSnapshot(next);
+        if (Array.isArray(next.logs)) {
+            setLogs(next.logs.slice(-250));
+        }
+    }, []);
+
+    const refresh = useCallback(async () => {
+        try {
+            const data = await fetchStatus();
+            applySnapshot(data);
+            setStreamHealth((prev) => (prev === 'offline' ? 'polling' : prev));
+        } catch {
+            setStreamHealth('offline');
+        }
+    }, [applySnapshot]);
+
+    const startPolling = useCallback(() => {
+        if (pollTimerRef.current !== null) return;
+        pollTimerRef.current = window.setInterval(() => {
+            void refresh();
+        }, 3000);
+    }, [refresh]);
+
+    useEffect(() => {
+        if (!enabled) {
+            stopPolling();
+            return;
+        }
+
+        void refresh();
+
+        const es = new EventSource('/api/events');
+
+        es.onopen = () => {
+            setStreamHealth('live');
+            stopPolling();
+        };
+
+        es.addEventListener('snapshot', (ev: MessageEvent<string>) => {
+            try {
+                const parsed = JSON.parse(ev.data) as WatcherSnapshot;
+                applySnapshot(parsed);
+            } catch (err) {
+                console.error('Failed to parse SSE snapshot:', err);
+            }
+        });
+
+        es.addEventListener('log', (ev: MessageEvent<string>) => {
+            try {
+                const entry = JSON.parse(ev.data) as LogEntry;
+                setLogs((prev) => {
+                    const next = [...prev, entry];
+                    return next.length > 250 ? next.slice(-250) : next;
+                });
+            } catch (err) {
+                console.error('Failed to parse SSE log:', err);
+            }
+        });
+
+        es.onerror = () => {
+            setStreamHealth('polling');
+            startPolling();
+        };
+
+        return () => {
+            es.close();
+            stopPolling();
+        };
+    }, [applySnapshot, enabled, refresh, startPolling, stopPolling]);
+
+    return { snapshot, logs, streamHealth };
+}

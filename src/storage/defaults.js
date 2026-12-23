@@ -1,0 +1,162 @@
+const crypto = require('crypto');
+const { getDefaultPaths } = require('../utils/appPaths');
+const { DEFAULT_FOLDER_TEMPLATE, DEFAULT_FALLBACK_FOLDER_TEMPLATE } = require('../services/batcher');
+const { DEFAULT_VALIDATED_TEMPLATE } = require('../services/photoValidator');
+
+const DEFAULT_MEDIA_FILTERS = {
+    excludeLinkPreviews: true,
+    excludeStickers: true,
+    excludeEmojis: true,
+    excludeGifs: true,
+    excludeDocumentsAndAvatars: true,
+    requireMediaViewer: true,
+    minFileSizeKb: 15,
+    minImageDimensionPx: 200,
+};
+
+const DEFAULT_GOOGLE_SHEETS_SETTINGS = {
+    webAppUrl: '',
+    sheetName: 'WA Photos',
+    driveParentFolderId: '',
+    linkMode: 'both', // 'both' | 'drive' | 'local'
+};
+
+const DEFAULT_VALIDATION_SETTINGS = {
+    validatedFolder: '', // blank -> defaults to path.join(driveSyncFolder, 'validated')
+    folderTemplate: DEFAULT_VALIDATED_TEMPLATE,
+    autoValidateOnDownload: false,
+    googleMapsApiKey: '',
+    geminiApiKey: '',
+};
+
+const DEFAULT_SETTINGS = {
+    groupName: '',
+    groups: [],
+    driveSyncFolder: getDefaultPaths().outputDir,
+    batchMode: 'caption-fallback', // 'caption-fallback' | 'hybrid' | 'time-window' | 'anchor'
+    timeWindowMinutes: 10,
+    captionRegex: '\\bKDKMP_[A-Za-z0-9_-]+\\b',
+    folderTemplate: DEFAULT_FOLDER_TEMPLATE,
+    fallbackFolderTemplate: DEFAULT_FALLBACK_FOLDER_TEMPLATE,
+    mediaFilters: { ...DEFAULT_MEDIA_FILTERS },
+    googleSheets: { ...DEFAULT_GOOGLE_SHEETS_SETTINGS },
+    validation: { ...DEFAULT_VALIDATION_SETTINGS },
+    scrollDelayMinMs: 2000,
+    scrollDelayMaxMs: 4500,
+    saveDelayMinMs: 1200,
+    saveDelayMaxMs: 2500,
+    maxScrollStepsPerPass: 8,
+    scanFullHistory: true,
+    pollIntervalMs: 15000,
+};
+
+const MAX_LOG_ENTRIES = 500;
+
+function createEmptyState() {
+    return {
+        version: 3,
+        settings: {
+            ...DEFAULT_SETTINGS,
+            mediaFilters: { ...DEFAULT_MEDIA_FILTERS },
+            googleSheets: { ...DEFAULT_GOOGLE_SHEETS_SETTINGS },
+            validation: { ...DEFAULT_VALIDATION_SETTINGS },
+        },
+        hashes: {},
+        processedMessageIds: {},
+        albums: {},
+        batches: [],
+        retryQueue: [],
+        logs: [],
+        stats: {
+            totalSaved: 0,
+            duplicatesTagged: 0,
+            duplicatesSkipped: 0,
+            filteredSkipped: 0,
+            failedCount: 0,
+        },
+        updatedAt: new Date().toISOString(),
+    };
+}
+
+function normalizeGroupsList(rawGroups, fallbackGroupName = '') {
+    const seen = new Set();
+    const result = [];
+
+    if (Array.isArray(rawGroups)) {
+        for (const item of rawGroups) {
+            const name = String(typeof item === 'string' ? item : item?.name || '').trim();
+            if (!name) continue;
+            const key = name.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            result.push({
+                id: (item && typeof item === 'object' && item.id) || crypto.randomUUID(),
+                name,
+                enabled: item && typeof item === 'object' && item.enabled !== undefined ? Boolean(item.enabled) : true,
+                outputFolder:
+                    item && typeof item === 'object' ? String(item.outputFolder || '').trim() : '',
+            });
+        }
+    }
+
+    const legacyName = String(fallbackGroupName || '').trim();
+    if (result.length === 0 && legacyName) {
+        result.push({
+            id: crypto.randomUUID(),
+            name: legacyName,
+            enabled: true,
+            outputFolder: '',
+        });
+    }
+
+    return result;
+}
+
+function normalizeGoogleSheetsSettings(raw = {}, base = DEFAULT_GOOGLE_SHEETS_SETTINGS) {
+    const merged = {
+        ...DEFAULT_GOOGLE_SHEETS_SETTINGS,
+        ...(base && typeof base === 'object' ? base : {}),
+        ...(raw && typeof raw === 'object' ? raw : {}),
+    };
+    const linkMode = ['both', 'drive', 'local'].includes(merged.linkMode) ? merged.linkMode : 'both';
+    return {
+        webAppUrl: String(merged.webAppUrl || '').trim(),
+        sheetName: String(merged.sheetName || '').trim() || DEFAULT_GOOGLE_SHEETS_SETTINGS.sheetName,
+        driveParentFolderId: String(merged.driveParentFolderId || '').trim(),
+        linkMode,
+    };
+}
+
+function normalizeValidationSettings(raw = {}, base = DEFAULT_VALIDATION_SETTINGS) {
+    const merged = {
+        ...DEFAULT_VALIDATION_SETTINGS,
+        ...(base && typeof base === 'object' ? base : {}),
+        ...(raw && typeof raw === 'object' ? raw : {}),
+    };
+    const folderTemplate =
+        String(merged.folderTemplate || '').trim() || DEFAULT_VALIDATION_SETTINGS.folderTemplate;
+    return {
+        validatedFolder: String(merged.validatedFolder || '').trim(),
+        folderTemplate,
+        autoValidateOnDownload: Boolean(merged.autoValidateOnDownload),
+        googleMapsApiKey: String(merged.googleMapsApiKey || '').trim(),
+        geminiApiKey: String(merged.geminiApiKey || '').trim(),
+    };
+}
+
+function makePhotoRowKey(batchId, filename) {
+    return `${batchId}::${filename}`;
+}
+
+module.exports = {
+    DEFAULT_MEDIA_FILTERS,
+    DEFAULT_GOOGLE_SHEETS_SETTINGS,
+    DEFAULT_VALIDATION_SETTINGS,
+    DEFAULT_SETTINGS,
+    MAX_LOG_ENTRIES,
+    createEmptyState,
+    normalizeGroupsList,
+    normalizeGoogleSheetsSettings,
+    normalizeValidationSettings,
+    makePhotoRowKey,
+};
