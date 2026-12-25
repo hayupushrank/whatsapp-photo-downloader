@@ -275,6 +275,11 @@ export function SettingsDrawer({
                 saveDelayMinMs: Number(form.saveDelayMinMs),
                 saveDelayMaxMs: Number(form.saveDelayMaxMs),
                 scanFullHistory: Boolean(form.scanFullHistory),
+                browserChannel: form.browserChannel || 'auto',
+                autoStartOnBoot: Boolean(form.autoStartOnBoot),
+                logLevel: form.logLevel || 'info',
+                logRetentionDays: Number(form.logRetentionDays ?? 14),
+                maxRetryAttempts: Number(form.maxRetryAttempts ?? 5),
             });
             setDirty(false);
         } finally {
@@ -391,6 +396,11 @@ export function SettingsDrawer({
                                 saveDelayMinMs={form.saveDelayMinMs}
                                 saveDelayMaxMs={form.saveDelayMaxMs}
                                 scanFullHistory={form.scanFullHistory}
+                                browserChannel={form.browserChannel || 'auto'}
+                                autoStartOnBoot={Boolean(form.autoStartOnBoot)}
+                                logLevel={form.logLevel || 'info'}
+                                logRetentionDays={Number(form.logRetentionDays ?? 14)}
+                                maxRetryAttempts={Number(form.maxRetryAttempts ?? 5)}
                                 onChangeValidation={updateValidation}
                                 onBrowseFolder={(targetKey, initialPath, title, applyPath) =>
                                     void handleBrowseFolder(targetKey, initialPath, title, applyPath)
@@ -406,6 +416,18 @@ export function SettingsDrawer({
                                 onChangeScanFullHistory={(val) =>
                                     updateField('scanFullHistory', val)
                                 }
+                                onChangeBrowserChannel={(val) => updateField('browserChannel', val)}
+                                onChangeAutoStartOnBoot={(val) =>
+                                    updateField('autoStartOnBoot', val)
+                                }
+                                onChangeLogLevel={(val) => updateField('logLevel', val)}
+                                onChangeLogRetentionDays={(val) =>
+                                    updateField('logRetentionDays', val)
+                                }
+                                onChangeMaxRetryAttempts={(val) =>
+                                    updateField('maxRetryAttempts', val)
+                                }
+                                onNotify={onNotify}
                             />
                         </Stack>
 

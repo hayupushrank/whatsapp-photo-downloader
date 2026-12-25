@@ -48,6 +48,11 @@ const DEFAULT_SETTINGS = {
     maxScrollStepsPerPass: 8,
     scanFullHistory: true,
     pollIntervalMs: 15000,
+    browserChannel: 'auto', // 'auto' | 'chromium' | 'chrome' | 'msedge'
+    autoStartOnBoot: false,
+    logLevel: 'info', // 'debug' | 'info' | 'warn' | 'error'
+    logRetentionDays: 14,
+    maxRetryAttempts: 5,
 };
 
 const MAX_LOG_ENTRIES = 500;

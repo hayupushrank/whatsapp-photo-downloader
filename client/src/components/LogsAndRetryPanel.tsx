@@ -14,9 +14,19 @@ import {
     Box,
     Button,
     Chip,
+    Collapse,
+    Dialog,
+    DialogActions,
+    DialogContent,
+    DialogContentText,
+    DialogTitle,
+    FormControl,
     FormControlLabel,
     InputAdornment,
+    InputLabel,
+    MenuItem,
     Paper,
+    Select,
     Stack,
     Switch,
     Tab,
@@ -35,9 +45,12 @@ import {
 } from '@mui/material';
 import ClearAllIcon from '@mui/icons-material/ClearAll';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
+import DeleteSweepOutlinedIcon from '@mui/icons-material/DeleteSweepOutlined';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
+import DownloadOutlinedIcon from '@mui/icons-material/DownloadOutlined';
 import ReplayIcon from '@mui/icons-material/Replay';
 import SearchIcon from '@mui/icons-material/Search';
+import { getLogDownloadUrl } from '../api';
 import { MONO_FONT } from '../theme';
 import { formatShortTime } from '../utils/formatters';
 import type { LogEntry, LogLevel, RetryItem } from '../types';
@@ -48,6 +61,7 @@ interface LogsAndRetryPanelProps {
     isRetrying: boolean;
     onRetryOne: (id: string) => void;
     onDismissOne: (id: string) => void;
+    onClearRetryQueue: (mode: 'all' | 'permanent') => void;
     onClearLogs: () => void;
     onOpenLogFile: () => void;
 }
@@ -60,8 +74,32 @@ function getLogLevelColor(level: LogLevel): string {
             return 'warning.main';
         case 'error':
             return 'error.main';
+        case 'debug':
+            return 'text.secondary';
         default:
             return 'info.main';
+    }
+}
+
+function getCategoryChipProps(category?: string): {
+    label: string;
+    color: 'default' | 'warning' | 'error' | 'info' | 'secondary';
+} {
+    switch (String(category || '').toUpperCase()) {
+        case 'DOM_UNMOUNTED':
+            return { label: 'DOM Unmounted', color: 'info' };
+        case 'MEDIA_VIEWER':
+            return { label: 'Media Viewer', color: 'secondary' };
+        case 'TIMEOUT':
+            return { label: 'Timeout', color: 'warning' };
+        case 'NETWORK':
+            return { label: 'Network', color: 'warning' };
+        case 'BROWSER_CLOSED':
+            return { label: 'Browser Closed', color: 'warning' };
+        case 'PERMANENT':
+            return { label: 'Permanent', color: 'error' };
+        default:
+            return { label: 'Error', color: 'default' };
     }
 }
 
@@ -70,9 +108,10 @@ const retryColumnHelper = createColumnHelper<RetryItem>();
 const LOG_LEVEL_CHIPS: Array<{
     value: 'all' | LogLevel;
     label: string;
-    color: 'primary' | 'info' | 'success' | 'warning' | 'error';
+    color: 'primary' | 'info' | 'success' | 'warning' | 'error' | 'default';
 }> = [
     { value: 'all', label: 'All', color: 'primary' },
+    { value: 'debug', label: 'Debug', color: 'default' },
     { value: 'info', label: 'Info', color: 'info' },
     { value: 'success', label: 'Success', color: 'success' },
     { value: 'warn', label: 'Warn', color: 'warning' },
@@ -85,11 +124,15 @@ export function LogsAndRetryPanel({
     isRetrying,
     onRetryOne,
     onDismissOne,
+    onClearRetryQueue,
     onClearLogs,
     onOpenLogFile,
 }: LogsAndRetryPanelProps) {
     const [activeTab, setActiveTab] = useState<'activity' | 'errors'>('activity');
     const [logLevel, setLogLevel] = useState<'all' | LogLevel>('all');
+    const [logModule, setLogModule] = useState<string>('all');
+    const [logSearch, setLogSearch] = useState('');
+    const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
     const [autoScroll, setAutoScroll] = useState(true);
     const logContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -98,10 +141,12 @@ export function LogsAndRetryPanel({
     ]);
     const [retrySearch, setRetrySearch] = useState('');
     const [retryPagination, setRetryPagination] = useState({ pageIndex: 0, pageSize: 10 });
+    const [confirmClearMode, setConfirmClearMode] = useState<'all' | 'permanent' | null>(null);
 
     const levelCounts = useMemo(() => {
         const counts: Record<'all' | LogLevel, number> = {
             all: logs.length,
+            debug: 0,
             info: 0,
             success: 0,
             warn: 0,
@@ -115,10 +160,33 @@ export function LogsAndRetryPanel({
         return counts;
     }, [logs]);
 
+    const availableModules = useMemo(() => {
+        const set = new Set<string>(['watcher', 'whatsapp', 'ocr', 'storage', 'sheets', 'http', 'retry']);
+        for (const entry of logs) {
+            if (entry.module) set.add(entry.module);
+        }
+        return Array.from(set).sort((a, b) => a.localeCompare(b));
+    }, [logs]);
+
     const filteredLogs = useMemo(() => {
-        if (logLevel === 'all') return logs;
-        return logs.filter((entry) => entry.level === logLevel);
-    }, [logs, logLevel]);
+        const q = logSearch.trim().toLowerCase();
+        return logs.filter((entry) => {
+            if (logLevel !== 'all' && entry.level !== logLevel) return false;
+            if (logModule !== 'all' && (entry.module || 'app') !== logModule) return false;
+            if (!q) return true;
+            return (
+                entry.message.toLowerCase().includes(q) ||
+                String(entry.module || '').toLowerCase().includes(q) ||
+                String(entry.code || '').toLowerCase().includes(q) ||
+                String(entry.requestId || '').toLowerCase().includes(q)
+            );
+        });
+    }, [logs, logLevel, logModule, logSearch]);
+
+    const permanentCount = useMemo(
+        () => retryQueue.filter((item) => item.status === 'Permanent' || item.retryable === false).length,
+        [retryQueue]
+    );
 
     useEffect(() => {
         if (activeTab === 'activity' && autoScroll && logContainerRef.current) {
@@ -131,20 +199,45 @@ export function LogsAndRetryPanel({
             retryColumnHelper.accessor((row) => row.kind || 'photo', {
                 id: 'kind',
                 header: 'Type',
-                cell: (info) => (
-                    <Chip
-                        size="small"
-                        label={info.getValue() === 'album' ? 'Album' : 'Photo'}
-                        color={info.getValue() === 'album' ? 'secondary' : 'default'}
-                        variant="outlined"
-                        sx={{ fontWeight: 600, fontSize: '0.7rem' }}
-                    />
-                ),
+                cell: ({ row }) => {
+                    const cat = getCategoryChipProps(row.original.errorCategory);
+                    const isPermanent =
+                        row.original.status === 'Permanent' || row.original.retryable === false;
+                    return (
+                        <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                            <Chip
+                                size="small"
+                                label={row.original.kind === 'album' ? 'Album' : 'Photo'}
+                                color={row.original.kind === 'album' ? 'secondary' : 'default'}
+                                variant="outlined"
+                                sx={{ fontWeight: 600, fontSize: '0.68rem', height: 20 }}
+                            />
+                            <Chip
+                                size="small"
+                                label={isPermanent ? 'Permanent' : cat.label}
+                                color={isPermanent ? 'error' : cat.color}
+                                variant={isPermanent ? 'filled' : 'outlined'}
+                                sx={{ fontWeight: 600, fontSize: '0.68rem', height: 20 }}
+                            />
+                        </Stack>
+                    );
+                },
             }),
             retryColumnHelper.accessor((row) => row.senderNumber || row.sender, {
                 id: 'sender',
                 header: 'Sender',
-                cell: (info) => <Typography variant="body2">{info.getValue() || 'UnknownSender'}</Typography>,
+                cell: ({ row }) => (
+                    <Box>
+                        <Typography variant="body2">
+                            {row.original.senderNumber || row.original.sender || 'UnknownSender'}
+                        </Typography>
+                        {row.original.groupName && (
+                            <Typography variant="caption" color="text.secondary" noWrap>
+                                {row.original.groupName}
+                            </Typography>
+                        )}
+                    </Box>
+                ),
             }),
             retryColumnHelper.accessor('lastError', {
                 header: 'Last Error',
@@ -153,7 +246,7 @@ export function LogsAndRetryPanel({
                         <Typography
                             variant="body2"
                             color="error.main"
-                            sx={{ fontFamily: MONO_FONT, fontSize: '0.76rem', wordBreak: 'break-word' }}
+                            sx={{ fontFamily: MONO_FONT, fontSize: '0.75rem', wordBreak: 'break-word' }}
                         >
                             {row.original.lastError}
                         </Typography>
@@ -233,7 +326,9 @@ export function LogsAndRetryPanel({
             return (
                 String(row.original.sender || '').toLowerCase().includes(q) ||
                 String(row.original.senderNumber || '').toLowerCase().includes(q) ||
+                String(row.original.groupName || '').toLowerCase().includes(q) ||
                 String(row.original.lastError || '').toLowerCase().includes(q) ||
+                String(row.original.errorCategory || '').toLowerCase().includes(q) ||
                 String(row.original.messageId || '').toLowerCase().includes(q)
             );
         },
@@ -246,9 +341,9 @@ export function LogsAndRetryPanel({
     return (
         <Paper sx={{ overflow: 'hidden' }}>
             <Stack
-                direction={{ xs: 'column', sm: 'row' }}
+                direction={{ xs: 'column', lg: 'row' }}
                 justifyContent="space-between"
-                alignItems={{ xs: 'stretch', sm: 'center' }}
+                alignItems={{ xs: 'stretch', lg: 'center' }}
                 spacing={1}
                 sx={{ px: 2, pt: 1, borderBottom: 1, borderColor: 'divider' }}
             >
@@ -276,27 +371,39 @@ export function LogsAndRetryPanel({
                         useFlexGap
                         sx={{ pb: 1 }}
                     >
-                        <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
-                            {LOG_LEVEL_CHIPS.map((chip) => {
-                                const selected = logLevel === chip.value;
-                                const count = levelCounts[chip.value];
-                                return (
-                                    <Chip
-                                        key={chip.value}
-                                        size="small"
-                                        clickable
-                                        color={chip.color}
-                                        variant={selected ? 'filled' : 'outlined'}
-                                        label={`${chip.label} (${count})`}
-                                        onClick={() => setLogLevel(chip.value)}
-                                        sx={{
-                                            fontWeight: selected ? 700 : 500,
-                                            fontVariantNumeric: 'tabular-nums',
-                                        }}
-                                    />
-                                );
-                            })}
-                        </Stack>
+                        <TextField
+                            size="small"
+                            placeholder="Search logs…"
+                            value={logSearch}
+                            onChange={(e) => setLogSearch(e.target.value)}
+                            slotProps={{
+                                input: {
+                                    startAdornment: (
+                                        <InputAdornment position="start">
+                                            <SearchIcon fontSize="small" />
+                                        </InputAdornment>
+                                    ),
+                                },
+                            }}
+                            sx={{ width: 170 }}
+                        />
+
+                        <FormControl size="small" sx={{ minWidth: 120 }}>
+                            <InputLabel id="log-module-filter">Module</InputLabel>
+                            <Select
+                                labelId="log-module-filter"
+                                label="Module"
+                                value={logModule}
+                                onChange={(e) => setLogModule(e.target.value)}
+                            >
+                                <MenuItem value="all">All modules</MenuItem>
+                                {availableModules.map((mod) => (
+                                    <MenuItem key={mod} value={mod}>
+                                        {mod}
+                                    </MenuItem>
+                                ))}
+                            </Select>
+                        </FormControl>
 
                         <FormControlLabel
                             sx={{ ml: 0.5, mr: 0 }}
@@ -310,7 +417,35 @@ export function LogsAndRetryPanel({
                             label={<Typography variant="body2">Auto-scroll</Typography>}
                         />
 
-                        <Tooltip title="Open persistent data/txt.log file">
+                        <Tooltip title="Download structured JSONL log for today">
+                            <Button
+                                size="small"
+                                variant="text"
+                                component="a"
+                                href={getLogDownloadUrl('jsonl')}
+                                download
+                                startIcon={<DownloadOutlinedIcon fontSize="small" />}
+                                sx={{ whiteSpace: 'nowrap' }}
+                            >
+                                .jsonl
+                            </Button>
+                        </Tooltip>
+
+                        <Tooltip title="Download persistent txt.log">
+                            <Button
+                                size="small"
+                                variant="text"
+                                component="a"
+                                href={getLogDownloadUrl('txt')}
+                                download
+                                startIcon={<DownloadOutlinedIcon fontSize="small" />}
+                                sx={{ whiteSpace: 'nowrap' }}
+                            >
+                                txt.log
+                            </Button>
+                        </Tooltip>
+
+                        <Tooltip title="Open persistent data/txt.log on host OS">
                             <Button
                                 size="small"
                                 variant="text"
@@ -318,11 +453,11 @@ export function LogsAndRetryPanel({
                                 onClick={onOpenLogFile}
                                 sx={{ whiteSpace: 'nowrap' }}
                             >
-                                txt.log
+                                Open
                             </Button>
                         </Tooltip>
 
-                        <Tooltip title="Clears panel view only — full log history stays saved in data/txt.log">
+                        <Tooltip title="Clears panel view only — rotating disk logs remain preserved">
                             <span>
                                 <Button
                                     size="small"
@@ -333,13 +468,13 @@ export function LogsAndRetryPanel({
                                     onClick={onClearLogs}
                                     sx={{ whiteSpace: 'nowrap' }}
                                 >
-                                    Clear History
+                                    Clear
                                 </Button>
                             </span>
                         </Tooltip>
                     </Stack>
                 ) : (
-                    <Box sx={{ pb: 1 }}>
+                    <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap sx={{ pb: 1 }}>
                         <TextField
                             size="small"
                             placeholder="Filter retry errors…"
@@ -357,17 +492,73 @@ export function LogsAndRetryPanel({
                                     ),
                                 },
                             }}
-                            sx={{ minWidth: 220 }}
+                            sx={{ minWidth: 210 }}
                         />
-                    </Box>
+
+                        {permanentCount > 0 && (
+                            <Button
+                                size="small"
+                                variant="outlined"
+                                color="warning"
+                                startIcon={<DeleteSweepOutlinedIcon fontSize="small" />}
+                                onClick={() => setConfirmClearMode('permanent')}
+                                sx={{ whiteSpace: 'nowrap' }}
+                            >
+                                Clear Permanent ({permanentCount})
+                            </Button>
+                        )}
+
+                        <Button
+                            size="small"
+                            variant="outlined"
+                            color="error"
+                            startIcon={<DeleteSweepOutlinedIcon fontSize="small" />}
+                            disabled={retryQueue.length === 0 || isRetrying}
+                            onClick={() => setConfirmClearMode('all')}
+                            sx={{ whiteSpace: 'nowrap' }}
+                        >
+                            Clear All ({retryQueue.length})
+                        </Button>
+                    </Stack>
                 )}
             </Stack>
+
+            {activeTab === 'activity' && (
+                <Stack
+                    direction="row"
+                    spacing={0.75}
+                    alignItems="center"
+                    flexWrap="wrap"
+                    useFlexGap
+                    sx={{ px: 2, py: 1, borderBottom: 1, borderColor: 'divider' }}
+                >
+                    {LOG_LEVEL_CHIPS.filter((c) => c.value !== 'debug' || levelCounts.debug > 0).map((chip) => {
+                        const selected = logLevel === chip.value;
+                        const count = levelCounts[chip.value];
+                        return (
+                            <Chip
+                                key={chip.value}
+                                size="small"
+                                clickable
+                                color={chip.color}
+                                variant={selected ? 'filled' : 'outlined'}
+                                label={`${chip.label} (${count})`}
+                                onClick={() => setLogLevel(chip.value)}
+                                sx={{
+                                    fontWeight: selected ? 700 : 500,
+                                    fontVariantNumeric: 'tabular-nums',
+                                }}
+                            />
+                        );
+                    })}
+                </Stack>
+            )}
 
             {activeTab === 'activity' ? (
                 <Box
                     ref={logContainerRef}
                     sx={{
-                        height: 310,
+                        height: 360,
                         overflowY: 'auto',
                         p: 1.5,
                         bgcolor: 'background.default',
@@ -380,42 +571,101 @@ export function LogsAndRetryPanel({
                 >
                     {filteredLogs.length === 0 ? (
                         <Typography variant="body2" color="text.secondary" align="center" sx={{ py: 6 }}>
-                            No activity log entries yet.
+                            {logs.length === 0
+                                ? 'No activity log entries yet.'
+                                : 'No log entries match your level, module, or search filter.'}
                         </Typography>
                     ) : (
-                        filteredLogs.map((entry) => (
-                            <Box
-                                key={entry.id}
-                                sx={{
-                                    display: 'grid',
-                                    gridTemplateColumns: '76px 64px minmax(0, 1fr)',
-                                    gap: 1.25,
-                                    alignItems: 'baseline',
-                                    px: 0.75,
-                                    py: 0.35,
-                                    borderRadius: 1,
-                                    '&:hover': { bgcolor: 'action.hover' },
-                                }}
-                            >
-                                <Box component="span" sx={{ color: 'text.secondary', fontVariantNumeric: 'tabular-nums' }}>
-                                    {formatShortTime(entry.timestamp)}
-                                </Box>
+                        filteredLogs.map((entry) => {
+                            const hasDetails = Boolean(entry.meta || entry.code || entry.requestId);
+                            const expanded = expandedLogId === entry.id;
+                            return (
                                 <Box
-                                    component="span"
+                                    key={entry.id}
+                                    onClick={() => hasDetails && setExpandedLogId(expanded ? null : entry.id)}
                                     sx={{
-                                        color: getLogLevelColor(entry.level),
-                                        fontWeight: 700,
-                                        textTransform: 'uppercase',
-                                        fontSize: '0.7rem',
+                                        px: 0.75,
+                                        py: 0.4,
+                                        borderRadius: 1,
+                                        cursor: hasDetails ? 'pointer' : 'default',
+                                        '&:hover': { bgcolor: 'action.hover' },
                                     }}
                                 >
-                                    {entry.level}
+                                    <Box
+                                        sx={{
+                                            display: 'grid',
+                                            gridTemplateColumns: '76px 58px 78px minmax(0, 1fr)',
+                                            gap: 1,
+                                            alignItems: 'baseline',
+                                        }}
+                                    >
+                                        <Box component="span" sx={{ color: 'text.secondary', fontVariantNumeric: 'tabular-nums' }}>
+                                            {formatShortTime(entry.timestamp)}
+                                        </Box>
+                                        <Box
+                                            component="span"
+                                            sx={{
+                                                color: getLogLevelColor(entry.level),
+                                                fontWeight: 700,
+                                                textTransform: 'uppercase',
+                                                fontSize: '0.7rem',
+                                            }}
+                                        >
+                                            {entry.level}
+                                        </Box>
+                                        <Box
+                                            component="span"
+                                            sx={{
+                                                color: 'text.secondary',
+                                                fontSize: '0.7rem',
+                                                overflow: 'hidden',
+                                                textOverflow: 'ellipsis',
+                                                whiteSpace: 'nowrap',
+                                            }}
+                                        >
+                                            [{entry.module || 'app'}]
+                                        </Box>
+                                        <Box component="span" sx={{ color: 'text.primary', wordBreak: 'break-word' }}>
+                                            {entry.message}
+                                            {entry.code && (
+                                                <Box component="span" sx={{ ml: 0.75, color: 'text.secondary', fontSize: '0.7rem' }}>
+                                                    ({entry.code})
+                                                </Box>
+                                            )}
+                                        </Box>
+                                    </Box>
+                                    {hasDetails && (
+                                        <Collapse in={expanded} unmountOnExit>
+                                            <Box
+                                                component="pre"
+                                                sx={{
+                                                    m: 0,
+                                                    mt: 0.75,
+                                                    p: 1,
+                                                    borderRadius: 1,
+                                                    bgcolor: 'background.paper',
+                                                    border: 1,
+                                                    borderColor: 'divider',
+                                                    fontSize: '0.72rem',
+                                                    overflowX: 'auto',
+                                                    whiteSpace: 'pre-wrap',
+                                                }}
+                                            >
+                                                {JSON.stringify(
+                                                    {
+                                                        ...(entry.code ? { code: entry.code } : {}),
+                                                        ...(entry.requestId ? { requestId: entry.requestId } : {}),
+                                                        ...(entry.meta ? { meta: entry.meta } : {}),
+                                                    },
+                                                    null,
+                                                    2
+                                                )}
+                                            </Box>
+                                        </Collapse>
+                                    )}
                                 </Box>
-                                <Box component="span" sx={{ color: 'text.primary', wordBreak: 'break-word' }}>
-                                    {entry.message}
-                                </Box>
-                            </Box>
-                        ))
+                            );
+                        })
                     )}
                 </Box>
             ) : (
@@ -492,6 +742,41 @@ export function LogsAndRetryPanel({
                     />
                 </>
             )}
+
+            <Dialog
+                open={confirmClearMode !== null}
+                onClose={() => setConfirmClearMode(null)}
+                maxWidth="xs"
+                fullWidth
+            >
+                <DialogTitle>
+                    {confirmClearMode === 'permanent'
+                        ? `Clear ${permanentCount} Permanent Failure(s)?`
+                        : `Clear All ${retryQueue.length} Retry Item(s)?`}
+                </DialogTitle>
+                <DialogContent>
+                    <DialogContentText>
+                        {confirmClearMode === 'permanent'
+                            ? 'Removes items that reached max retry attempts or failed permanently. Your downloaded photos remain untouched.'
+                            : 'Dismisses every item in the Retry Queue. You can still run Rescan later to re-check missed messages.'}
+                    </DialogContentText>
+                </DialogContent>
+                <DialogActions sx={{ px: 2.5, py: 1.5 }}>
+                    <Button onClick={() => setConfirmClearMode(null)} color="inherit">
+                        Cancel
+                    </Button>
+                    <Button
+                        variant="contained"
+                        color="error"
+                        onClick={() => {
+                            if (confirmClearMode) onClearRetryQueue(confirmClearMode);
+                            setConfirmClearMode(null);
+                        }}
+                    >
+                        Confirm Clear
+                    </Button>
+                </DialogActions>
+            </Dialog>
         </Paper>
     );
 }

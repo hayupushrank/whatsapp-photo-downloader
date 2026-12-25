@@ -1,18 +1,31 @@
+import { useState } from 'react';
 import {
+    Alert,
     Box,
     Button,
     CircularProgress,
+    Dialog,
+    DialogActions,
+    DialogContent,
+    DialogContentText,
+    DialogTitle,
     Divider,
+    FormControl,
     FormControlLabel,
     Grid,
+    InputLabel,
+    MenuItem,
     Paper,
+    Select,
     Stack,
     Switch,
     TextField,
     Typography,
 } from '@mui/material';
 import FolderOpenIcon from '@mui/icons-material/FolderOpen';
-import type { ValidationSettings } from '../../types';
+import RestartAltIcon from '@mui/icons-material/RestartAlt';
+import { resetWhatsAppProfile } from '../../api';
+import type { BrowserChannel, ConfiguredLogLevel, ValidationSettings } from '../../types';
 
 interface ValidationAndPacingSectionProps {
     driveSyncFolder: string;
@@ -23,6 +36,11 @@ interface ValidationAndPacingSectionProps {
     saveDelayMinMs: number;
     saveDelayMaxMs: number;
     scanFullHistory: boolean;
+    browserChannel: BrowserChannel;
+    autoStartOnBoot: boolean;
+    logLevel: ConfiguredLogLevel;
+    logRetentionDays: number;
+    maxRetryAttempts: number;
     onChangeValidation: <K extends keyof ValidationSettings>(
         key: K,
         value: ValidationSettings[K]
@@ -38,6 +56,12 @@ interface ValidationAndPacingSectionProps {
     onChangeSaveDelayMin: (val: number) => void;
     onChangeSaveDelayMax: (val: number) => void;
     onChangeScanFullHistory: (val: boolean) => void;
+    onChangeBrowserChannel: (val: BrowserChannel) => void;
+    onChangeAutoStartOnBoot: (val: boolean) => void;
+    onChangeLogLevel: (val: ConfiguredLogLevel) => void;
+    onChangeLogRetentionDays: (val: number) => void;
+    onChangeMaxRetryAttempts: (val: number) => void;
+    onNotify: (message: string, severity?: 'success' | 'error' | 'info') => void;
 }
 
 export function ValidationAndPacingSection({
@@ -49,6 +73,11 @@ export function ValidationAndPacingSection({
     saveDelayMinMs,
     saveDelayMaxMs,
     scanFullHistory,
+    browserChannel,
+    autoStartOnBoot,
+    logLevel,
+    logRetentionDays,
+    maxRetryAttempts,
     onChangeValidation,
     onBrowseFolder,
     onChangeScrollDelayMin,
@@ -56,7 +85,29 @@ export function ValidationAndPacingSection({
     onChangeSaveDelayMin,
     onChangeSaveDelayMax,
     onChangeScanFullHistory,
+    onChangeBrowserChannel,
+    onChangeAutoStartOnBoot,
+    onChangeLogLevel,
+    onChangeLogRetentionDays,
+    onChangeMaxRetryAttempts,
+    onNotify,
 }: ValidationAndPacingSectionProps) {
+    const [resetDialogOpen, setResetDialogOpen] = useState(false);
+    const [resettingProfile, setResettingProfile] = useState(false);
+
+    const handleConfirmResetProfile = async () => {
+        if (resettingProfile) return;
+        setResettingProfile(true);
+        try {
+            const res = await resetWhatsAppProfile();
+            onNotify(res.message || 'WhatsApp browser profile cleared.', 'success');
+            setResetDialogOpen(false);
+        } catch (err: unknown) {
+            onNotify(err instanceof Error ? err.message : 'Failed to reset browser profile', 'error');
+        } finally {
+            setResettingProfile(false);
+        }
+    };
     const exampleValidatedFolder = (validation.folderTemplate || 'KDKMP_{district}_{village}')
         .replace(/\{district\}/gi, 'CIWARINGIN')
         .replace(/\{village\}/gi, 'GINTUNGKIDUL')
@@ -232,6 +283,145 @@ export function ValidationAndPacingSection({
                     </Box>
                 }
             />
+
+            <Divider />
+
+            <Stack spacing={1.25}>
+                <Typography variant="subtitle2" color="text.secondary">
+                    Browser Engine &amp; Startup Recovery
+                </Typography>
+                <Paper variant="outlined" sx={{ p: 1.5, bgcolor: 'background.default' }}>
+                    <Stack spacing={1.5}>
+                        <FormControl size="small" fullWidth>
+                            <InputLabel id="settings-browser-channel">Browser Engine</InputLabel>
+                            <Select
+                                labelId="settings-browser-channel"
+                                label="Browser Engine"
+                                value={browserChannel || 'auto'}
+                                onChange={(e) => onChangeBrowserChannel(e.target.value as BrowserChannel)}
+                            >
+                                <MenuItem value="auto">Auto (Playwright Chromium first — Recommended)</MenuItem>
+                                <MenuItem value="chromium">Playwright Bundled Chromium Only</MenuItem>
+                                <MenuItem value="chrome">System Google Chrome</MenuItem>
+                                <MenuItem value="msedge">System Microsoft Edge</MenuItem>
+                            </Select>
+                        </FormControl>
+
+                        <FormControlLabel
+                            control={
+                                <Switch
+                                    size="small"
+                                    checked={Boolean(autoStartOnBoot)}
+                                    onChange={(e) => onChangeAutoStartOnBoot(e.target.checked)}
+                                />
+                            }
+                            label={
+                                <Box>
+                                    <Typography variant="body2" fontWeight={600}>
+                                        Auto-start watcher on app launch
+                                    </Typography>
+                                    <Typography variant="caption" color="text.secondary">
+                                        Automatically starts monitoring enabled groups after a PC or server restart.
+                                    </Typography>
+                                </Box>
+                            }
+                        />
+
+                        <Box>
+                            <Button
+                                size="small"
+                                variant="outlined"
+                                color="warning"
+                                startIcon={<RestartAltIcon fontSize="small" />}
+                                onClick={() => setResetDialogOpen(true)}
+                            >
+                                Reset WA Browser Profile
+                            </Button>
+                            <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5 }}>
+                                Fixes browser crashes or locked sessions after power loss (keeps SQLite history &amp; photos intact; requires re-scanning QR once).
+                            </Typography>
+                        </Box>
+
+                        <Divider />
+
+                        <Typography variant="caption" fontWeight={700} color="text.secondary">
+                            LOGGING &amp; RETRY POLICY
+                        </Typography>
+
+                        <Grid container spacing={1.25}>
+                            <Grid size={{ xs: 12, sm: 4 }}>
+                                <FormControl size="small" fullWidth>
+                                    <InputLabel id="settings-log-level">Log Level</InputLabel>
+                                    <Select
+                                        labelId="settings-log-level"
+                                        label="Log Level"
+                                        value={logLevel || 'info'}
+                                        onChange={(e) => onChangeLogLevel(e.target.value as ConfiguredLogLevel)}
+                                    >
+                                        <MenuItem value="debug">Debug</MenuItem>
+                                        <MenuItem value="info">Info</MenuItem>
+                                        <MenuItem value="warn">Warn</MenuItem>
+                                        <MenuItem value="error">Error</MenuItem>
+                                    </Select>
+                                </FormControl>
+                            </Grid>
+                            <Grid size={{ xs: 6, sm: 4 }}>
+                                <TextField
+                                    label="Retention (days)"
+                                    type="number"
+                                    size="small"
+                                    fullWidth
+                                    value={logRetentionDays}
+                                    onChange={(e) => onChangeLogRetentionDays(Number(e.target.value))}
+                                    slotProps={{ htmlInput: { min: 1, max: 90 } }}
+                                />
+                            </Grid>
+                            <Grid size={{ xs: 6, sm: 4 }}>
+                                <TextField
+                                    label="Max Retries"
+                                    type="number"
+                                    size="small"
+                                    fullWidth
+                                    value={maxRetryAttempts}
+                                    onChange={(e) => onChangeMaxRetryAttempts(Number(e.target.value))}
+                                    slotProps={{ htmlInput: { min: 1, max: 20 } }}
+                                />
+                            </Grid>
+                        </Grid>
+                    </Stack>
+                </Paper>
+            </Stack>
+
+            <Dialog
+                open={resetDialogOpen}
+                onClose={() => !resettingProfile && setResetDialogOpen(false)}
+                maxWidth="xs"
+                fullWidth
+            >
+                <DialogTitle>Reset WhatsApp Browser Profile?</DialogTitle>
+                <DialogContent>
+                    <DialogContentText sx={{ mb: 1.5 }}>
+                        This stops the watcher and clears the local Chromium session folder (<code>wa_profile</code>).
+                        You will need to scan the WhatsApp Web QR code again on the next start.
+                    </DialogContentText>
+                    <Alert severity="info">
+                        Your downloaded photos, validated folders, settings, and SQLite database will NOT be deleted.
+                    </Alert>
+                </DialogContent>
+                <DialogActions sx={{ px: 2.5, py: 1.5 }}>
+                    <Button onClick={() => setResetDialogOpen(false)} disabled={resettingProfile} color="inherit">
+                        Cancel
+                    </Button>
+                    <Button
+                        variant="contained"
+                        color="warning"
+                        disabled={resettingProfile}
+                        onClick={() => void handleConfirmResetProfile()}
+                    >
+                        {resettingProfile ? 'Resetting…' : 'Reset Profile'}
+                    </Button>
+                </DialogActions>
+            </Dialog>
         </>
     );
 }

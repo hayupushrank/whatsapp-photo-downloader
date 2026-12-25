@@ -191,6 +191,19 @@ function initializeSchema(db) {
     }
     db.exec('CREATE INDEX IF NOT EXISTS idx_photos_validation_status ON photos(validation_status)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_photos_validated_folder ON photos(validated_folder)');
+
+    // Idempotent ALTER TABLE upgrades for smart retry classification columns
+    const existingRetryCols = new Set(db.prepare('PRAGMA table_info(retry_queue)').all().map((c) => c.name));
+    const retryOptionalCols = [
+        ['error_category', "TEXT NOT NULL DEFAULT 'UNKNOWN'"],
+        ['retryable', 'INTEGER NOT NULL DEFAULT 1'],
+        ['next_retry_at', 'TEXT'],
+    ];
+    for (const [col, def] of retryOptionalCols) {
+        if (!existingRetryCols.has(col)) {
+            db.exec(`ALTER TABLE retry_queue ADD COLUMN ${col} ${def}`);
+        }
+    }
 }
 
 async function tryReadJson(filePath) {

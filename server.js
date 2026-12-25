@@ -13,6 +13,17 @@ async function startServer() {
             console.log('Password authentication enabled via APP_PASSWORD.');
         }
         console.log('Press Ctrl+C to stop gracefully.\n');
+
+        const settings = controller.storage.getSettings();
+        if (settings.autoStartOnBoot && controller.storage.getEnabledGroups().length > 0) {
+            setTimeout(() => {
+                if (shuttingDown || controller.state !== 'Idle') return;
+                controller.emitLog('info', 'Auto-start on launch is enabled — starting watcher automatically...');
+                controller.start().catch((err) => {
+                    controller.emitLog('error', `Auto-start failed: ${err.message}`);
+                });
+            }, 1500).unref();
+        }
     });
 
     let shuttingDown = false;
@@ -42,6 +53,31 @@ async function startServer() {
 
     process.on('SIGINT', () => gracefulShutdown('SIGINT'));
     process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+
+    process.on('unhandledRejection', (reason) => {
+        const msg = reason instanceof Error ? reason.message : String(reason);
+        controller.emitLog(
+            'error',
+            `Unhandled promise rejection: ${msg}`,
+            { stack: reason instanceof Error ? reason.stack : undefined },
+            { module: 'process', code: 'UNHANDLED_REJECTION' }
+        );
+        void controller.storage.flush();
+    });
+
+    process.on('uncaughtException', (err) => {
+        controller.emitLog(
+            'error',
+            `Fatal uncaught exception: ${err.message}`,
+            { stack: err.stack },
+            { module: 'process', code: 'UNCAUGHT_EXCEPTION' }
+        );
+        Promise.resolve(controller.storage.flush())
+            .catch(() => {})
+            .finally(() => {
+                void gracefulShutdown('uncaughtException');
+            });
+    });
 
     return { server, app, controller };
 }
