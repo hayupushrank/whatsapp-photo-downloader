@@ -20,6 +20,8 @@ export default defineConfig({
             output: {
                 manualChunks(id) {
                     if (!id.includes('node_modules')) return undefined;
+                    if (id.includes('@mui/x-charts') || id.includes('d3-')) return 'mui-charts';
+                    if (id.includes('leaflet')) return 'leaflet';
                     if (id.includes('@mui/icons-material')) return 'mui-icons';
                     if (id.includes('@mui') || id.includes('@emotion')) return 'mui';
                     if (id.includes('@tanstack')) return 'tanstack';
