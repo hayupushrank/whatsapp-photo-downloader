@@ -96,15 +96,15 @@ docker compose up -d
 ### Manual Buildx Script
 - **Linux / macOS**:
   ```bash
-  ./scripts/docker-build-multiarch.sh ghcr.io/hayupushrank/whatsapp-photo-downloader:0.1.0-beta.2 --push
+  ./scripts/docker-build-multiarch.sh ghcr.io/hayupushrank/whatsapp-photo-downloader:0.1.0-beta.3 --push
   ```
 - **Windows PowerShell**:
   ```powershell
-  .\scripts\docker-build-multiarch.ps1 -ImageTag "ghcr.io/hayupushrank/whatsapp-photo-downloader:0.1.0-beta.2" -Push
+  .\scripts\docker-build-multiarch.ps1 -ImageTag "ghcr.io/hayupushrank/whatsapp-photo-downloader:0.1.0-beta.3" -Push
   ```
 
 ### Automated GitHub Actions (GHCR)
-Push any version tag (e.g. `git tag v0.1.0-beta.2 && git push origin v0.1.0-beta.2`) or trigger **Publish Multi-Arch Docker Image (GHCR)** manually in GitHub Actions. It builds and pushes `linux/amd64` and `linux/arm64` automatically to `ghcr.io/hayupushrank/whatsapp-photo-downloader` via [docker-publish.yml](../.github/workflows/docker-publish.yml).
+Push any version tag (e.g. `git tag v0.1.0-beta.3 && git push origin v0.1.0-beta.3`) or trigger **Publish Multi-Arch Docker Image (GHCR)** manually in GitHub Actions. It builds and pushes `linux/amd64` and `linux/arm64` automatically to `ghcr.io/hayupushrank/whatsapp-photo-downloader` via [docker-publish.yml](../.github/workflows/docker-publish.yml).
 
 ---
 

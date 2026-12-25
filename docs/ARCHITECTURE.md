@@ -77,7 +77,7 @@ whatsapp-photo-downloader/
 │           ├── SettingsDrawer.tsx
 │           ├── dashboard/              # Lazy-loaded Analytics Dashboard (MUI X Charts + Leaflet GPS Map)
 │           └── settings/               # 5 focused SettingsDrawer section components
-├── test/                               # Node built-in test runner suites (26 tests across 8 suites)
+├── test/                               # Node built-in test runner suites (27 tests across 8 suites)
 │   ├── helpers.js
 │   ├── batcher.test.js
 │   ├── storage.test.js
@@ -127,8 +127,9 @@ flowchart TD
     CACHE -->|Hit| RESOLVE["Render KDKMP_District_Village"]
     SAVEGEO --> RESOLVE
     OCR1 -->|Printed Address Only| RESOLVE
-    RESOLVE -->|Resolved| COPY["Copy to validated/KDKMP_District_Village/ + Write manifest.json"]
-    RESOLVE -->|Unresolved| REVIEW["Copy to validated/_needs_review/ for Manual Assignment"]
+    RESOLVE -->|Resolved| COPY["Copy to validated/KDKMP_District_Village/ (village-scope snap) + Write manifest.json"]
+    RESOLVE -->|Timestamp Present, Location Unreadable| REVIEW["Copy to validated/_needs_review/ for Manual Assignment"]
+    SRC -->|No Timestamp Watermark| REJECT["Move to rejected/<batchFolder>/ + Exclude from Sheets"]
 ```
 
 ---

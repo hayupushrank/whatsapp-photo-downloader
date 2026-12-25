@@ -6,6 +6,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.1.0-beta.3] - 2026-12-25
+
+### Added
+- **Village-Scope Coordinate Grouping**:
+  - Updated `reverseGeocode()` to prioritize official **Village / Desa / Kelurahan** over sub-village labels (`hamlet`, `neighbourhood`, `quarter`) and strip `Desa`, `Kel.`, `Dusun`, and `Blok` prefixes.
+  - Added `resolveVillageScopeFolder()` & `haversineMeters()` to merge spelling variants (`Gintung Kidul` = `Gintungkidul`), inherit districts for missing-district matches within `5 km`, and snap slightly offset coordinates within a configurable **Village Snap Radius** (default `500 m`, `0–5000 m` in Settings) into the same `KDKMP_{district}_{village}` folder without ever crossing different official districts.
+- **Timestamp-Watermark Rejection (`rejected/` Folder)**:
+  - Added `hasTimestampWatermark()` and `movePhotoToRejectedFolder()` (`src/services/photoValidator.js`) plus configurable **Require Timestamp Watermark** (default `true`) and **Rejected Folder Name** (`rejected`) settings.
+  - Photos missing a recognizable camera timestamp watermark are marked `rejected`, physically **moved** out of their raw batch folder into `<driveSyncFolder>/rejected/<batchFolder>/` (cleaning empty raw folders and writing `rejected/manifest.json`), kept tracked in SQLite so Watcher never re-downloads them and Disk Sync preserves them, excluded from Google Sheets export by default, and surfaced under `_rejected` in **Validated Folders** and the **Dashboard** donut with manual rescue via **Assign Location**.
+- **Configurable Duplicate Photo Action (`duplicateMode`)**:
+  - Added **Duplicate Photo Action** in Settings (`Tag with dup_` default vs. `Skip duplicates silently`) backed by `storage.recordDuplicateSkipped()`.
+- **Expanded Tests**: Added unit & integration tests for village-scope snapping, timestamp-watermark rejection/relocation, overlapping synthetic album coalescing, and `duplicateMode: 'skip'` (**27 passing tests** across 8 suites).
+
+### Fixed
+- **False Album `#slide` Duplicates (`parsers.js` & `mediaViewer.js`)**:
+  - Coalesced overlapping WhatsApp Web synthetic `album-<first>-<last>-<count>` slices sharing the same `<first>` or `<last>` message anchor in `mergeChronologicalPhotoPass()`, always keeping the larger superset album.
+  - Removed the `+ 4` Media Viewer carousel slide overshoot (`maxSlides = expectedItems`), checked Media Viewer header sender changes on every slide (`slideIdx > 0`) to prevent walking into another sender's album, and added stalled-slide SHA-256 detection.
+
+---
+
 ## [0.1.0-beta.2] - 2026-12-25
 
 ### Added
