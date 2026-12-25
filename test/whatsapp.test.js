@@ -49,6 +49,42 @@ test('whatsapp parsers: mergeChronologicalPhotoPass, data-pre-plain-text, album 
     ]);
     assert.deepEqual(orderedIds, ['m1', 'm2', 'm5', 'm6', 'm8', 'm8b', 'm9', 'm10']);
 
+    // Coalesce overlapping WhatsApp synthetic album-<first>-<last>-<count> slices sharing <last> or <first>
+    const synthOrder = [];
+    const synthMap = new Map();
+    mergeChronologicalPhotoPass(synthOrder, synthMap, [
+        {
+            kind: 'album',
+            messageId: 'album-3EB0E968-3EB08710-18',
+            albumId: 'album-3EB0E968-3EB08710-18',
+            estimatedCount: 18,
+            sender: 'Pa Krisna',
+        },
+    ]);
+    mergeChronologicalPhotoPass(synthOrder, synthMap, [
+        {
+            kind: 'album',
+            messageId: 'album-3EB07AB8-3EB08710-39',
+            albumId: 'album-3EB07AB8-3EB08710-39',
+            estimatedCount: 39,
+            sender: '+62 851-5620-4595',
+        },
+    ]);
+    assert.deepEqual(synthOrder, ['album-3EB07AB8-3EB08710-39']);
+    assert.equal(synthMap.size, 1);
+    assert.equal(synthMap.get('album-3EB07AB8-3EB08710-39').estimatedCount, 39);
+
+    mergeChronologicalPhotoPass(synthOrder, synthMap, [
+        {
+            kind: 'album',
+            messageId: 'album-3EB07AB8-3EB09999-12',
+            albumId: 'album-3EB07AB8-3EB09999-12',
+            estimatedCount: 12,
+            sender: '+62 851-5620-4595',
+        },
+    ]);
+    assert.deepEqual(synthOrder, ['album-3EB07AB8-3EB08710-39']);
+
     const idLocale = parsePrePlainText('[14.32, 22/12/2026] Driver Budi: ');
     assert.equal(idLocale.sender, 'Driver Budi');
     const d1 = new Date(idLocale.timestamp);
@@ -1046,6 +1082,70 @@ test('WatcherController regression: hung launch recovers via Stop timeout / Forc
     } finally {
         await srv.close();
     }
+
+    await storage.flush();
+    storage.close();
+    await fsp.rm(tmpDir, { recursive: true, force: true });
+});
+
+test('duplicateMode: skip mode suppresses dup_ file writes while recording messageId and incrementing duplicatesSkipped', async () => {
+    const tmpDir = await makeTempDir('wa-dup-skip-test-');
+    const syncDir = path.join(tmpDir, 'Drive');
+    const dbPath = path.join(tmpDir, 'wa_foto.db');
+    const storage = new StateStorage(dbPath);
+    const sameBytes = Buffer.from('identical-delivery-photo-payload');
+
+    const mockExtractor = {
+        isOpen: () => true,
+        extractPhotoByMessageId: async () => ({
+            buffer: sameBytes,
+            mimeType: 'image/jpeg',
+            originalFilename: null,
+            isThumbnailFallback: false,
+        }),
+    };
+
+    const controller = new WatcherController({
+        storage,
+        extractorFactory: () => mockExtractor,
+        uploaderFactory: (s) => new LocalDriveSyncUploader(s.driveSyncFolder),
+    });
+
+    await controller.init();
+    await storage.updateSettings({
+        groupName: 'Delivery KSM cirebon',
+        driveSyncFolder: syncDir,
+        duplicateMode: 'skip',
+        mediaFilters: { minFileSizeKb: 0, minImageDimensionPx: 0 },
+        saveDelayMinMs: 300,
+        saveDelayMaxMs: 300,
+    });
+
+    const settings = storage.getSettings();
+    assert.equal(settings.duplicateMode, 'skip');
+    const groupDir = resolveGroupOutputFolder(settings.groups[0], syncDir);
+    const uploader = new LocalDriveSyncUploader(groupDir);
+    const ts = new Date(2026, 11, 25, 10, 0, 0).toISOString();
+    const groupCtx = { groupName: settings.groups[0].name, outputRoot: groupDir };
+
+    const first = await controller._processSinglePhotoMessage(
+        { messageId: 'dup-skip-1', sender: 'SS', senderNumber: '+62 813-1003-719', timestamp: ts, caption: 'KDKMP_TEST' },
+        uploader, settings, () => false, groupCtx
+    );
+    assert.equal(first.ok, true);
+    assert.equal(first.saved, true);
+    assert.equal(first.duplicate, false);
+
+    const second = await controller._processSinglePhotoMessage(
+        { messageId: 'dup-skip-2', sender: 'SS', senderNumber: '+62 813-1003-719', timestamp: ts, caption: 'KDKMP_TEST' },
+        uploader, settings, () => false, groupCtx
+    );
+    assert.equal(second.ok, true);
+    assert.equal(second.saved, false);
+    assert.equal(second.skippedDuplicate, true);
+    assert.equal(storage.hasProcessedMessage('dup-skip-2'), true);
+    assert.equal(storage.getSnapshot().stats.duplicatesSkipped, 1);
+    assert.equal(storage.getSnapshot().stats.totalSaved, 1);
 
     await storage.flush();
     storage.close();

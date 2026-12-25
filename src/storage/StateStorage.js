@@ -669,6 +669,12 @@ class StateStorage {
         return custom ? path.resolve(custom) : path.resolve(s.driveSyncFolder, 'validated');
     }
 
+    resolveRejectedRootDir() {
+        const s = this.getSettings();
+        const raw = String(s.validation?.rejectedFolderName || 'rejected').trim() || 'rejected';
+        return path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(s.driveSyncFolder, raw);
+    }
+
     getEnabledGroups() {
         const groups = Array.isArray(this.state.settings.groups) ? this.state.settings.groups : [];
         return groups.filter((g) => g.enabled && g.name && g.name.trim()).map((g) => ({ ...g }));
@@ -797,6 +803,9 @@ class StateStorage {
             ? rawBrowserChannel
             : 'auto';
 
+        const rawDupMode = String(merged.duplicateMode || 'tag').trim().toLowerCase();
+        const normalizedDuplicateMode = ['tag', 'skip'].includes(rawDupMode) ? rawDupMode : 'tag';
+
         const normalizedLogLevel = normalizeLogLevel(merged.logLevel, 'info');
         const logRetentionDays = Number(merged.logRetentionDays ?? DEFAULT_SETTINGS.logRetentionDays);
         if (!Number.isFinite(logRetentionDays) || logRetentionDays < 1 || logRetentionDays > 90) {
@@ -815,6 +824,7 @@ class StateStorage {
             googleSheets: normalizedGoogleSheets,
             validation: normalizedValidation,
             driveSyncFolder: String(merged.driveSyncFolder || '').trim() || DEFAULT_SETTINGS.driveSyncFolder,
+            duplicateMode: normalizedDuplicateMode,
             folderTemplate,
             fallbackFolderTemplate,
             timeWindowMinutes: timeWindow,
@@ -1188,6 +1198,45 @@ class StateStorage {
         }
     }
 
+    async recordDuplicateSkipped({ messageId = null, sha256 = '', groupName = '', albumId = null, duplicateOf = '' } = {}) {
+        const savedAt = new Date().toISOString();
+        const groupStr = String(groupName || '').trim();
+        const reasonStr = duplicateOf ? `Skipped duplicate of ${duplicateOf}` : 'Skipped duplicate';
+        if (messageId) {
+            this.state.processedMessageIds[messageId] = {
+                sha256: sha256 || '',
+                batchId: null,
+                folderName: '',
+                filename: '',
+                isDuplicate: true,
+                ...(albumId ? { albumId } : {}),
+                skippedFiltered: true,
+                reason: reasonStr,
+                groupName: groupStr,
+                savedAt,
+            };
+        }
+        this.state.stats.duplicatesSkipped = (this.state.stats.duplicatesSkipped || 0) + 1;
+        this.state.updatedAt = savedAt;
+
+        if (this.db) {
+            this._runTransaction(() => {
+                if (messageId) {
+                    this.db
+                        .prepare(
+                            `INSERT OR REPLACE INTO processed_messages (
+                                message_id, sha256, batch_id, folder_name, filename,
+                                is_duplicate, album_id, skipped_filtered, reason, group_name, saved_at
+                            ) VALUES (?, ?, NULL, NULL, NULL, 1, ?, 1, ?, ?, ?)`
+                        )
+                        .run(messageId, sha256 || null, albumId || null, reasonStr, groupStr, savedAt);
+                }
+                this._writeStatsInTx();
+                this._setMeta('updatedAt', savedAt);
+            });
+        }
+    }
+
     async setBatchStatus(batchId, status) {
         const batch = this.getBatchById(batchId);
         if (batch) {
@@ -1303,6 +1352,7 @@ class StateStorage {
         validatedAt,
         validatedFolder,
         validatedFilePath,
+        newFilePath = null,
         photoLat = null,
         photoLng = null,
         photoAccuracyM = null,
@@ -1318,15 +1368,15 @@ class StateStorage {
     }) {
         const ts = validatedAt || new Date().toISOString();
         const latVal =
-            photoLat !== null && photoLat !== undefined && Number.isFinite(Number(photoLat))
+            photoLat !== null && photoLat !== undefined && photoLat !== '' && Number.isFinite(Number(photoLat))
                 ? Number(photoLat)
                 : null;
         const lngVal =
-            photoLng !== null && photoLng !== undefined && Number.isFinite(Number(photoLng))
+            photoLng !== null && photoLng !== undefined && photoLng !== '' && Number.isFinite(Number(photoLng))
                 ? Number(photoLng)
                 : null;
         const accVal =
-            photoAccuracyM !== null && photoAccuracyM !== undefined && Number.isFinite(Number(photoAccuracyM))
+            photoAccuracyM !== null && photoAccuracyM !== undefined && photoAccuracyM !== '' && Number.isFinite(Number(photoAccuracyM))
                 ? Number(photoAccuracyM)
                 : null;
 
@@ -1346,7 +1396,8 @@ class StateStorage {
                     this.db
                         .prepare(
                             `UPDATE photos
-                             SET validation_status = ?,
+                             SET file_path = COALESCE(?, file_path),
+                                 validation_status = ?,
                                  validated_at = ?,
                                  validated_folder = ?,
                                  validated_file_path = ?,
@@ -1364,6 +1415,7 @@ class StateStorage {
                              WHERE batch_id = ? AND filename = ?`
                         )
                         .run(
+                            newFilePath || null,
                             validationStatus || 'validated',
                             ts,
                             validatedFolder || null,
@@ -1391,6 +1443,9 @@ class StateStorage {
         if (batch && Array.isArray(batch.photos)) {
             const photo = batch.photos.find((p) => p.filename === filename);
             if (photo) {
+                if (newFilePath) {
+                    photo.filePath = newFilePath;
+                }
                 photo.validationStatus = validationStatus || 'validated';
                 photo.validatedAt = ts;
                 photo.validationError = validationError || undefined;

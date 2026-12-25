@@ -235,6 +235,7 @@ export function SettingsDrawer({
                 groups: form.groups,
                 driveSyncFolder: form.driveSyncFolder.trim(),
                 batchMode: form.batchMode,
+                duplicateMode: form.duplicateMode || 'tag',
                 timeWindowMinutes: Number(form.timeWindowMinutes),
                 captionRegex: form.captionRegex,
                 folderTemplate: form.folderTemplate.trim(),
@@ -263,9 +264,16 @@ export function SettingsDrawer({
                     ...DEFAULT_VALIDATION,
                     ...(form.validation || {}),
                     validatedFolder: String(form.validation?.validatedFolder || '').trim(),
+                    rejectedFolderName:
+                        String(form.validation?.rejectedFolderName || '').trim() ||
+                        DEFAULT_VALIDATION.rejectedFolderName,
                     folderTemplate:
                         String(form.validation?.folderTemplate || '').trim() ||
                         DEFAULT_VALIDATION.folderTemplate,
+                    requireTimestampWatermark: form.validation?.requireTimestampWatermark !== false,
+                    villageSnapRadiusMeters: Number(
+                        form.validation?.villageSnapRadiusMeters ?? DEFAULT_VALIDATION.villageSnapRadiusMeters
+                    ),
                     autoValidateOnDownload: Boolean(form.validation?.autoValidateOnDownload),
                     googleMapsApiKey: String(form.validation?.googleMapsApiKey || '').trim(),
                     geminiApiKey: String(form.validation?.geminiApiKey || '').trim(),
@@ -386,6 +394,7 @@ export function SettingsDrawer({
 
                             <ValidationAndPacingSection
                                 driveSyncFolder={form.driveSyncFolder}
+                                duplicateMode={form.duplicateMode || 'tag'}
                                 validation={{
                                     ...DEFAULT_VALIDATION,
                                     ...(form.validation || {}),
@@ -401,6 +410,7 @@ export function SettingsDrawer({
                                 logLevel={form.logLevel || 'info'}
                                 logRetentionDays={Number(form.logRetentionDays ?? 14)}
                                 maxRetryAttempts={Number(form.maxRetryAttempts ?? 5)}
+                                onChangeDuplicateMode={(val) => updateField('duplicateMode', val)}
                                 onChangeValidation={updateValidation}
                                 onBrowseFolder={(targetKey, initialPath, title, applyPath) =>
                                     void handleBrowseFolder(targetKey, initialPath, title, applyPath)

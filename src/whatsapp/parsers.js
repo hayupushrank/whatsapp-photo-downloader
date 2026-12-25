@@ -115,18 +115,102 @@ function parseAlbumCounterCaption(text) {
 }
 
 /**
+ * Parse WhatsApp Web's synthetic album data-id format: `album-<firstMsgId>-<lastMsgId>-<count>`.
+ */
+function parseSyntheticAlbumId(rawId) {
+    const str = String(rawId || '').trim();
+    const m = str.match(/^album-([^-]+)-([^-]+)-(\d+)$/i);
+    if (!m) return null;
+    return {
+        rawId: str,
+        firstId: m[1],
+        lastId: m[2],
+        count: parseInt(m[3], 10) || 0,
+    };
+}
+
+/**
  * Merge a top-to-bottom viewport snapshot of photo messages into a chronological (oldest -> latest) list.
+ * Coalesces overlapping WhatsApp synthetic `album-<first>-<last>-<count>` slices that share
+ * the same `<first>` or `<last>` message anchor, always keeping the larger superset album.
  */
 function mergeChronologicalPhotoPass(orderedIds, itemsById, viewportItems) {
     if (!Array.isArray(viewportItems) || viewportItems.length === 0) {
         return 0;
     }
 
+    // Helper: detect if an incoming synthetic album overlaps an already-tracked synthetic album
+    const findOverlappingSyntheticKey = (incomingId) => {
+        const parsedIn = parseSyntheticAlbumId(incomingId);
+        if (!parsedIn) return null;
+        for (const existingKey of orderedIds) {
+            if (existingKey === incomingId) continue;
+            const parsedEx = parseSyntheticAlbumId(existingKey);
+            if (!parsedEx) continue;
+            if (parsedEx.firstId === parsedIn.firstId || parsedEx.lastId === parsedIn.lastId) {
+                return { existingKey, parsedEx, parsedIn };
+            }
+        }
+        return null;
+    };
+
+    // Normalize viewportItems against overlapping synthetic albums before positioning
+    const normalizedViewport = [];
+    for (const rawItem of viewportItems) {
+        if (!rawItem || !rawItem.messageId) continue;
+        const overlap = findOverlappingSyntheticKey(rawItem.messageId);
+        if (overlap) {
+            const { existingKey, parsedEx, parsedIn } = overlap;
+            const existingItem = itemsById.get(existingKey);
+            const inCount = Math.max(parsedIn.count, Number(rawItem.estimatedCount) || 0);
+            const exCount = Math.max(parsedEx.count, Number(existingItem?.estimatedCount) || 0);
+
+            if (inCount > exCount) {
+                // Upgrade the tracked entry in-place to the larger superset album
+                const pos = orderedIds.indexOf(existingKey);
+                itemsById.delete(existingKey);
+                const mergedItem = {
+                    ...existingItem,
+                    ...rawItem,
+                    sender:
+                        rawItem.sender && rawItem.sender !== 'UnknownSender'
+                            ? rawItem.sender
+                            : existingItem?.sender || rawItem.sender,
+                    senderNumber: rawItem.senderNumber || existingItem?.senderNumber || null,
+                    caption: rawItem.caption || existingItem?.caption || '',
+                };
+                itemsById.set(rawItem.messageId, mergedItem);
+                if (pos >= 0) orderedIds[pos] = rawItem.messageId;
+                normalizedViewport.push(mergedItem);
+            } else {
+                // Incoming is a smaller subset slice of an already-tracked superset album -> merge metadata & skip duplicate
+                if (existingItem) {
+                    if (
+                        (!existingItem.sender || existingItem.sender === 'UnknownSender') &&
+                        rawItem.sender &&
+                        rawItem.sender !== 'UnknownSender'
+                    ) {
+                        existingItem.sender = rawItem.sender;
+                    }
+                    if (!existingItem.senderNumber && rawItem.senderNumber) {
+                        existingItem.senderNumber = rawItem.senderNumber;
+                    }
+                    if (!existingItem.caption && rawItem.caption) {
+                        existingItem.caption = rawItem.caption;
+                    }
+                    normalizedViewport.push(existingItem);
+                }
+            }
+            continue;
+        }
+        normalizedViewport.push(rawItem);
+    }
+
     let addedCount = 0;
     let firstSeenViewportIdx = -1;
 
-    for (let i = 0; i < viewportItems.length; i += 1) {
-        const item = viewportItems[i];
+    for (let i = 0; i < normalizedViewport.length; i += 1) {
+        const item = normalizedViewport[i];
         const key = item.messageId;
         if (!key) continue;
         if (itemsById.has(key)) {
@@ -145,9 +229,9 @@ function mergeChronologicalPhotoPass(orderedIds, itemsById, viewportItems) {
     }
 
     const leadingNew = [];
-    const upperBound = firstSeenViewportIdx === -1 ? viewportItems.length : firstSeenViewportIdx;
+    const upperBound = firstSeenViewportIdx === -1 ? normalizedViewport.length : firstSeenViewportIdx;
     for (let i = 0; i < upperBound; i += 1) {
-        const item = viewportItems[i];
+        const item = normalizedViewport[i];
         const key = item.messageId;
         if (!key || itemsById.has(key)) continue;
         itemsById.set(key, item);
@@ -159,7 +243,7 @@ function mergeChronologicalPhotoPass(orderedIds, itemsById, viewportItems) {
         if (firstSeenViewportIdx === -1) {
             orderedIds.unshift(...leadingNew);
         } else {
-            const anchorKey = viewportItems[firstSeenViewportIdx].messageId;
+            const anchorKey = normalizedViewport[firstSeenViewportIdx].messageId;
             const anchorPos = orderedIds.indexOf(anchorKey);
             if (anchorPos >= 0) {
                 orderedIds.splice(anchorPos, 0, ...leadingNew);
@@ -170,9 +254,9 @@ function mergeChronologicalPhotoPass(orderedIds, itemsById, viewportItems) {
     }
 
     if (firstSeenViewportIdx !== -1) {
-        let lastAnchorKey = viewportItems[firstSeenViewportIdx].messageId;
-        for (let i = firstSeenViewportIdx + 1; i < viewportItems.length; i += 1) {
-            const item = viewportItems[i];
+        let lastAnchorKey = normalizedViewport[firstSeenViewportIdx].messageId;
+        for (let i = firstSeenViewportIdx + 1; i < normalizedViewport.length; i += 1) {
+            const item = normalizedViewport[i];
             const key = item.messageId;
             if (!key) continue;
             if (itemsById.has(key)) {
@@ -265,6 +349,7 @@ module.exports = {
     parsePrePlainText,
     parseWhatsAppTimestamp,
     parseAlbumCounterCaption,
+    parseSyntheticAlbumId,
     mergeChronologicalPhotoPass,
     extractCleanChatTitlesFromRows,
     randomBetween,

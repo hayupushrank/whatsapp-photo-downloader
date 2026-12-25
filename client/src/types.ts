@@ -15,6 +15,8 @@ export type BatchStatus = 'Queued' | 'Saving' | 'Done' | 'Partial/Error';
 
 export type BatchMode = 'caption-fallback' | 'hybrid' | 'time-window' | 'anchor';
 
+export type DuplicateMode = 'tag' | 'skip';
+
 export type LogLevel = 'debug' | 'info' | 'success' | 'warn' | 'error';
 
 export type ConfiguredLogLevel = 'debug' | 'info' | 'warn' | 'error';
@@ -30,7 +32,10 @@ export interface GoogleSheetsSettings {
 
 export interface ValidationSettings {
     validatedFolder: string;
+    rejectedFolderName?: string;
     folderTemplate: string;
+    requireTimestampWatermark?: boolean;
+    villageSnapRadiusMeters?: number;
     autoValidateOnDownload: boolean;
     googleMapsApiKey: string;
     geminiApiKey: string;
@@ -42,6 +47,7 @@ export interface ValidationProgress {
     completed: number;
     validatedCount: number;
     needsReviewCount: number;
+    rejectedCount?: number;
     failedCount: number;
     percent: number;
     currentLabel: string;
@@ -49,7 +55,7 @@ export interface ValidationProgress {
 
 export interface ValidatedFolderSummary {
     folderName: string;
-    status: 'validated' | 'needs_review';
+    status: 'validated' | 'needs_review' | 'rejected';
     district: string;
     village: string;
     regency: string;
@@ -79,7 +85,7 @@ export interface ValidatedPhotoEntry {
     sha256: string;
     isDuplicate: boolean;
     driveUrl: string;
-    validationStatus: 'pending' | 'validated' | 'needs_review' | 'error';
+    validationStatus: 'pending' | 'validated' | 'needs_review' | 'rejected' | 'error';
     validatedAt: string;
     validatedFolder: string;
     validatedFilePath: string;
@@ -173,6 +179,7 @@ export interface Settings {
     groups: GroupConfig[];
     driveSyncFolder: string;
     batchMode: BatchMode;
+    duplicateMode?: DuplicateMode;
     timeWindowMinutes: number;
     captionRegex: string;
     folderTemplate: string;
@@ -294,6 +301,7 @@ export interface DashboardSummary {
     validatedCount: number;
     pendingCount: number;
     needsReviewCount: number;
+    rejectedCount?: number;
     errorCount: number;
     validatedRatePct: number;
     districtsCount: number;
@@ -387,6 +395,7 @@ export interface DashboardStats {
         validated: number;
         pending: number;
         needsReview: number;
+        rejected?: number;
         error: number;
     };
     sheetsBreakdown: {

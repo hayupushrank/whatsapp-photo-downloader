@@ -1,7 +1,10 @@
 const crypto = require('crypto');
 const { getDefaultPaths } = require('../utils/appPaths');
 const { DEFAULT_FOLDER_TEMPLATE, DEFAULT_FALLBACK_FOLDER_TEMPLATE } = require('../services/batcher');
-const { DEFAULT_VALIDATED_TEMPLATE } = require('../services/photoValidator');
+const {
+    DEFAULT_VALIDATED_TEMPLATE,
+    DEFAULT_VILLAGE_SNAP_RADIUS_METERS,
+} = require('../services/photoValidator');
 
 const DEFAULT_MEDIA_FILTERS = {
     excludeLinkPreviews: true,
@@ -23,7 +26,10 @@ const DEFAULT_GOOGLE_SHEETS_SETTINGS = {
 
 const DEFAULT_VALIDATION_SETTINGS = {
     validatedFolder: '', // blank -> defaults to path.join(driveSyncFolder, 'validated')
+    rejectedFolderName: 'rejected', // subfolder inside driveSyncFolder (or absolute path)
     folderTemplate: DEFAULT_VALIDATED_TEMPLATE,
+    requireTimestampWatermark: true,
+    villageSnapRadiusMeters: DEFAULT_VILLAGE_SNAP_RADIUS_METERS,
     autoValidateOnDownload: false,
     googleMapsApiKey: '',
     geminiApiKey: '',
@@ -34,6 +40,7 @@ const DEFAULT_SETTINGS = {
     groups: [],
     driveSyncFolder: getDefaultPaths().outputDir,
     batchMode: 'caption-fallback', // 'caption-fallback' | 'hybrid' | 'time-window' | 'anchor'
+    duplicateMode: 'tag', // 'tag' (save with dup_ prefix) | 'skip' (skip duplicates silently)
     timeWindowMinutes: 10,
     captionRegex: '\\bKDKMP_[A-Za-z0-9_-]+\\b',
     folderTemplate: DEFAULT_FOLDER_TEMPLATE,
@@ -140,9 +147,21 @@ function normalizeValidationSettings(raw = {}, base = DEFAULT_VALIDATION_SETTING
     };
     const folderTemplate =
         String(merged.folderTemplate || '').trim() || DEFAULT_VALIDATION_SETTINGS.folderTemplate;
+    const rejectedFolderName =
+        String(merged.rejectedFolderName || '').trim() || DEFAULT_VALIDATION_SETTINGS.rejectedFolderName;
+    const rawSnap = Number(merged.villageSnapRadiusMeters ?? DEFAULT_VALIDATION_SETTINGS.villageSnapRadiusMeters);
+    const villageSnapRadiusMeters = Number.isFinite(rawSnap)
+        ? Math.max(0, Math.min(5000, Math.round(rawSnap)))
+        : DEFAULT_VALIDATION_SETTINGS.villageSnapRadiusMeters;
     return {
         validatedFolder: String(merged.validatedFolder || '').trim(),
+        rejectedFolderName,
         folderTemplate,
+        requireTimestampWatermark:
+            merged.requireTimestampWatermark !== undefined
+                ? Boolean(merged.requireTimestampWatermark)
+                : DEFAULT_VALIDATION_SETTINGS.requireTimestampWatermark,
+        villageSnapRadiusMeters,
         autoValidateOnDownload: Boolean(merged.autoValidateOnDownload),
         googleMapsApiKey: String(merged.googleMapsApiKey || '').trim(),
         geminiApiKey: String(merged.geminiApiKey || '').trim(),

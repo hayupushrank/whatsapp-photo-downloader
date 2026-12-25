@@ -25,10 +25,11 @@ import {
 import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import { resetWhatsAppProfile } from '../../api';
-import type { BrowserChannel, ConfiguredLogLevel, ValidationSettings } from '../../types';
+import type { BrowserChannel, ConfiguredLogLevel, DuplicateMode, ValidationSettings } from '../../types';
 
 interface ValidationAndPacingSectionProps {
     driveSyncFolder: string;
+    duplicateMode: DuplicateMode;
     validation: ValidationSettings;
     browsingTarget: string | null;
     scrollDelayMinMs: number;
@@ -41,6 +42,7 @@ interface ValidationAndPacingSectionProps {
     logLevel: ConfiguredLogLevel;
     logRetentionDays: number;
     maxRetryAttempts: number;
+    onChangeDuplicateMode: (val: DuplicateMode) => void;
     onChangeValidation: <K extends keyof ValidationSettings>(
         key: K,
         value: ValidationSettings[K]
@@ -66,6 +68,7 @@ interface ValidationAndPacingSectionProps {
 
 export function ValidationAndPacingSection({
     driveSyncFolder,
+    duplicateMode,
     validation,
     browsingTarget,
     scrollDelayMinMs,
@@ -78,6 +81,7 @@ export function ValidationAndPacingSection({
     logLevel,
     logRetentionDays,
     maxRetryAttempts,
+    onChangeDuplicateMode,
     onChangeValidation,
     onBrowseFolder,
     onChangeScrollDelayMin,
@@ -163,6 +167,57 @@ export function ValidationAndPacingSection({
                             value={validation.folderTemplate}
                             onChange={(e) => onChangeValidation('folderTemplate', e.target.value)}
                             helperText={`Tokens: {district}, {village}, {regency} · Example: ${exampleValidatedFolder}`}
+                        />
+
+                        <Grid container spacing={1.5}>
+                            <Grid size={{ xs: 6 }}>
+                                <TextField
+                                    label="Village Snap Radius (m)"
+                                    type="number"
+                                    size="small"
+                                    fullWidth
+                                    value={validation.villageSnapRadiusMeters ?? 500}
+                                    onChange={(e) =>
+                                        onChangeValidation('villageSnapRadiusMeters', Number(e.target.value))
+                                    }
+                                    slotProps={{ htmlInput: { min: 0, max: 5000, step: 50 } }}
+                                    helperText="Merge nearby coords in same village"
+                                />
+                            </Grid>
+                            <Grid size={{ xs: 6 }}>
+                                <TextField
+                                    label="Rejected Folder Name"
+                                    size="small"
+                                    fullWidth
+                                    value={validation.rejectedFolderName || 'rejected'}
+                                    onChange={(e) =>
+                                        onChangeValidation('rejectedFolderName', e.target.value)
+                                    }
+                                    helperText="Inside Drive Sync Folder"
+                                />
+                            </Grid>
+                        </Grid>
+
+                        <FormControlLabel
+                            control={
+                                <Switch
+                                    size="small"
+                                    checked={validation.requireTimestampWatermark !== false}
+                                    onChange={(e) =>
+                                        onChangeValidation('requireTimestampWatermark', e.target.checked)
+                                    }
+                                />
+                            }
+                            label={
+                                <Box>
+                                    <Typography variant="body2" fontWeight={600}>
+                                        Require timestamp watermark (reject &amp; move if missing)
+                                    </Typography>
+                                    <Typography variant="caption" color="text.secondary">
+                                        Photos without a printed camera timestamp are moved to rejected/ and excluded from Sheets.
+                                    </Typography>
+                                </Box>
+                            }
                         />
 
                         <FormControlLabel
@@ -264,6 +319,19 @@ export function ValidationAndPacingSection({
                     />
                 </Grid>
             </Grid>
+
+            <FormControl size="small" fullWidth>
+                <InputLabel id="settings-duplicate-mode">Duplicate Photo Action (Per Group SHA-256)</InputLabel>
+                <Select
+                    labelId="settings-duplicate-mode"
+                    label="Duplicate Photo Action (Per Group SHA-256)"
+                    value={duplicateMode || 'tag'}
+                    onChange={(e) => onChangeDuplicateMode(e.target.value as DuplicateMode)}
+                >
+                    <MenuItem value="tag">Save with dup_ prefix (preserve duplicates — Default)</MenuItem>
+                    <MenuItem value="skip">Skip duplicates silently (do not save duplicate files)</MenuItem>
+                </Select>
+            </FormControl>
 
             <FormControlLabel
                 control={

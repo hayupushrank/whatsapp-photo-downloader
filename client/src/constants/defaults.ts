@@ -20,7 +20,10 @@ export const DEFAULT_GOOGLE_SHEETS: GoogleSheetsSettings = {
 
 export const DEFAULT_VALIDATION: ValidationSettings = {
     validatedFolder: '',
+    rejectedFolderName: 'rejected',
     folderTemplate: 'KDKMP_{district}_{village}',
+    requireTimestampWatermark: true,
+    villageSnapRadiusMeters: 500,
     autoValidateOnDownload: false,
     googleMapsApiKey: '',
     geminiApiKey: '',

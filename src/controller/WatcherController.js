@@ -1572,6 +1572,24 @@ class WatcherController {
             const isDuplicate = Boolean(existingHash);
             const duplicateOf = isDuplicate ? `${existingHash.folderName}/${existingHash.filename}` : null;
 
+            if (isDuplicate && settings.duplicateMode === 'skip') {
+                await this.storage.recordDuplicateSkipped({
+                    messageId: messageKey,
+                    sha256,
+                    groupName: effectiveGroup,
+                    albumId,
+                    duplicateOf,
+                });
+                this.emitLog(
+                    'info',
+                    `Skipped duplicate photo from ${msg.senderNumber || msg.sender} (matches ${duplicateOf})`,
+                    null,
+                    { module: 'watcher' }
+                );
+                this.broadcastState();
+                return { ok: true, saved: false, skippedDuplicate: true, duplicate: true, duplicateOf };
+            }
+
             const { batch, isNew } = this.batcher.resolveBatch({
                 sender: msg.sender,
                 senderNumber: msg.senderNumber,

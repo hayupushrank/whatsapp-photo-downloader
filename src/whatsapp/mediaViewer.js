@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const fsp = require('fs/promises');
 const { SELECTORS } = require('./selectors');
 const { parseAlbumCounterCaption, interruptibleSleep } = require('./parsers');
@@ -510,9 +511,11 @@ async function extractFromMediaViewerCarousel(
 
     let exactTotal = null;
     let expectedItems = Math.max(1, Number(albumItem.estimatedCount) || 1);
-    let maxSlides = albumItem.plusOverlayCount > 0 ? expectedItems + 4 : expectedItems;
+    let maxSlides = expectedItems;
     let visitedSlides = 0;
     let albumOpenedReported = false;
+    let lastExtractedSha = null;
+    let lastAdvanceStalled = false;
 
     try {
         if (!(await waitForMediaViewer(extractor.page, 4000))) {
@@ -554,9 +557,24 @@ async function extractFromMediaViewerCarousel(
                         });
                     }
                 }
-            } else if (slideIdx >= expectedItems && initialHeader?.signature) {
+            } else if (slideIdx > 0 && initialHeader) {
                 const curHeader = await readMediaViewerHeaderMeta(extractor.page);
-                if (curHeader?.signature && curHeader.signature !== initialHeader.signature) break;
+                if (
+                    initialHeader.senderText &&
+                    curHeader?.senderText &&
+                    curHeader.senderText.trim().toLowerCase() !== initialHeader.senderText.trim().toLowerCase()
+                ) {
+                    // Carousel walked into a different sender's message — stop before extracting!
+                    break;
+                }
+                if (
+                    slideIdx >= expectedItems &&
+                    initialHeader.signature &&
+                    curHeader?.signature &&
+                    curHeader.signature !== initialHeader.signature
+                ) {
+                    break;
+                }
             }
 
             visitedSlides += 1;
@@ -574,6 +592,12 @@ async function extractFromMediaViewerCarousel(
                         if (!extracted?.buffer?.length) {
                             throw new Error(`Could not extract slide ${slideIdx + 1} from Media Viewer.`);
                         }
+                        const slideSha = crypto.createHash('sha256').update(extracted.buffer).digest('hex');
+                        if (lastAdvanceStalled && lastExtractedSha && slideSha === lastExtractedSha) {
+                            // Viewer failed to advance to a new slide; stop to avoid duplicate #slideK copies
+                            break;
+                        }
+                        lastExtractedSha = slideSha;
                         processedPhotos += 1;
                         if (typeof onItemExtracted === 'function') {
                             await onItemExtracted({
@@ -617,8 +641,9 @@ async function extractFromMediaViewerCarousel(
             const beforeSrc = await getCurrentViewerMediaSignature(extractor.page);
             if (!(await advanceMediaViewerNext(extractor))) break;
 
-            await waitForViewerMediaChange(extractor.page, beforeSrc, 3500, shouldInterrupt);
+            const changed = await waitForViewerMediaChange(extractor.page, beforeSrc, 3500, shouldInterrupt);
             const afterSrc = await getCurrentViewerMediaSignature(extractor.page);
+            lastAdvanceStalled = !changed || Boolean(beforeSrc && afterSrc && beforeSrc === afterSrc);
             if (beforeSrc && afterSrc && beforeSrc === afterSrc) break;
         }
 
