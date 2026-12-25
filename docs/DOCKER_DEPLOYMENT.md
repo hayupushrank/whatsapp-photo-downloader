@@ -79,7 +79,7 @@ Three directories hold all persistent state outside the container:
 
 | Host Path | Container Path | Purpose |
 | --- | --- | --- |
-| `./data` | `/app/data` | SQLite DB (`wa_foto.db`), append-only `txt.log` |
+| `./data` | `/app/data` | SQLite DB (`wa_foto.db`), rotating `txt.log` & `logs/app-YYYY-MM-DD.jsonl` (downloadable in-dashboard) |
 | `./wa_profile` | `/app/wa_profile` | Persistent WhatsApp Web login session (no re-scanning QR after upgrades!) |
 | `${HOST_OUTPUT_DIR}` | `/app/output_batches` | Downloaded batch folders & `validated/KDKMP_*` folders |
 
@@ -96,15 +96,15 @@ docker compose up -d
 ### Manual Buildx Script
 - **Linux / macOS**:
   ```bash
-  ./scripts/docker-build-multiarch.sh ghcr.io/hayupushrank/whatsapp-photo-downloader:0.1.0-beta.1 --push
+  ./scripts/docker-build-multiarch.sh ghcr.io/hayupushrank/whatsapp-photo-downloader:0.1.0-beta.2 --push
   ```
 - **Windows PowerShell**:
   ```powershell
-  .\scripts\docker-build-multiarch.ps1 -ImageTag "ghcr.io/hayupushrank/whatsapp-photo-downloader:0.1.0-beta.1" -Push
+  .\scripts\docker-build-multiarch.ps1 -ImageTag "ghcr.io/hayupushrank/whatsapp-photo-downloader:0.1.0-beta.2" -Push
   ```
 
 ### Automated GitHub Actions (GHCR)
-Push any version tag (e.g. `git tag v0.1.0-beta.1 && git push origin v0.1.0-beta.1`) or trigger **Publish Multi-Arch Docker Image (GHCR)** manually in GitHub Actions. It builds and pushes `linux/amd64` and `linux/arm64` automatically to `ghcr.io/hayupushrank/whatsapp-photo-downloader` via [docker-publish.yml](../.github/workflows/docker-publish.yml).
+Push any version tag (e.g. `git tag v0.1.0-beta.2 && git push origin v0.1.0-beta.2`) or trigger **Publish Multi-Arch Docker Image (GHCR)** manually in GitHub Actions. It builds and pushes `linux/amd64` and `linux/arm64` automatically to `ghcr.io/hayupushrank/whatsapp-photo-downloader` via [docker-publish.yml](../.github/workflows/docker-publish.yml).
 
 ---
 
@@ -116,7 +116,7 @@ Push any version tag (e.g. `git tag v0.1.0-beta.1 && git push origin v0.1.0-beta
 | `PORT` | `3000` | `3000` | HTTP port |
 | `IN_DOCKER` | `true` | `false` | Enables Docker-safe folder browser & path notices |
 | `HEADLESS` | `true` | `false` | Runs Playwright Chromium headless with desktop Chrome UA |
-| `BROWSER_CHANNEL` | *(bundled Chromium)* | `auto` | Native runs prefer system Edge/Chrome (`auto`, `msedge`, `chrome`, or `chromium`) |
+| `BROWSER_CHANNEL` | *(bundled Chromium)* | `auto` | Native `auto` prefers bundled Playwright Chromium first before Chrome/Edge (`auto`, `chromium`, `chrome`, or `msedge`) |
 | `APP_PASSWORD` | *(empty — disabled)* | *(empty — disabled)* | Optional login password for LAN / NAS access |
 | `WA_DATA_ROOT` | *(auto-detect)* | *(portable → AppData)* | Override base root for `data/`, `wa_profile/`, `output_batches/` |
 | `WA_DATA_DIR` | `/app/data` | `<root>/data` | Override SQLite & `txt.log` directory |

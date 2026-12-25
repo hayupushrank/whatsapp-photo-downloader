@@ -6,6 +6,39 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.1.0-beta.2] - 2026-12-25
+
+### Added
+- **Interactive Analytics Dashboard & Collapsible Left Sidebar**:
+  - Collapsible desktop sidebar (`SidebarNav.tsx`) with mobile drawer support and a compact live watcher/validation/QR status banner (`CompactLiveBanner.tsx`) on secondary views.
+  - Lazy-loaded Analytics Dashboard (`client/src/components/dashboard/`) powered by `@mui/x-charts` and `leaflet` (light/dark adaptive tiles): KPI summary cards, Daily Activity line chart, Validation / Sheets / Duplicates pipeline donuts, interactive GPS map with clustered validated pins, District/Village coverage bar chart, Group & Sender breakdown, one-click drill-down to Batches & Validated Folders, and RFC-4180 CSV export (`GET /api/dashboard/coverage.csv`).
+  - SQLite aggregation engine (`src/storage/dashboardQueries.js`) and REST router (`src/http/routes/dashboardRoutes.js`, `GET /api/dashboard/stats?range=7d|30d|all&group=...`).
+- **Zero-Dependency Structured Rotating Logging & Typed Error Handling**:
+  - Added `AppLogger` (`src/utils/logger.js`) with buffered async writes (250 ms flush batching, immediate flush on errors), dual human-readable `data/txt.log` + daily structured `data/logs/app-YYYY-MM-DD.jsonl` output, automatic `5 MB` file rotation, configurable retention pruning (`1–90` days, default `14`), module tags (`watcher`, `whatsapp`, `ocr`, `http`, `storage`, `sheets`, `retry`, `process`), automatic secret redaction (`APP_PASSWORD`, API keys, Bearer tokens, cookies), and ANSI escape-code stripping.
+  - Added typed `AppError` hierarchy (`ValidationError`, `AuthError`, `NotFoundError`, `ConflictError`, `ExternalServiceError`, `BrowserError`, `StorageError`), Playwright `Call log:` + ANSI cleanup, and smart `classifyRetryError()` with error categories (`DOM_UNMOUNTED`, `MEDIA_VIEWER`, `TIMEOUT`, `NETWORK`, `BROWSER_CLOSED`, `PERMANENT`), exponential backoff (`15s → 240s`), and automatic `Permanent` status after `maxRetryAttempts` (`src/utils/errors.js`).
+  - Added Express request correlation (`X-Request-Id`), `asyncHandler`, structured JSON 404 for unknown `/api/*` paths, central error handler (`src/http/errorMiddleware.js`), and process-level `unhandledRejection` / `uncaughtException` crash log flushers in `server.js`.
+  - Added `GET /api/logs/files`, `GET /api/logs/download?format=txt|jsonl&file=...`, and `DELETE /api/retry?mode=all|permanent`.
+  - Added global React `ErrorBoundary.tsx`, upgraded `LogsAndRetryPanel.tsx` (text search, module dropdown, level chips, expandable structured details, one-click `.jsonl` & `txt.log` downloads, error category chips, **Clear Permanent** & **Clear All** bulk actions), and **Logging & Retry Policy** controls in Settings (`Log Level`, `Log Retention (days)`, `Max Retry Attempts`).
+- **Browser Session Recovery & Boot Options**:
+  - Added `POST /api/whatsapp/profile/reset` and **Reset Browser Session** button in Settings to clear local Chromium profiles cleanly without touching SQLite or downloaded photos.
+  - Added configurable **Browser Engine** selector (`Auto`, `Playwright Chromium`, `Google Chrome`, `Microsoft Edge`) and optional `autoStartOnBoot` setting.
+  - Added **Force Stop** button escape hatch in `TopAppBar` when a browser shutdown takes longer than 5 seconds (`POST /api/watcher/stop` with `{ "force": true }`).
+- **Automated Tests**: Added `test/dashboard.test.js`, `test/logging.test.js`, and expanded `test/whatsapp.test.js` & `test/storage.test.js` (**26 passing tests** across 8 suites).
+
+### Changed
+- **Native Playwright Launch Order**: Native `auto` mode now prefers bundled **Playwright Chromium** first (with 20s per-channel launch timeout and fallback to Chrome/Edge) instead of system Microsoft Edge, avoiding post-PC-restart Edge hangs.
+- **Profile Engine Isolation**: Automatically isolates Playwright Chromium into `wa_profile_chromium/` when an existing `wa_profile/` was created by Microsoft Edge, preventing Chromium profile-format hangs.
+- **Disk Reconciliation**: `POST /api/batches/sync` now reports `removedRetries`, `resetValidatedPhotos`, and `skippedUnmounted` alongside removed batches and photos.
+- **`.gitignore` Hardening**: Added `data/logs/`, `*.jsonl`, and `wa_profile_*/` so rotated logs and engine-isolated browser profiles are never accidentally committed.
+
+### Fixed
+- **Post-Restart Watcher Startup & Stop Lockout**: Fixed Microsoft Edge hanging for 180s on `launchPersistentContext` after PC restart, cleaned stale `SingletonLock` / `lockfile` artifacts before launch, made `launch()` and `goto()` cleanly interruptible on Stop, bounded graceful Stop to 10s with automatic force-close fallback, and added `_activeRunToken` race guards so restarting after Stop always resumes cleanly.
+- **Sync Disk Skipping Deleted Group Subfolders**: Fixed `reconcileStateWithDisk()` misidentifying deleted per-group subfolders (e.g. `output_batches/<Group Name>`) inside a mounted `driveSyncFolder` as an unmounted drive.
+- **Stale Retry Queue After Folder Deletion**: Deleting a group folder (including retry-only groups with 0 saved batches) or deleting a matching single batch folder now automatically clears stale items from `retry_queue` so the next Watcher scan starts fresh from WhatsApp history.
+- **Deleted `validated/` Files & SQLite Sync Metadata**: Deleting a photo copy inside `validated/` now resets its `validationStatus` back to `pending` on Disk Sync (dropping empty Validated Folders), and `_syncAllToDb()` now preserves `error_category`, `retryable`, `next_retry_at`, and null GPS coordinates.
+
+---
+
 ## [0.1.0-beta.1] - 2026-12-23
 
 First public beta release on GitHub (`https://github.com/hayupushrank/whatsapp-photo-downloader`).

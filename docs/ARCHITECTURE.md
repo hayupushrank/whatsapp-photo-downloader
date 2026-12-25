@@ -20,27 +20,32 @@ whatsapp-photo-downloader/
 │   │   └── validationRunner.js         # OCR + geocoding photo validation & manual override runner
 │   ├── http/
 │   │   ├── authMiddleware.js           # Optional APP_PASSWORD cookie/Bearer auth & /api/auth/*
+│   │   ├── errorMiddleware.js          # X-Request-Id correlation, asyncHandler & central JSON error handler
 │   │   ├── createApp.js                # Express app assembly, /api/health, static client/dist & SPA fallback
 │   │   └── routes/
 │   │       ├── watcherRoutes.js        # /api/status, /api/events, /api/settings, /api/watcher/*, /api/retry*, /api/whatsapp/*
 │   │       ├── batchesRoutes.js        # /api/batches/*, /api/open-folder
 │   │       ├── validationRoutes.js     # /api/validation/*
 │   │       ├── sheetsRoutes.js         # /api/sheets/*
-│   │       ├── logsRoutes.js           # /api/logs*
-│   │       └── fsRoutes.js             # /api/browse-folder, /api/fs/*
+│   │       ├── logsRoutes.js           # /api/logs, /api/logs/files, /api/logs/download, /api/logs/open
+│   │       ├── fsRoutes.js             # /api/browse-folder, /api/fs/*
+│   │       └── dashboardRoutes.js      # /api/dashboard/stats, /api/dashboard/coverage.csv
 │   ├── services/
 │   │   ├── batcher.js                  # Folder templates, caption regex, image header parser, exception filters
 │   │   ├── driveUploader.js            # Atomic local-disk writer for Google Drive sync folders
 │   │   ├── photoValidator.js           # Watermark parser, LocalOcrEngine, Gemini fallback, reverse geocoder, manifest writer
 │   │   └── sheetsExporter.js           # Apps Script Web App client & Code.gs generator
 │   ├── storage/
-│   │   ├── defaults.js                 # Default settings & normalizers
-│   │   ├── schema.js                   # SQLite DDL & legacy state.json hydrator
+│   │   ├── defaults.js                 # Default settings & normalizers (incl. logging, retry & browser engine)
+│   │   ├── schema.js                   # SQLite DDL, idempotent migrations & legacy state.json hydrator
 │   │   ├── photoQueries.js             # Joined SQL queries (Sheets export, validation, validated folders, geocode cache)
-│   │   ├── diskReconciler.js           # Disk-vs-DB sync, reference pruning, batch deletion
-│   │   └── StateStorage.js             # Node built-in node:sqlite (WAL) store + append-only txt.log
+│   │   ├── dashboardQueries.js         # SQLite dashboard aggregations, GPS map clusters & CSV coverage builder
+│   │   ├── diskReconciler.js           # Mount-aware disk sync, validated/ reset, retry cleanup & batch deletion
+│   │   └── StateStorage.js             # Node built-in node:sqlite (WAL) store + structured rotating logger
 │   ├── utils/
 │   │   ├── appPaths.js                 # Portable vs OS AppData vs Docker path & runtime env resolver
+│   │   ├── errors.js                   # Typed AppError hierarchy, Playwright ANSI/Call-log cleanup & retry classifier
+│   │   ├── logger.js                   # Zero-dependency buffered rotating logger (txt.log + daily .jsonl + redaction)
 │   │   ├── pathSafety.js               # Path-traversal containment & allowed image extensions
 │   │   └── osDialogs.js                # Native Explorer/Notepad/FolderPicker & FS directory listing
 │   └── whatsapp/
@@ -49,33 +54,39 @@ whatsapp-photo-downloader/
 │       ├── scroller.js                 # Unified #main scroll container helpers
 │       ├── chatScanner.js              # Category/List tabs, sidebar scanner, visible & full-history message scanner
 │       ├── mediaViewer.js              # Single photo & hidden +N album modal/drawer extraction
-│       └── WhatsAppExtractor.js        # Playwright coordinator (headless QR capture + native Edge/Chrome fallback)
+│       └── WhatsAppExtractor.js        # Playwright coordinator (bundled Chromium first, lock cleanup, interruptible launch)
 ├── client/                             # React 19 + TypeScript + Vite + MUI v7 + TanStack Table v8
 │   └── src/
 │       ├── constants/defaults.ts       # Shared frontend defaults & template preview
 │       ├── utils/formatters.ts         # Date/time formatting utilities
 │       ├── hooks/useWatcherStream.ts   # Auth-gated SSE client with automatic polling fallback
 │       └── components/
+│           ├── ErrorBoundary.tsx       # Global React render crash boundary with recovery actions
 │           ├── TopAppBar.tsx
+│           ├── SidebarNav.tsx          # Collapsible left navigation sidebar (desktop + mobile drawer)
+│           ├── CompactLiveBanner.tsx   # Compact watcher/validation/QR status bar for secondary views
 │           ├── StatusProgressCard.tsx
 │           ├── QrCodeCard.tsx          # Live WhatsApp QR code display & enlarge modal
 │           ├── LoginGate.tsx           # Optional APP_PASSWORD sign-in screen
 │           ├── BatchesTable.tsx
 │           ├── ValidatedFoldersPanel.tsx
-│           ├── LogsAndRetryPanel.tsx
+│           ├── LogsAndRetryPanel.tsx   # Searchable Log Explorer + categorized Retry Queue with bulk clear
 │           ├── GroupPickerDialog.tsx
 │           ├── SheetsExportDialog.tsx
 │           ├── FolderBrowserDialog.tsx
 │           ├── SettingsDrawer.tsx
+│           ├── dashboard/              # Lazy-loaded Analytics Dashboard (MUI X Charts + Leaflet GPS Map)
 │           └── settings/               # 5 focused SettingsDrawer section components
-├── test/                               # Node built-in test runner suites (20 tests)
+├── test/                               # Node built-in test runner suites (26 tests across 8 suites)
 │   ├── helpers.js
 │   ├── batcher.test.js
 │   ├── storage.test.js
 │   ├── whatsapp.test.js
 │   ├── sheets.test.js
 │   ├── validation.test.js
-│   └── deployment.test.js
+│   ├── deployment.test.js
+│   ├── dashboard.test.js
+│   └── logging.test.js
 └── docs/                               # Architecture, API reference, Docker & Google Sheets guides
 ```
 
@@ -218,6 +229,9 @@ erDiagram
         INTEGER plus_overlay_count
         INTEGER attempts
         TEXT last_error
+        TEXT error_category
+        INTEGER retryable
+        TEXT next_retry_at
         TEXT added_at
         TEXT last_attempt_at
         TEXT status
@@ -244,4 +258,5 @@ erDiagram
 - **SSE (`GET /api/events`)**: Pushes `snapshot` events on every state transition/progress/QR update and `log` events on every activity line, with a 20-second keepalive heartbeat. The frontend `useWatcherStream` hook gates connection on authentication and falls back seamlessly to 3-second polling of `GET /api/status` if SSE drops.
 - **Headless QR Streaming**: When WhatsApp Web displays a QR code, `WhatsAppExtractor.waitForLogin()` captures a PNG screenshot every ~5 seconds and streams `runtime.qrDataUrl` to `QrCodeCard.tsx`, clearing it immediately once `#pane-side` loads.
 - **Portable vs AppData vs Docker Paths (`src/utils/appPaths.js`)**: Resolves runtime directories in priority order: explicit `WA_*` env vars → portable current directory (if writable) → OS per-user AppData fallback (`%LOCALAPPDATA%` / `~/Library/Application Support` / `~/.local/share`).
-- **Disk Reconciliation**: Runs automatically at startup, before starting a watcher pass, every 5 seconds while at least one SSE dashboard client is connected, and on demand via **Sync with Disk** (`POST /api/batches/sync`). Includes an unmounted-root safety guard (if a parent sync root folder disappears completely, batch records are preserved instead of wiped).
+- **Mount-Aware Disk Reconciliation (`src/storage/diskReconciler.js`)**: Runs automatically at startup, before starting a watcher pass, every 5 seconds while at least one SSE dashboard client is connected, and on demand via **Sync with Disk** (`POST /api/batches/sync`). Distinguishes deleted per-group subfolders inside a mounted `driveSyncFolder` from a disconnected external/Google Drive, automatically clears stale `retry_queue` entries for deleted group folders (including retry-only groups) and matching single-batch deletes, and resets missing `validated/` photo copies back to `pending`.
+- **Structured Rotating Logging & Error Handling (`src/utils/logger.js`, `src/utils/errors.js`, `src/http/errorMiddleware.js`)**: Writes buffered, secret-redacted, ANSI-stripped logs to both `data/txt.log` and daily `data/logs/app-YYYY-MM-DD.jsonl` with `5 MB` rotation and configurable retention pruning. All `/api/*` requests carry an `X-Request-Id` header and return consistent `{ ok: false, error, code, requestId }` JSON on errors.

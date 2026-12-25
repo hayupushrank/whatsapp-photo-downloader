@@ -10,12 +10,14 @@ data/*.db
 data/*.db-wal
 data/*.db-shm
 data/txt.log
+data/logs/
 data/state.json
 data/state.json.*
 data/tessdata/
 
-# Persistent Playwright WhatsApp Web profile, rclone tokens & downloaded photo outputs
+# Persistent Playwright WhatsApp Web profiles, rclone tokens & downloaded photo outputs
 wa_profile/
+wa_profile_*/
 output_batches/
 rclone/
 
@@ -23,6 +25,7 @@ rclone/
 .DS_Store
 Thumbs.db
 *.log
+*.jsonl
 .env
 .env.*
 !.env.example

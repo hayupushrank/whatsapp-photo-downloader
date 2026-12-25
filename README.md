@@ -1,6 +1,6 @@
 # WhatsApp Photo Downloader (`WA Drive Batcher`)
 
-> **Beta Release (`v0.1.0-beta.1`)** · MIT Licensed · Local-first & Docker-ready (`linux/amd64` + `linux/arm64`)
+> **Beta Release (`v0.1.0-beta.2`)** · MIT Licensed · Local-first & Docker-ready (`linux/amd64` + `linux/arm64`)
 
 A local-first Node.js + Playwright + React (MUI v7 + TanStack Table) web application that safely collects photos (including hidden `+N` albums) from one or more WhatsApp Web groups, organizes them into configurable batch folders synced with Google Drive, validates watermark GPS/address metadata into standardized `KDKMP_{district}_{village}` folders with rich `manifest.json` files, and exports photo links to Google Sheets.
 
@@ -10,9 +10,10 @@ A local-first Node.js + Playwright + React (MUI v7 + TanStack Table) web applica
 
 ## Key Features
 
+- **Interactive Analytics Dashboard & Collapsible Navigation**: Left collapsible sidebar (`Dashboard`, `Batches`, `Validated Folders`, `Logs & Retry`), live KPI cards, Daily Activity chart, Validation/Sheets/Duplicates donuts, interactive Leaflet GPS coverage map, District/Village coverage bar chart, Group/Sender breakdown, CSV export, and one-click drill-down into Batches and Validated Folders.
 - **Cross-Device Docker Bundle (`amd64` + `arm64`)**: Runs identically on Windows 10/11, macOS (Apple Silicon & Intel), and Linux/NAS with headless Chromium, pre-baked offline OCR, live in-dashboard QR scanning, optional `APP_PASSWORD` LAN authentication, and an optional `rclone` Google Drive sync sidecar.
 - **First-Time Interactive Group Discovery**: Click **Start & Scan Groups** with zero groups pre-configured — WhatsApp Web opens for QR sign-in (with live QR streamed directly into the dashboard), scans your **Groups** tab (and custom WhatsApp Lists/Categories), and lets you pick which groups to monitor.
-- **Native Chrome/Edge Auto-Detection**: When run natively via `npm start`, Playwright automatically prefers installed **Microsoft Edge** or **Google Chrome** before falling back to bundled Chromium, and auto-detects portable vs OS AppData storage paths.
+- **Resilient Browser Lifecycle & Session Recovery**: Prefers bundled **Playwright Chromium** first (with configurable Browser Engine selector and fallback to Chrome/Edge), automatically clears stale `SingletonLock` files after PC restarts, isolates mismatched Edge/Chromium profiles, bounds Stop with a **Force Stop** escape hatch, and provides one-click **Reset Browser Session** in Settings.
 - **Multi-Group Rotation & Per-Group Folders**: Monitor multiple WhatsApp groups with optional per-group output directories and per-group duplicate scoping.
 - **Two-Phase Full-History Scan & Progress Bar**: Scans from oldest history to latest, counts undownloaded photos & hidden `+N` albums, then downloads chronologically with human-like scroll/save delays and live Pause/Resume.
 - **Hidden `+N` Album Extraction**: Opens collapsed multi-photo albums (e.g. `3 visible + 37 hidden = 40`), extracts every photo (skipping videos), reconciles progress totals, and supports per-photo caption overrides.
@@ -23,7 +24,8 @@ A local-first Node.js + Playwright + React (MUI v7 + TanStack Table) web applica
   - Runs 100% local `tesseract.js` OCR (bottom 40% → top 30% → full-image fallback, plus optional Gemini Vision fallback) to read timestamp, GPS coordinates, or printed addresses (`Kec.` / `Desa`).
   - Reverse-geocodes coordinates via free **OpenStreetMap Nominatim + BigDataCloud** (or optional Google Maps Geocoding API) with persistent SQLite coordinate caching (`geocode_cache`).
   - Copies validated photos non-destructively into `validated/KDKMP_{district}_{village}/` (or `validated/_needs_review/` with one-click manual assignment) and writes a rich `manifest.json` containing sender name, sender number, WhatsApp group, uploaded/captured/downloaded/validated timestamps, coordinates, and total photo count.
-- **SQLite Persistence & Disk Reconciliation**: Uses Node's built-in `node:sqlite` (`data/wa_foto.db`, WAL mode) with automatic migration from legacy `data/state.json`, live disk sync (**Sync with Disk**), and continuous append-only `data/txt.log` logging (preserved even after **Clear History**).
+- **SQLite Persistence & Mount-Aware Disk Reconciliation**: Uses Node's built-in `node:sqlite` (`data/wa_foto.db`, WAL mode) with automatic migration from legacy `data/state.json`, mount-aware **Sync with Disk** (prunes deleted group/batch folders, clears stale Retry Queue entries for deleted folders, and resets deleted `validated/` copies back to `pending` while still guarding disconnected external drives).
+- **Structured Rotating Logs & Smart Retry Queue**: Dual output to `data/txt.log` and daily `data/logs/app-YYYY-MM-DD.jsonl` with buffered async writes, `5 MB` rotation, configurable log level & retention pruning (default `14` days), automatic secret redaction, ANSI/Playwright Call-log cleanup, searchable Log Explorer with `.jsonl`/`txt.log` downloads, categorized Retry Queue with exponential backoff & `Permanent` auto-marking, bulk **Clear Permanent** / **Clear All**, and a global React `ErrorBoundary`.
 - **Google Sheets Export (Zero OAuth Boilerplate)**: Exports local paths and/or real Google Drive file URLs via a copy-pasteable Google Apps Script Web App (`Code.gs`), with duplicate-row prevention and missing-Drive-URL re-sync.
 
 ---
@@ -46,7 +48,7 @@ docker compose up -d
 
 Pre-built multi-arch images (`linux/amd64`, `linux/arm64`) are published to:
 - `ghcr.io/hayupushrank/whatsapp-photo-downloader:latest`
-- `ghcr.io/hayupushrank/whatsapp-photo-downloader:0.1.0-beta.1`
+- `ghcr.io/hayupushrank/whatsapp-photo-downloader:0.1.0-beta.2`
 
 Then open **http://localhost:3000**, click **Start & Scan Groups**, and scan the live WhatsApp QR code directly inside the dashboard. See [docs/DOCKER_DEPLOYMENT.md](docs/DOCKER_DEPLOYMENT.md) for Google Drive bind-mounts, `rclone` NAS sync, optional `APP_PASSWORD` protection, and multi-arch builds.
 
@@ -65,7 +67,7 @@ npm install
 npm run install:client
 npm run build
 
-# 3. Optional: install Playwright Chromium (native runs auto-detect installed Edge/Chrome first)
+# 3. Install Playwright Chromium (recommended for native runs; avoids post-restart Edge hangs)
 npm run install:browser
 
 # 4. Start the local server (http://127.0.0.1:3000)
@@ -136,8 +138,9 @@ Photos without readable GPS coordinates or address text are copied into `validat
 
 ## Troubleshooting
 
-- **WhatsApp Web QR keeps asking to scan**: Ensure `wa_profile/` is mounted/writable and only one instance of the server is running.
-- **Deleted a folder in Explorer, still seeing it in the UI**: Click **Sync with Disk** in the Batches toolbar (also runs automatically every 5s while the dashboard is open and before every scan).
+- **WhatsApp Web QR keeps asking to scan or browser hangs after PC restart**: Ensure `wa_profile/` (or `wa_profile_chromium/`) is writable and only one server instance is running. If a browser launch hangs, click **Force Stop** (appears 5s after clicking Stop), or open **Settings → Advanced & Recovery → Reset Browser Session** to clear stale Chromium profile data without losing SQLite records or photos.
+- **Deleted a folder in Explorer, still seeing it or stale retries in the UI**: Click **Sync with Disk** in the Batches toolbar (also runs automatically at startup and every 5s while the dashboard is open). It removes deleted batch/group folders, clears stale Retry Queue items for deleted folders, and resets missing `validated/` copies back to `pending`.
+- **Inspecting errors or sharing diagnostics**: Open **Logs & Retry** to filter by level, module, or keyword, expand structured details (`code`, `requestId`, `meta`), or download `txt.log` / daily `.jsonl` logs directly from the browser (secrets and API keys are automatically redacted).
 - **OCR missed a blurry photo**: Open the **Validated Folders** tab → expand `_needs_review` → click **Assign Location** (enter District/Village or Lat/Lng), or configure an optional Gemini API key in Settings for automatic fallback on unreadable watermarks.
 - **Google Drive URLs show as pending after export**: Wait for Google Drive for Desktop / `rclone` to finish uploading the new folder, then click **Export to Sheets → Re-sync Missing Drive URLs**.
 
