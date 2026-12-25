@@ -1,5 +1,7 @@
 import type {
     BatchDetail,
+    DashboardRange,
+    DashboardStats,
     GoogleSheetsSettings,
     Settings,
     SheetLinkMode,
@@ -67,8 +69,15 @@ export function pauseWatcher(): Promise<{ ok: boolean; paused: boolean; message:
     return apiRequest('/api/watcher/pause', { method: 'POST' });
 }
 
-export function stopWatcher(): Promise<{ ok: boolean; stopped: boolean; message: string }> {
-    return apiRequest('/api/watcher/stop', { method: 'POST' });
+export function stopWatcher(force = false): Promise<{ ok: boolean; stopped: boolean; forced?: boolean; message: string }> {
+    return apiRequest('/api/watcher/stop', {
+        method: 'POST',
+        body: JSON.stringify(force ? { force: true } : {}),
+    });
+}
+
+export function resetWhatsAppProfile(): Promise<{ ok: boolean; removed: string[]; message: string }> {
+    return apiRequest('/api/whatsapp/profile/reset', { method: 'POST' });
 }
 
 export function rescanHistory(): Promise<{ ok: boolean; message: string }> {
@@ -84,6 +93,15 @@ export function retryFailed(id?: string): Promise<{ ok: boolean; retried?: numbe
 
 export function dismissRetryItem(id: string): Promise<{ ok: boolean }> {
     return apiRequest(`/api/retry/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function clearRetryQueue(mode: 'all' | 'permanent' = 'all'): Promise<{
+    ok: boolean;
+    removedCount: number;
+    remaining: number;
+    message: string;
+}> {
+    return apiRequest(`/api/retry?mode=${encodeURIComponent(mode)}`, { method: 'DELETE' });
 }
 
 export function openOutputFolder(
@@ -187,6 +205,9 @@ export function syncBatchesWithDisk(): Promise<{
     changed: boolean;
     removedBatches: number;
     removedPhotos: number;
+    removedRetries?: number;
+    resetValidatedPhotos?: number;
+    skippedUnmounted?: number;
     message: string;
 }> {
     return apiRequest('/api/batches/sync', { method: 'POST' });
@@ -200,6 +221,7 @@ export function deleteBatch(
     removed: boolean;
     folderName: string;
     deletedFromDisk: boolean;
+    removedRetries?: number;
     message: string;
 }> {
     return apiRequest(`/api/batches/${encodeURIComponent(batchId)}?deleteFiles=${deleteFiles ? 'true' : 'false'}`, {
@@ -222,6 +244,10 @@ export function openActivityLogFile(): Promise<{
     message: string;
 }> {
     return apiRequest('/api/logs/open', { method: 'POST' });
+}
+
+export function getLogDownloadUrl(format: 'txt' | 'jsonl' = 'txt'): string {
+    return `/api/logs/download?format=${encodeURIComponent(format)}`;
 }
 
 export function fetchSheetsScriptTemplate(): Promise<{ ok: boolean; script: string }> {
@@ -323,4 +349,26 @@ export function openValidatedFolder(folderName?: string): Promise<{ ok: boolean;
         method: 'POST',
         body: JSON.stringify(folderName ? { folderName } : {}),
     });
+}
+
+export function fetchDashboardStats(options?: {
+    range?: DashboardRange;
+    group?: string;
+}): Promise<DashboardStats> {
+    const params = new URLSearchParams();
+    if (options?.range) params.set('range', options.range);
+    if (options?.group) params.set('group', options.group);
+    const qs = params.toString();
+    return apiRequest(`/api/dashboard/stats${qs ? `?${qs}` : ''}`);
+}
+
+export function getDashboardCoverageCsvUrl(options?: {
+    range?: DashboardRange;
+    group?: string;
+}): string {
+    const params = new URLSearchParams();
+    if (options?.range) params.set('range', options.range);
+    if (options?.group) params.set('group', options.group);
+    const qs = params.toString();
+    return `/api/dashboard/coverage.csv${qs ? `?${qs}` : ''}`;
 }

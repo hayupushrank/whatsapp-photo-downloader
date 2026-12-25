@@ -1,20 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     Alert,
-    Badge,
     Box,
+    CircularProgress,
     Container,
     CssBaseline,
     Paper,
     Snackbar,
     Stack,
-    Tab,
-    Tabs,
     ThemeProvider,
+    Typography,
     type PaletteMode,
 } from '@mui/material';
 import {
     clearActivityLogs,
+    clearRetryQueue,
     deleteBatch,
     dismissRetryItem,
     fetchAuthStatus,
@@ -33,19 +33,23 @@ import {
     updateSettings,
 } from './api';
 import { BatchesTable } from './components/BatchesTable';
+import { CompactLiveBanner } from './components/CompactLiveBanner';
 import { GroupPickerDialog } from './components/GroupPickerDialog';
 import { LoginGate } from './components/LoginGate';
 import { LogsAndRetryPanel } from './components/LogsAndRetryPanel';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { SheetsExportDialog } from './components/SheetsExportDialog';
-import { StatusProgressCard } from './components/StatusProgressCard';
+import { SidebarNav, type NavSection } from './components/SidebarNav';
 import { TopAppBar } from './components/TopAppBar';
 import { ValidatedFoldersPanel } from './components/ValidatedFoldersPanel';
 import { useWatcherStream } from './hooks/useWatcherStream';
 import { buildAppTheme } from './theme';
 import type { BatchSummary, Settings } from './types';
 
+const DashboardPage = lazy(() => import('./components/dashboard/DashboardPage'));
+
 const THEME_STORAGE_KEY = 'wa-drive-batcher-theme-mode';
+const SIDEBAR_COLLAPSED_KEY = 'wa-drive-batcher-sidebar-collapsed';
 
 function getInitialThemeMode(): PaletteMode {
     try {
@@ -57,8 +61,30 @@ function getInitialThemeMode(): PaletteMode {
     return 'light';
 }
 
+function getInitialSidebarCollapsed(): boolean {
+    try {
+        return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true';
+    } catch {
+        return false;
+    }
+}
+
 export function App() {
     const [mode, setMode] = useState<PaletteMode>(getInitialThemeMode);
+    const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
+    const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(getInitialSidebarCollapsed);
+    const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+    const [batchDrill, setBatchDrill] = useState<{ group: string; search: string; nonce: number }>({
+        group: '',
+        search: '',
+        nonce: 0,
+    });
+    const [validatedDrill, setValidatedDrill] = useState<{ search: string; nonce: number }>({
+        search: '',
+        nonce: 0,
+    });
+
     const [authState, setAuthState] = useState<{
         checked: boolean;
         authRequired: boolean;
@@ -66,7 +92,6 @@ export function App() {
     }>({ checked: false, authRequired: false, authenticated: false });
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [groupPickerOpen, setGroupPickerOpen] = useState(false);
-    const [folderViewTab, setFolderViewTab] = useState<'batches' | 'validated'>('batches');
     const [syncingDisk, setSyncingDisk] = useState(false);
     const prevStateRef = useRef<string | null>(null);
     const [sheetsExportDialog, setSheetsExportDialog] = useState<{
@@ -135,6 +160,35 @@ export function App() {
             }
             return next;
         });
+    }, []);
+
+    const handleToggleSidebar = useCallback(() => {
+        setSidebarCollapsed((prev) => {
+            const next = !prev;
+            try {
+                window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(next));
+            } catch {
+                // Ignore
+            }
+            return next;
+        });
+    }, []);
+
+    const handleDrillToBatches = useCallback((options?: { group?: string; search?: string }) => {
+        setBatchDrill((prev) => ({
+            group: options?.group || '',
+            search: options?.search || '',
+            nonce: prev.nonce + 1,
+        }));
+        setActiveSection('batches');
+    }, []);
+
+    const handleDrillToValidated = useCallback((search?: string) => {
+        setValidatedDrill((prev) => ({
+            search: search || '',
+            nonce: prev.nonce + 1,
+        }));
+        setActiveSection('validated');
     }, []);
 
     const runAction = useCallback(
@@ -231,6 +285,16 @@ export function App() {
         [runAction]
     );
 
+    const handleClearRetryQueue = useCallback(
+        (mode: 'all' | 'permanent') => {
+            void runAction(
+                () => clearRetryQueue(mode),
+                mode === 'permanent' ? 'Cleared permanent failures.' : 'Cleared Retry Queue.'
+            );
+        },
+        [runAction]
+    );
+
     const handleClearLogs = useCallback(() => {
         void runAction(clearActivityLogs, 'Cleared Activity Log panel (saved in data/txt.log).');
     }, [runAction]);
@@ -266,7 +330,7 @@ export function App() {
 
     const handleValidatePhotos = useCallback(
         (options?: { batchIds?: string[]; onlyNeedsReview?: boolean }) => {
-            setFolderViewTab('validated');
+            setActiveSection('validated');
             void runAction(() => runPhotoValidation(options), 'Photo validation complete.');
         },
         [runAction]
@@ -300,6 +364,9 @@ export function App() {
         [validatedFolders]
     );
 
+    const enabledGroupCount = (snapshot?.settings.groups || []).filter((g) => g.enabled).length;
+    const needsGroupConfig = Boolean(snapshot && enabledGroupCount === 0 && !snapshot.settings.groupName?.trim());
+
     return (
         <ThemeProvider theme={theme}>
             <CssBaseline />
@@ -310,153 +377,175 @@ export function App() {
                     }
                 />
             ) : (
-            <Box sx={{ minHeight: '100vh', bgcolor: 'background.default', display: 'flex', flexDirection: 'column' }}>
-                <TopAppBar
-                    snapshot={snapshot}
-                    streamHealth={streamHealth}
-                    mode={mode}
-                    onToggleTheme={handleToggleTheme}
-                    onOpenSettings={() => setSettingsOpen(true)}
-                    onOpenGroupPicker={() => setGroupPickerOpen(true)}
-                    onStart={handleStart}
-                    onPause={() => void runAction(pauseWatcher, 'Pause requested.')}
-                    onStop={() => void runAction(stopWatcher, 'Watcher stopped.')}
-                    onRescan={() => void runAction(rescanHistory, 'Full history rescan started.')}
-                    onRetryAll={() => void runAction(() => retryFailed(), 'Retry started.')}
-                    onOpenFolder={() => void runAction(() => openOutputFolder(), 'Opened output folder.')}
-                    authRequired={authState.authRequired}
-                    onLogout={handleLogout}
-                />
+                <Box sx={{ minHeight: '100vh', bgcolor: 'background.default', display: 'flex', flexDirection: 'column' }}>
+                    <TopAppBar
+                        snapshot={snapshot}
+                        streamHealth={streamHealth}
+                        mode={mode}
+                        onToggleTheme={handleToggleTheme}
+                        onToggleMobileNav={() => setMobileNavOpen((prev) => !prev)}
+                        onOpenSettings={() => setSettingsOpen(true)}
+                        onOpenGroupPicker={() => setGroupPickerOpen(true)}
+                        onStart={handleStart}
+                        onPause={() => void runAction(pauseWatcher, 'Pause requested.')}
+                        onStop={(force) =>
+                            void runAction(
+                                () => stopWatcher(Boolean(force)),
+                                force ? 'Watcher force-stopped cleanly.' : 'Watcher stopped.'
+                            )
+                        }
+                        onRescan={() => void runAction(rescanHistory, 'Full history rescan started.')}
+                        onRetryAll={() => void runAction(() => retryFailed(), 'Retry started.')}
+                        onOpenFolder={() => void runAction(() => openOutputFolder(), 'Opened output folder.')}
+                        authRequired={authState.authRequired}
+                        onLogout={handleLogout}
+                    />
 
-                <Container maxWidth={false} sx={{ maxWidth: 1560, py: 2.5, flex: 1 }}>
-                    <Stack spacing={2.5}>
-                        <StatusProgressCard
-                            snapshot={snapshot}
-                            onOpenGroupPicker={() => setGroupPickerOpen(true)}
+                    <Box sx={{ display: 'flex', flex: 1, minWidth: 0 }}>
+                        <SidebarNav
+                            activeSection={activeSection}
+                            collapsed={sidebarCollapsed}
+                            mobileOpen={mobileNavOpen}
+                            batchesCount={snapshot?.batches.length ?? 0}
+                            validatedFoldersCount={validatedFolders.length}
+                            needsReviewCount={needsReviewTotal}
+                            retryCount={snapshot?.retryQueue.length ?? 0}
+                            needsGroupConfig={needsGroupConfig}
+                            onSelectSection={setActiveSection}
+                            onToggleCollapse={handleToggleSidebar}
+                            onCloseMobile={() => setMobileNavOpen(false)}
+                            onOpenSettings={() => setSettingsOpen(true)}
                         />
 
-                        <Box>
-                            <Paper
-                                variant="outlined"
-                                sx={{
-                                    px: 2,
-                                    mb: 1.5,
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'space-between',
-                                }}
-                            >
-                                <Tabs
-                                    value={folderViewTab}
-                                    onChange={(_e, v: 'batches' | 'validated') => setFolderViewTab(v)}
-                                >
-                                    <Tab
-                                        value="batches"
-                                        label={`Downloaded Batches (${snapshot?.batches.length ?? 0})`}
-                                    />
-                                    <Tab
-                                        value="validated"
-                                        label={
-                                            <Badge
-                                                badgeContent={needsReviewTotal}
-                                                color="warning"
-                                                max={99}
-                                                sx={{ pr: needsReviewTotal > 0 ? 1.5 : 0 }}
-                                            >
-                                                <span>Validated Folders ({validatedFolders.length})</span>
-                                            </Badge>
-                                        }
-                                    />
-                                </Tabs>
-                            </Paper>
+                        <Box component="main" sx={{ flex: 1, minWidth: 0 }}>
+                            <Container maxWidth={false} sx={{ maxWidth: 1600, py: 2.5 }}>
+                                <Stack spacing={2.25}>
+                                    {activeSection !== 'dashboard' && (
+                                        <CompactLiveBanner
+                                            snapshot={snapshot}
+                                            onGoToDashboard={() => setActiveSection('dashboard')}
+                                            onOpenGroupPicker={() => setGroupPickerOpen(true)}
+                                        />
+                                    )}
 
-                            {folderViewTab === 'batches' ? (
-                                <BatchesTable
-                                    batches={snapshot?.batches ?? []}
-                                    onOpenBatchFolder={handleOpenBatchFolder}
-                                    onSyncDisk={handleSyncDisk}
-                                    onDeleteBatch={handleDeleteBatch}
-                                    onOpenSheetsExport={handleOpenSheetsExport}
-                                    onValidateBatch={(batch) =>
-                                        handleValidatePhotos({ batchIds: [batch.batchId] })
-                                    }
-                                    validating={Boolean(snapshot?.runtime.validation?.running)}
-                                    syncingDisk={syncingDisk}
-                                />
-                            ) : (
-                                <ValidatedFoldersPanel
-                                    folders={validatedFolders}
-                                    validation={snapshot?.runtime.validation}
-                                    pendingCount={pendingValidationCount}
-                                    onValidatePending={() => handleValidatePhotos()}
-                                    onRevalidateNeedsReview={() =>
-                                        handleValidatePhotos({ onlyNeedsReview: true })
-                                    }
-                                    onStopValidation={handleStopValidation}
-                                    onOpenValidatedFolder={handleOpenValidatedFolder}
-                                    onNotify={showToast}
-                                />
-                            )}
+                                    {activeSection === 'dashboard' && (
+                                        <Suspense
+                                            fallback={
+                                                <Paper sx={{ p: 6, textAlign: 'center' }}>
+                                                    <CircularProgress size={28} />
+                                                    <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
+                                                        Loading analytics dashboard…
+                                                    </Typography>
+                                                </Paper>
+                                            }
+                                        >
+                                            <DashboardPage
+                                                snapshot={snapshot}
+                                                onOpenGroupPicker={() => setGroupPickerOpen(true)}
+                                                onDrillToBatches={handleDrillToBatches}
+                                                onDrillToValidated={handleDrillToValidated}
+                                            />
+                                        </Suspense>
+                                    )}
+
+                                    {activeSection === 'batches' && (
+                                        <BatchesTable
+                                            batches={snapshot?.batches ?? []}
+                                            onOpenBatchFolder={handleOpenBatchFolder}
+                                            onSyncDisk={handleSyncDisk}
+                                            onDeleteBatch={handleDeleteBatch}
+                                            onOpenSheetsExport={handleOpenSheetsExport}
+                                            onValidateBatch={(batch) =>
+                                                handleValidatePhotos({ batchIds: [batch.batchId] })
+                                            }
+                                            validating={Boolean(snapshot?.runtime.validation?.running)}
+                                            syncingDisk={syncingDisk}
+                                            initialGroupFilter={batchDrill.group}
+                                            initialSearch={batchDrill.search}
+                                            filterNonce={batchDrill.nonce}
+                                        />
+                                    )}
+
+                                    {activeSection === 'validated' && (
+                                        <ValidatedFoldersPanel
+                                            folders={validatedFolders}
+                                            validation={snapshot?.runtime.validation}
+                                            pendingCount={pendingValidationCount}
+                                            onValidatePending={() => handleValidatePhotos()}
+                                            onRevalidateNeedsReview={() =>
+                                                handleValidatePhotos({ onlyNeedsReview: true })
+                                            }
+                                            onStopValidation={handleStopValidation}
+                                            onOpenValidatedFolder={handleOpenValidatedFolder}
+                                            onNotify={showToast}
+                                            initialSearch={validatedDrill.search}
+                                            filterNonce={validatedDrill.nonce}
+                                        />
+                                    )}
+
+                                    {activeSection === 'logs' && (
+                                        <LogsAndRetryPanel
+                                            logs={logs}
+                                            retryQueue={snapshot?.retryQueue ?? []}
+                                            isRetrying={snapshot?.runtime.isRetrying ?? false}
+                                            onRetryOne={handleRetryOne}
+                                            onDismissOne={handleDismissOne}
+                                            onClearRetryQueue={handleClearRetryQueue}
+                                            onClearLogs={handleClearLogs}
+                                            onOpenLogFile={handleOpenLogFile}
+                                        />
+                                    )}
+                                </Stack>
+                            </Container>
                         </Box>
+                    </Box>
 
-                        <LogsAndRetryPanel
-                            logs={logs}
-                            retryQueue={snapshot?.retryQueue ?? []}
-                            isRetrying={snapshot?.runtime.isRetrying ?? false}
-                            onRetryOne={handleRetryOne}
-                            onDismissOne={handleDismissOne}
-                            onClearLogs={handleClearLogs}
-                            onOpenLogFile={handleOpenLogFile}
-                        />
-                    </Stack>
-                </Container>
+                    <SheetsExportDialog
+                        open={sheetsExportDialog.open}
+                        targetBatch={sheetsExportDialog.batch}
+                        filteredBatchIds={sheetsExportDialog.filteredBatchIds}
+                        allBatches={snapshot?.batches ?? []}
+                        sheetsSettings={snapshot?.settings.googleSheets ?? null}
+                        onClose={() => setSheetsExportDialog((prev) => ({ ...prev, open: false }))}
+                        onOpenSettings={() => setSettingsOpen(true)}
+                        onNotify={showToast}
+                    />
 
-                <SheetsExportDialog
-                    open={sheetsExportDialog.open}
-                    targetBatch={sheetsExportDialog.batch}
-                    filteredBatchIds={sheetsExportDialog.filteredBatchIds}
-                    allBatches={snapshot?.batches ?? []}
-                    sheetsSettings={snapshot?.settings.googleSheets ?? null}
-                    onClose={() => setSheetsExportDialog((prev) => ({ ...prev, open: false }))}
-                    onOpenSettings={() => setSettingsOpen(true)}
-                    onNotify={showToast}
-                />
+                    <GroupPickerDialog
+                        open={groupPickerOpen}
+                        watcherState={snapshot?.runtime.state ?? 'Idle'}
+                        statusDetail={snapshot?.runtime.statusDetail ?? ''}
+                        discoveredChats={snapshot?.runtime.discoveredChats}
+                        existingGroups={snapshot?.settings.groups ?? []}
+                        onClose={() => setGroupPickerOpen(false)}
+                        onNotify={showToast}
+                    />
 
-                <GroupPickerDialog
-                    open={groupPickerOpen}
-                    watcherState={snapshot?.runtime.state ?? 'Idle'}
-                    statusDetail={snapshot?.runtime.statusDetail ?? ''}
-                    discoveredChats={snapshot?.runtime.discoveredChats}
-                    existingGroups={snapshot?.settings.groups ?? []}
-                    onClose={() => setGroupPickerOpen(false)}
-                    onNotify={showToast}
-                />
+                    <SettingsDrawer
+                        open={settingsOpen}
+                        settings={snapshot?.settings ?? null}
+                        onClose={() => setSettingsOpen(false)}
+                        onSave={handleSaveSettings}
+                        onOpenGroupPicker={() => setGroupPickerOpen(true)}
+                        onNotify={showToast}
+                    />
 
-                <SettingsDrawer
-                    open={settingsOpen}
-                    settings={snapshot?.settings ?? null}
-                    onClose={() => setSettingsOpen(false)}
-                    onSave={handleSaveSettings}
-                    onOpenGroupPicker={() => setGroupPickerOpen(true)}
-                    onNotify={showToast}
-                />
-
-                <Snackbar
-                    open={toast.open}
-                    autoHideDuration={3800}
-                    onClose={() => setToast((prev) => ({ ...prev, open: false }))}
-                    anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
-                >
-                    <Alert
+                    <Snackbar
+                        open={toast.open}
+                        autoHideDuration={3800}
                         onClose={() => setToast((prev) => ({ ...prev, open: false }))}
-                        severity={toast.severity}
-                        variant="filled"
-                        sx={{ width: '100%' }}
+                        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
                     >
-                        {toast.message}
-                    </Alert>
-                </Snackbar>
-            </Box>
+                        <Alert
+                            onClose={() => setToast((prev) => ({ ...prev, open: false }))}
+                            severity={toast.severity}
+                            variant="filled"
+                            sx={{ width: '100%' }}
+                        >
+                            {toast.message}
+                        </Alert>
+                    </Snackbar>
+                </Box>
             )}
         </ThemeProvider>
     );

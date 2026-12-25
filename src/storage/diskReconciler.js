@@ -2,6 +2,7 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
 const { resolveContainedPath } = require('../utils/pathSafety');
+const { resolveGroupOutputFolder, extractPhoneDigits } = require('../services/batcher');
 
 /**
  * Resolve the parent root directory and full folder path on disk for a batch record.
@@ -12,6 +13,247 @@ function resolveBatchDirectory(batch, defaultDriveSyncFolder) {
     const batchDir = resolveContainedPath(parentRoot, batch.folderName);
     if (!batchDir) return null;
     return { parentRoot, batchDir };
+}
+
+/**
+ * Check whether `childPath` is identical to or strictly contained inside `parentPath`.
+ */
+function isSubPath(childPath, parentPath) {
+    const resolvedChild = path.resolve(childPath);
+    const resolvedParent = path.resolve(parentPath);
+    const rel = path.relative(resolvedParent, resolvedChild);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/**
+ * Determine whether the storage volume / mount for `targetParentRoot` is available so we
+ * can distinguish a user-deleted subfolder from a disconnected external / Google Drive.
+ *
+ * - If `targetParentRoot` itself exists -> mounted (`true`).
+ * - If `targetParentRoot` is a subfolder inside `defaultDriveSyncFolder`:
+ *     - If `defaultDriveSyncFolder` exists -> mounted (`true`), meaning the user deleted the
+ *       group or validated subfolder while the drive remained online.
+ *     - If `defaultDriveSyncFolder` does NOT exist:
+ *         - Background/auto sync (`allowMissingBaseDir = false`): guard (`false`).
+ *         - Manual Sync Disk (`allowMissingBaseDir = true`): mounted iff the OS volume root
+ *           and immediate parent directory of `defaultDriveSyncFolder` exist.
+ * - If `targetParentRoot` is a custom folder outside `defaultDriveSyncFolder`:
+ *     - Background/auto sync (`allowMissingBaseDir = false`): guard (`false`).
+ *     - Manual Sync Disk (`allowMissingBaseDir = true`): mounted iff its OS volume root
+ *       and immediate parent directory exist.
+ */
+function isMountAvailableForPath(targetParentRoot, defaultDriveSyncFolder, { allowMissingBaseDir = false } = {}) {
+    if (!targetParentRoot) return false;
+    const resolvedTarget = path.resolve(targetParentRoot);
+    if (fs.existsSync(resolvedTarget)) {
+        return true;
+    }
+
+    const baseRoot = defaultDriveSyncFolder ? path.resolve(defaultDriveSyncFolder) : null;
+    if (baseRoot && isSubPath(resolvedTarget, baseRoot)) {
+        if (fs.existsSync(baseRoot)) {
+            return true;
+        }
+        if (!allowMissingBaseDir) {
+            return false;
+        }
+        const volRoot = path.parse(baseRoot).root;
+        const baseParent = path.dirname(baseRoot);
+        return Boolean(volRoot && fs.existsSync(volRoot) && baseParent && fs.existsSync(baseParent));
+    }
+
+    if (!allowMissingBaseDir) {
+        return false;
+    }
+    const volRoot = path.parse(resolvedTarget).root;
+    const targetParent = path.dirname(resolvedTarget);
+    return Boolean(volRoot && fs.existsSync(volRoot) && targetParent && fs.existsSync(targetParent));
+}
+
+/**
+ * Normalize a timestamp or folder string into a Set of YYYY-MM-DD date tokens.
+ */
+function collectDateTokens(values = []) {
+    const dates = new Set();
+    for (const raw of values) {
+        if (!raw) continue;
+        const str = String(raw);
+        const matches = str.match(/\b(\d{4}-\d{2}-\d{2})\b/g);
+        if (matches) {
+            for (const m of matches) dates.add(m);
+        }
+        const parsed = new Date(str);
+        if (!Number.isNaN(parsed.getTime())) {
+            const y = parsed.getFullYear();
+            const mo = String(parsed.getMonth() + 1).padStart(2, '0');
+            const d = String(parsed.getDate()).padStart(2, '0');
+            dates.add(`${y}-${mo}-${d}`);
+            dates.add(parsed.toISOString().slice(0, 10));
+        }
+    }
+    return dates;
+}
+
+function normalizeMatchToken(value) {
+    return String(value || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '');
+}
+
+function collectBatchSenderKeys(batch) {
+    const digits = new Set();
+    const names = new Set();
+
+    const addSender = (rawSender, rawNumber = '') => {
+        const d1 = extractPhoneDigits(rawNumber);
+        if (d1) digits.add(d1);
+        const d2 = extractPhoneDigits(rawSender);
+        if (d2) digits.add(d2);
+        const norm = String(rawSender || '').trim().toLowerCase();
+        if (norm) names.add(norm);
+    };
+
+    addSender(batch.sender);
+    if (Array.isArray(batch.photos)) {
+        for (const p of batch.photos) {
+            addSender(p.sender, p.senderNumber);
+            if (p.senderName) {
+                const n = String(p.senderName).trim().toLowerCase();
+                if (n) names.add(n);
+            }
+        }
+    }
+
+    return { digits, names };
+}
+
+function doesRetryMatchBatch(item, batch) {
+    if (!item || !batch) return false;
+    const itemGroup = String(item.groupName || '').trim().toLowerCase();
+    const batchGroup = String(batch.groupName || '').trim().toLowerCase();
+    if (itemGroup !== batchGroup) return false;
+
+    const { digits, names } = collectBatchSenderKeys(batch);
+    const itemDigits = extractPhoneDigits(item.senderNumber) || extractPhoneDigits(item.sender);
+    const itemName = String(item.sender || '').trim().toLowerCase();
+
+    const senderMatches =
+        (itemDigits && digits.has(itemDigits)) ||
+        (itemName && names.has(itemName));
+    if (!senderMatches) return false;
+
+    const anchorNorm = normalizeMatchToken(batch.anchorKey);
+    const captionNorm = normalizeMatchToken(item.caption);
+    if (anchorNorm) {
+        if (captionNorm && captionNorm.includes(anchorNorm)) {
+            return true;
+        }
+    }
+
+    const batchDates = collectDateTokens([batch.firstTimestamp, batch.lastTimestamp, batch.folderName]);
+    const itemDates = collectDateTokens([item.timestamp, item.addedAt]);
+    for (const d of itemDates) {
+        if (batchDates.has(d)) {
+            if (!anchorNorm || !captionNorm) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Remove stale retry_queue items when their group folder or matching batch folder is deleted.
+ */
+function pruneRetryQueueForDeletedFolders(
+    storage,
+    {
+        deletedGroupKeys = new Set(),
+        removedBatchRecords = [],
+        allowMissingBaseDir = false,
+        checkOrphanRetryGroups = true,
+    } = {}
+) {
+    const retryQueue = Array.isArray(storage.state.retryQueue) ? storage.state.retryQueue : [];
+    if (retryQueue.length === 0) return 0;
+
+    const settings = storage.state.settings || {};
+    const defaultDriveSyncFolder = settings.driveSyncFolder;
+    const configuredGroups = Array.isArray(settings.groups) ? settings.groups : [];
+    const groupConfigByKey = new Map();
+    for (const g of configuredGroups) {
+        if (g && g.name) {
+            groupConfigByKey.set(String(g.name).trim().toLowerCase(), g);
+        }
+    }
+
+    const effectiveDeletedGroups = new Set(deletedGroupKeys);
+
+    // Any group that lost batches and now has 0 surviving batches clears all its retries
+    const survivingCountByGroup = new Map();
+    for (const b of storage.state.batches || []) {
+        const gKey = String(b.groupName || '').trim().toLowerCase();
+        survivingCountByGroup.set(gKey, (survivingCountByGroup.get(gKey) || 0) + 1);
+    }
+    for (const removedBatch of removedBatchRecords) {
+        const gKey = String(removedBatch.groupName || '').trim().toLowerCase();
+        if ((survivingCountByGroup.get(gKey) || 0) === 0) {
+            effectiveDeletedGroups.add(gKey);
+        }
+    }
+
+    // Also check retry-only groups (0 saved batches) whose output folder was deleted on disk
+    if (checkOrphanRetryGroups && defaultDriveSyncFolder) {
+        const resolvedBase = path.resolve(defaultDriveSyncFolder);
+        const seenRetryGroups = new Set();
+        for (const item of retryQueue) {
+            const rawGroup = String(item.groupName || '').trim();
+            const gKey = rawGroup.toLowerCase();
+            if (seenRetryGroups.has(gKey) || effectiveDeletedGroups.has(gKey)) continue;
+            seenRetryGroups.add(gKey);
+
+            if (!rawGroup) {
+                // Legacy untagged retry item: clear only if base folder is missing on manual sync
+                if (
+                    !fs.existsSync(resolvedBase) &&
+                    isMountAvailableForPath(resolvedBase, defaultDriveSyncFolder, { allowMissingBaseDir })
+                ) {
+                    effectiveDeletedGroups.add('');
+                }
+                continue;
+            }
+
+            const groupCfg = groupConfigByKey.get(gKey) || rawGroup;
+            const expectedGroupDir = resolveGroupOutputFolder(groupCfg, defaultDriveSyncFolder);
+            if (
+                expectedGroupDir &&
+                !fs.existsSync(expectedGroupDir) &&
+                isMountAvailableForPath(expectedGroupDir, defaultDriveSyncFolder, { allowMissingBaseDir })
+            ) {
+                effectiveDeletedGroups.add(gKey);
+            }
+        }
+    }
+
+    const beforeCount = retryQueue.length;
+    const keptRetries = retryQueue.filter((item) => {
+        const gKey = String(item.groupName || '').trim().toLowerCase();
+        if (effectiveDeletedGroups.has(gKey)) {
+            return false;
+        }
+        if (removedBatchRecords.length > 0 && removedBatchRecords.some((b) => doesRetryMatchBatch(item, b))) {
+            return false;
+        }
+        return true;
+    });
+
+    const removedCount = beforeCount - keptRetries.length;
+    if (removedCount > 0) {
+        storage.state.retryQueue = keptRetries;
+        storage.state.stats.failedCount = keptRetries.length;
+    }
+    return removedCount;
 }
 
 /**
@@ -115,19 +357,35 @@ function pruneReferencesForRemovedPhotos(state, countProcessedForAlbumFn, remove
     }
     state.stats.totalSaved = totalSaved;
     state.stats.duplicatesTagged = dupTagged;
+    state.stats.failedCount = Array.isArray(state.retryQueue) ? state.retryQueue.length : 0;
 }
 
 /**
- * Reconcile persisted batches & photos with actual folders/files on disk.
+ * Reconcile persisted batches, photos, validated/ copies, and retry_queue with disk.
  */
-async function reconcileStateWithDisk(storage, { rewriteManifestFn = null } = {}) {
+async function reconcileStateWithDisk(storage, { rewriteManifestFn = null, allowMissingBaseDir = false } = {}) {
     const removedBatchIds = new Set();
     const removedFilesByBatch = new Map();
+    const removedBatchRecords = [];
+    const deletedGroupKeys = new Set();
     const affectedGroups = new Set();
     const survivingBatches = [];
     const batchesToRewriteManifest = [];
     let removedBatchesCount = 0;
     let removedPhotosCount = 0;
+    let resetValidatedPhotosCount = 0;
+    let skippedUnmountedCount = 0;
+
+    const settings = storage.state.settings || {};
+    const defaultDriveSyncFolder = settings.driveSyncFolder;
+    const validatedFolderName =
+        (settings.validation && settings.validation.validatedFolderName) || 'validated';
+    const validatedRoot = defaultDriveSyncFolder
+        ? path.resolve(defaultDriveSyncFolder, validatedFolderName)
+        : null;
+    const validatedRootMounted = validatedRoot
+        ? isMountAvailableForPath(validatedRoot, defaultDriveSyncFolder, { allowMissingBaseDir })
+        : false;
 
     for (const batch of storage.state.batches) {
         if (batch.status === 'Saving') {
@@ -141,19 +399,26 @@ async function reconcileStateWithDisk(storage, { rewriteManifestFn = null } = {}
             continue;
         }
 
-        // Unmounted-root safety guard
-        if (!fs.existsSync(loc.parentRoot)) {
+        // Unmounted-drive safety guard (distinguishes deleted subfolder from disconnected drive)
+        if (!isMountAvailableForPath(loc.parentRoot, defaultDriveSyncFolder, { allowMissingBaseDir })) {
+            skippedUnmountedCount += 1;
             survivingBatches.push(batch);
             continue;
         }
 
-        if (!fs.existsSync(loc.batchDir)) {
+        const parentMissing = !fs.existsSync(loc.parentRoot);
+        if (parentMissing || !fs.existsSync(loc.batchDir)) {
             removedBatchIds.add(batch.batchId);
+            removedBatchRecords.push(batch);
             removedBatchesCount += 1;
             removedPhotosCount += Array.isArray(batch.photos)
                 ? batch.photos.length
                 : Number(batch.photoCount) || 0;
-            if (batch.groupName) affectedGroups.add(batch.groupName.trim().toLowerCase());
+            const gKey = String(batch.groupName || '').trim().toLowerCase();
+            if (gKey) {
+                affectedGroups.add(gKey);
+                if (parentMissing) deletedGroupKeys.add(gKey);
+            }
             continue;
         }
 
@@ -165,6 +430,29 @@ async function reconcileStateWithDisk(storage, { rewriteManifestFn = null } = {}
             for (const photo of photos) {
                 const filePath = path.join(loc.batchDir, photo.filename);
                 if (fs.existsSync(filePath)) {
+                    // Reconcile validated/ file copy for surviving raw photos
+                    if (
+                        validatedRootMounted &&
+                        (photo.validatedFilePath ||
+                            photo.validatedFolder ||
+                            photo.validationStatus === 'validated' ||
+                            photo.validationStatus === 'needs_review')
+                    ) {
+                        const expectedValidatedPath =
+                            photo.validatedFilePath ||
+                            (photo.validatedFolder && validatedRoot
+                                ? path.join(validatedRoot, photo.validatedFolder, photo.filename)
+                                : '');
+                        if (expectedValidatedPath && !fs.existsSync(expectedValidatedPath)) {
+                            photo.validationStatus = 'pending';
+                            delete photo.validatedAt;
+                            delete photo.validatedFolder;
+                            delete photo.validatedFilePath;
+                            delete photo.validationSource;
+                            delete photo.validationError;
+                            resetValidatedPhotosCount += 1;
+                        }
+                    }
                     keptPhotos.push(photo);
                 } else {
                     missingFiles.add(photo.filename);
@@ -177,6 +465,7 @@ async function reconcileStateWithDisk(storage, { rewriteManifestFn = null } = {}
 
                 if (keptPhotos.length === 0) {
                     removedBatchIds.add(batch.batchId);
+                    removedBatchRecords.push(batch);
                     removedBatchesCount += 1;
                     continue;
                 }
@@ -199,23 +488,48 @@ async function reconcileStateWithDisk(storage, { rewriteManifestFn = null } = {}
         survivingBatches.push(batch);
     }
 
-    const changed = removedBatchesCount > 0 || removedPhotosCount > 0;
+    // Apply surviving batches BEFORE pruning retries so emptied-group counts are exact
+    storage.state.batches = survivingBatches;
+
+    const removedRetriesCount = pruneRetryQueueForDeletedFolders(storage, {
+        deletedGroupKeys,
+        removedBatchRecords,
+        allowMissingBaseDir,
+        checkOrphanRetryGroups: true,
+    });
+
+    const changed =
+        removedBatchesCount > 0 ||
+        removedPhotosCount > 0 ||
+        removedRetriesCount > 0 ||
+        resetValidatedPhotosCount > 0;
+
     if (!changed) {
         return {
             changed: false,
             removedBatches: 0,
             removedPhotos: 0,
+            removedRetries: 0,
+            resetValidatedPhotos: 0,
+            skippedUnmounted: skippedUnmountedCount,
             affectedGroups: [],
         };
     }
 
-    storage.state.batches = survivingBatches;
-    pruneReferencesForRemovedPhotos(
-        storage.state,
-        (id) => storage.countProcessedForAlbum(id),
-        removedBatchIds,
-        removedFilesByBatch
-    );
+    if (removedBatchesCount > 0 || removedPhotosCount > 0) {
+        pruneReferencesForRemovedPhotos(
+            storage.state,
+            (id) => storage.countProcessedForAlbum(id),
+            removedBatchIds,
+            removedFilesByBatch
+        );
+    } else {
+        storage.state.stats.failedCount = Array.isArray(storage.state.retryQueue)
+            ? storage.state.retryQueue.length
+            : 0;
+    }
+
+    storage.state.updatedAt = new Date().toISOString();
     storage._syncAllToDb();
 
     if (typeof rewriteManifestFn === 'function') {
@@ -232,12 +546,15 @@ async function reconcileStateWithDisk(storage, { rewriteManifestFn = null } = {}
         changed: true,
         removedBatches: removedBatchesCount,
         removedPhotos: removedPhotosCount,
+        removedRetries: removedRetriesCount,
+        resetValidatedPhotos: resetValidatedPhotosCount,
+        skippedUnmounted: skippedUnmountedCount,
         affectedGroups: Array.from(affectedGroups),
     };
 }
 
 /**
- * Delete a batch from state (and optionally disk), pruning all associated references.
+ * Delete a batch from state (and optionally disk), pruning all associated references and matching retries.
  */
 async function deleteBatchFromStorage(storage, batchId, { deleteFiles = true } = {}) {
     const batch = storage.getBatchById(batchId);
@@ -256,11 +573,19 @@ async function deleteBatchFromStorage(storage, batchId, { deleteFiles = true } =
 
     const removedBatchIds = new Set([batch.batchId]);
     storage.state.batches = storage.state.batches.filter((b) => b.batchId !== batch.batchId);
+
+    const removedRetries = pruneRetryQueueForDeletedFolders(storage, {
+        removedBatchRecords: [batch],
+        allowMissingBaseDir: false,
+        checkOrphanRetryGroups: false,
+    });
+
     pruneReferencesForRemovedPhotos(
         storage.state,
         (id) => storage.countProcessedForAlbum(id),
         removedBatchIds
     );
+    storage.state.updatedAt = new Date().toISOString();
     storage._syncAllToDb();
 
     return {
@@ -269,11 +594,14 @@ async function deleteBatchFromStorage(storage, batchId, { deleteFiles = true } =
         folderName: batch.folderName,
         groupName: batch.groupName || '',
         deletedFromDisk,
+        removedRetries,
     };
 }
 
 module.exports = {
     resolveBatchDirectory,
+    isMountAvailableForPath,
+    pruneRetryQueueForDeletedFolders,
     pruneReferencesForRemovedPhotos,
     reconcileStateWithDisk,
     deleteBatchFromStorage,

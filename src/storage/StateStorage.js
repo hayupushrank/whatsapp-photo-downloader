@@ -5,6 +5,8 @@ const crypto = require('crypto');
 const { DatabaseSync } = require('node:sqlite');
 
 const { getDefaultPaths } = require('../utils/appPaths');
+const { AppLogger, normalizeLogLevel } = require('../utils/logger');
+const { cleanErrorMessage, classifyRetryError } = require('../utils/errors');
 const {
     DEFAULT_MEDIA_FILTERS,
     DEFAULT_GOOGLE_SHEETS_SETTINGS,
@@ -26,6 +28,7 @@ const {
     getCachedGeocode,
     saveCachedGeocode,
 } = require('./photoQueries');
+const { queryDashboardStats } = require('./dashboardQueries');
 const {
     resolveBatchDirectory,
     reconcileStateWithDisk,
@@ -57,7 +60,11 @@ class StateStorage {
         this.db = null;
         this.state = createEmptyState();
         this._closed = false;
-        this._logWriteChain = Promise.resolve();
+        this.logger = new AppLogger({
+            logFilePath: this.logFilePath,
+            echoToConsole: false,
+            ...(options.loggerOptions || {}),
+        });
     }
 
     getLogFilePath() {
@@ -108,6 +115,10 @@ class StateStorage {
         }
 
         this._loadFromDb();
+        this.logger.configure({
+            level: this.state.settings.logLevel,
+            retentionDays: this.state.settings.logRetentionDays,
+        });
         return this.state;
     }
 
@@ -119,6 +130,13 @@ class StateStorage {
 
     close() {
         this._closed = true;
+        if (this.logger) {
+            this.logger._closed = true;
+            if (this.logger._flushTimer) {
+                clearTimeout(this.logger._flushTimer);
+                this.logger._flushTimer = null;
+            }
+        }
         if (this.db) {
             try {
                 this.db.close();
@@ -275,9 +293,15 @@ class StateStorage {
                         p.validatedAt || null,
                         p.validatedFolder || null,
                         p.validatedFilePath || null,
-                        Number.isFinite(Number(p.photoLat)) ? Number(p.photoLat) : null,
-                        Number.isFinite(Number(p.photoLng)) ? Number(p.photoLng) : null,
-                        Number.isFinite(Number(p.photoAccuracyM)) ? Number(p.photoAccuracyM) : null,
+                        p.photoLat !== null && p.photoLat !== undefined && p.photoLat !== '' && Number.isFinite(Number(p.photoLat))
+                            ? Number(p.photoLat)
+                            : null,
+                        p.photoLng !== null && p.photoLng !== undefined && p.photoLng !== '' && Number.isFinite(Number(p.photoLng))
+                            ? Number(p.photoLng)
+                            : null,
+                        p.photoAccuracyM !== null && p.photoAccuracyM !== undefined && p.photoAccuracyM !== '' && Number.isFinite(Number(p.photoAccuracyM))
+                            ? Number(p.photoAccuracyM)
+                            : null,
                         p.photoCapturedAt || null,
                         p.district || null,
                         p.village || null,
@@ -355,8 +379,9 @@ class StateStorage {
                 INSERT INTO retry_queue (
                     id, kind, message_id, album_id, group_name, sender, sender_number,
                     timestamp, caption, estimated_count, plus_overlay_count,
-                    attempts, last_error, added_at, last_attempt_at, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    attempts, last_error, error_category, retryable, next_retry_at,
+                    added_at, last_attempt_at, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `);
             for (const item of this.state.retryQueue || []) {
                 insertRetry.run(
@@ -373,6 +398,9 @@ class StateStorage {
                     Number(item.plusOverlayCount) || 0,
                     Number(item.attempts) || 1,
                     item.lastError || '',
+                    item.errorCategory || 'UNKNOWN',
+                    item.retryable === false ? 0 : 1,
+                    item.nextRetryAt || null,
                     item.addedAt || '',
                     item.lastAttemptAt || '',
                     item.status || 'Queued'
@@ -550,24 +578,43 @@ class StateStorage {
         const retryQueue = this.db
             .prepare('SELECT * FROM retry_queue')
             .all()
-            .map((r) => ({
-                id: r.id,
-                kind: r.kind || 'photo',
-                messageId: r.message_id || null,
-                albumId: r.album_id || null,
-                groupName: r.group_name || '',
-                sender: r.sender || 'UnknownSender',
-                senderNumber: r.sender_number || null,
-                timestamp: r.timestamp || '',
-                caption: r.caption || '',
-                estimatedCount: Math.max(1, Number(r.estimated_count) || 1),
-                plusOverlayCount: Number(r.plus_overlay_count) || 0,
-                attempts: Number(r.attempts) || 1,
-                lastError: r.last_error || '',
-                addedAt: r.added_at || '',
-                lastAttemptAt: r.last_attempt_at || '',
-                status: r.status || 'Queued',
-            }));
+            .map((r) => {
+                const cleanedError = cleanErrorMessage(r.last_error || '');
+                const fallbackClass = classifyRetryError(
+                    cleanedError,
+                    Number(r.attempts) || 1,
+                    Number(mergedSettings.maxRetryAttempts) || 5
+                );
+                const category =
+                    r.error_category && r.error_category !== 'UNKNOWN'
+                        ? r.error_category
+                        : fallbackClass.category;
+                const retryable =
+                    r.retryable !== undefined && r.retryable !== null
+                        ? Boolean(r.retryable)
+                        : fallbackClass.retryable;
+                return {
+                    id: r.id,
+                    kind: r.kind || 'photo',
+                    messageId: r.message_id || null,
+                    albumId: r.album_id || null,
+                    groupName: r.group_name || '',
+                    sender: r.sender || 'UnknownSender',
+                    senderNumber: r.sender_number || null,
+                    timestamp: r.timestamp || '',
+                    caption: r.caption || '',
+                    estimatedCount: Math.max(1, Number(r.estimated_count) || 1),
+                    plusOverlayCount: Number(r.plus_overlay_count) || 0,
+                    attempts: Number(r.attempts) || 1,
+                    lastError: cleanedError,
+                    errorCategory: category,
+                    retryable,
+                    nextRetryAt: r.next_retry_at || null,
+                    addedAt: r.added_at || '',
+                    lastAttemptAt: r.last_attempt_at || '',
+                    status: r.status || (retryable ? 'Queued' : 'Permanent'),
+                };
+            });
 
         const statsMap = {};
         for (const r of this.db.prepare('SELECT key, value FROM stats').all()) {
@@ -596,7 +643,9 @@ class StateStorage {
     }
 
     async flush() {
-        await this._logWriteChain;
+        if (this.logger) {
+            await this.logger.flush();
+        }
     }
 
     getSettings() {
@@ -743,6 +792,21 @@ class StateStorage {
             throw new Error('Validated folder template cannot contain path separators (/, \\) or "..".');
         }
 
+        const rawBrowserChannel = String(merged.browserChannel || 'auto').trim().toLowerCase();
+        const normalizedBrowserChannel = ['auto', 'chromium', 'chrome', 'msedge'].includes(rawBrowserChannel)
+            ? rawBrowserChannel
+            : 'auto';
+
+        const normalizedLogLevel = normalizeLogLevel(merged.logLevel, 'info');
+        const logRetentionDays = Number(merged.logRetentionDays ?? DEFAULT_SETTINGS.logRetentionDays);
+        if (!Number.isFinite(logRetentionDays) || logRetentionDays < 1 || logRetentionDays > 90) {
+            throw new Error('Log retention days must be between 1 and 90.');
+        }
+        const maxRetryAttempts = Number(merged.maxRetryAttempts ?? DEFAULT_SETTINGS.maxRetryAttempts);
+        if (!Number.isFinite(maxRetryAttempts) || maxRetryAttempts < 1 || maxRetryAttempts > 20) {
+            throw new Error('Max retry attempts must be between 1 and 20.');
+        }
+
         this.state.settings = {
             ...merged,
             groupName: primaryGroupName,
@@ -761,7 +825,18 @@ class StateStorage {
             maxScrollStepsPerPass: maxScrolls,
             scanFullHistory: merged.scanFullHistory !== undefined ? Boolean(merged.scanFullHistory) : true,
             pollIntervalMs: pollInterval,
+            browserChannel: normalizedBrowserChannel,
+            autoStartOnBoot: Boolean(merged.autoStartOnBoot),
+            logLevel: normalizedLogLevel,
+            logRetentionDays,
+            maxRetryAttempts,
         };
+        if (this.logger) {
+            this.logger.configure({
+                level: normalizedLogLevel,
+                retentionDays: logRetentionDays,
+            });
+        }
 
         this.state.updatedAt = new Date().toISOString();
         if (this.db) {
@@ -1367,18 +1442,24 @@ class StateStorage {
         );
         const now = new Date().toISOString();
         const effectiveGroup = String(groupName || this.state.settings.groupName || '').trim();
+        const maxAttempts = Number(this.state.settings.maxRetryAttempts) || DEFAULT_SETTINGS.maxRetryAttempts;
+        const nextAttempts = existing ? existing.attempts + 1 : 1;
+        const classified = classifyRetryError(error, nextAttempts, maxAttempts);
         let item;
         if (existing) {
-            existing.attempts += 1;
+            existing.attempts = nextAttempts;
             existing.kind = kind || existing.kind || 'photo';
             if (albumId) existing.albumId = albumId;
             if (effectiveGroup) existing.groupName = effectiveGroup;
             if (senderNumber) existing.senderNumber = senderNumber;
             if (estimatedCount > 1) existing.estimatedCount = estimatedCount;
             if (plusOverlayCount > 0) existing.plusOverlayCount = plusOverlayCount;
-            existing.lastError = String(error || 'Unknown error');
+            existing.lastError = classified.cleanMessage;
+            existing.errorCategory = classified.category;
+            existing.retryable = classified.retryable;
+            existing.nextRetryAt = classified.nextRetryAt;
             existing.lastAttemptAt = now;
-            existing.status = 'Queued';
+            existing.status = classified.status;
             item = existing;
         } else {
             item = {
@@ -1394,10 +1475,13 @@ class StateStorage {
                 estimatedCount: Math.max(1, Number(estimatedCount) || 1),
                 plusOverlayCount: Number(plusOverlayCount) || 0,
                 attempts: 1,
-                lastError: String(error || 'Unknown error'),
+                lastError: classified.cleanMessage,
+                errorCategory: classified.category,
+                retryable: classified.retryable,
+                nextRetryAt: classified.nextRetryAt,
                 addedAt: now,
                 lastAttemptAt: now,
-                status: 'Queued',
+                status: classified.status,
             };
             this.state.retryQueue.push(item);
         }
@@ -1411,8 +1495,9 @@ class StateStorage {
                         `INSERT OR REPLACE INTO retry_queue (
                             id, kind, message_id, album_id, group_name, sender, sender_number,
                             timestamp, caption, estimated_count, plus_overlay_count,
-                            attempts, last_error, added_at, last_attempt_at, status
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                            attempts, last_error, error_category, retryable, next_retry_at,
+                            added_at, last_attempt_at, status
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
                     )
                     .run(
                         item.id,
@@ -1428,6 +1513,9 @@ class StateStorage {
                         item.plusOverlayCount,
                         item.attempts,
                         item.lastError,
+                        item.errorCategory,
+                        item.retryable ? 1 : 0,
+                        item.nextRetryAt,
                         item.addedAt,
                         item.lastAttemptAt,
                         item.status
@@ -1436,6 +1524,39 @@ class StateStorage {
                 this._setMeta('updatedAt', now);
             });
         }
+    }
+
+    async clearRetryQueue({ mode = 'all' } = {}) {
+        const before = this.state.retryQueue.length;
+        if (before === 0) return 0;
+
+        if (mode === 'permanent') {
+            this.state.retryQueue = this.state.retryQueue.filter(
+                (item) => item.status !== 'Permanent' && item.retryable !== false
+            );
+        } else {
+            this.state.retryQueue = [];
+        }
+
+        const removedCount = before - this.state.retryQueue.length;
+        if (removedCount > 0) {
+            this.state.stats.failedCount = this.state.retryQueue.length;
+            this.state.updatedAt = new Date().toISOString();
+            if (this.db) {
+                this._runTransaction(() => {
+                    if (mode === 'permanent') {
+                        this.db
+                            .prepare(`DELETE FROM retry_queue WHERE status = 'Permanent' OR retryable = 0`)
+                            .run();
+                    } else {
+                        this.db.prepare('DELETE FROM retry_queue').run();
+                    }
+                    this._writeStatsInTx();
+                    this._setMeta('updatedAt', this.state.updatedAt);
+                });
+            }
+        }
+        return removedCount;
     }
 
     async removeRetryItem(id) {
@@ -1456,38 +1577,32 @@ class StateStorage {
         return false;
     }
 
-    addLog(level, message, meta = null) {
-        const entry = {
-            id: crypto.randomUUID(),
-            timestamp: new Date().toISOString(),
-            level,
-            message,
-            meta,
-        };
+    addLog(level, message, meta = null, options = {}) {
+        const entry = this.logger.log(level, message, meta, {
+            ...options,
+            silentConsole: true,
+        });
+        if (!entry) return null;
+
         this.state.logs.push(entry);
         if (this.state.logs.length > MAX_LOG_ENTRIES) {
             this.state.logs = this.state.logs.slice(-MAX_LOG_ENTRIES);
         }
-
-        const line = `[${entry.timestamp}] [${String(level || 'info').toUpperCase()}] ${message}\n`;
-        this._logWriteChain = this._logWriteChain
-            .then(async () => {
-                if (this._closed) return;
-                await fsp.mkdir(path.dirname(this.logFilePath), { recursive: true });
-                await fsp.appendFile(this.logFilePath, line, 'utf8');
-            })
-            .catch(() => {
-                // Non-fatal if log file is temporarily locked
-            });
-
         return entry;
     }
 
     async clearLogs() {
-        await this._logWriteChain;
+        await this.flush();
         const clearedCount = this.state.logs.length;
         this.state.logs = [];
         return { clearedCount, logFilePath: this.logFilePath };
+    }
+
+    getDashboardStats(options = {}) {
+        return queryDashboardStats(this.db, {
+            ...options,
+            filteredSkippedTotal: this.state.stats?.filteredSkipped || 0,
+        });
     }
 
     getSnapshot() {

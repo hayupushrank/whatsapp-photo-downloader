@@ -95,6 +95,8 @@ class WatcherController {
         this._historyDoneGroups = new Set();
         this._loopPromise = null;
         this._discoveryPromise = null;
+        this._activeRunToken = 0;
+        this._stopGraceTimeoutMs = 10000;
         this._isScanningGroups = false;
         this._sseClients = new Set();
         this._diskSyncTimer = null;
@@ -105,7 +107,7 @@ class WatcherController {
             (() =>
                 new WhatsAppExtractor({
                     profileDir: getDefaultPaths().profileDir,
-                    logFn: (level, message, meta) => this.emitLog(level, message, meta),
+                    logFn: (level, message, meta) => this.emitLog(level, message, meta, { module: 'whatsapp' }),
                     onStatusHint: (hint) => {
                         if (hint.toLowerCase().includes('qr')) {
                             this.state = 'Waiting for QR';
@@ -156,14 +158,22 @@ class WatcherController {
      * Reconcile state batches & photos with disk, rewriting manifest.json when
      * individual photos were removed and broadcasting an SSE snapshot if changed.
      */
-    async reconcileWithDisk({ silent = false } = {}) {
+    async reconcileWithDisk({ silent = false, manual = false } = {}) {
         if (this._isReconcilingDisk) {
-            return { changed: false, removedBatches: 0, removedPhotos: 0 };
+            return {
+                changed: false,
+                removedBatches: 0,
+                removedPhotos: 0,
+                removedRetries: 0,
+                resetValidatedPhotos: 0,
+                skippedUnmounted: 0,
+            };
         }
         this._isReconcilingDisk = true;
         try {
             const settings = this.storage.getSettings();
             const result = await this.storage.reconcileWithDisk({
+                allowMissingBaseDir: Boolean(manual),
                 rewriteManifestFn: async (batch) => {
                     const root = batch.outputRoot || settings.driveSyncFolder;
                     const uploader = this.uploaderFactory({ ...settings, driveSyncFolder: root });
@@ -180,12 +190,30 @@ class WatcherController {
                     this._historyDoneGroups.clear();
                 }
                 if (!silent) {
-                    this.emitLog(
-                        'info',
-                        `Synced with disk: pruned ${result.removedBatches} deleted batch folder(s) and ${result.removedPhotos} missing photo record(s).`
-                    );
+                    const parts = [];
+                    if (result.removedBatches > 0 || result.removedPhotos > 0) {
+                        parts.push(
+                            `pruned ${result.removedBatches} deleted batch folder(s) and ${result.removedPhotos} missing photo record(s)`
+                        );
+                    }
+                    if (result.removedRetries > 0) {
+                        parts.push(`cleared ${result.removedRetries} stale retry item(s)`);
+                    }
+                    if (result.resetValidatedPhotos > 0) {
+                        parts.push(`reset ${result.resetValidatedPhotos} missing validated photo(s) to pending`);
+                    }
+                    this.emitLog('info', `Synced with disk: ${parts.join(', ')}.`, null, { module: 'storage' });
                 }
                 this.broadcastState();
+            }
+
+            if (!silent && result.skippedUnmounted > 0) {
+                this.emitLog(
+                    'warn',
+                    `Skipped ${result.skippedUnmounted} batch(es) during disk sync because their drive/root folder is currently unavailable.`,
+                    null,
+                    { module: 'storage' }
+                );
             }
 
             return result;
@@ -202,11 +230,15 @@ class WatcherController {
             } else {
                 this._historyDoneGroups.clear();
             }
+            const retrySuffix =
+                result.removedRetries > 0 ? ` and cleared ${result.removedRetries} retry item(s)` : '';
             this.emitLog(
                 'info',
                 result.deletedFromDisk
-                    ? `Deleted batch folder "${result.folderName}" from disk and list.`
-                    : `Removed batch "${result.folderName}" from list (kept files on disk).`
+                    ? `Deleted batch folder "${result.folderName}" from disk and list${retrySuffix}.`
+                    : `Removed batch "${result.folderName}" from list (kept files on disk)${retrySuffix}.`,
+                null,
+                { module: 'storage' }
             );
             this.broadcastState();
         }
@@ -402,15 +434,30 @@ class WatcherController {
         this.broadcast('snapshot', this.getPublicStatus());
     }
 
-    emitLog(level, message, meta = null) {
-        const entry = this.storage.addLog(level, message, meta);
-        const prefix = `[${level.toUpperCase()}]`;
-        console.log(`${entry.timestamp} ${prefix} ${message}`);
+    _inferLogModule(message) {
+        const m = String(message || '').toLowerCase();
+        if (/google sheets|apps script|drive url/.test(m)) return 'sheets';
+        if (/validation|validated|ocr|gemini|geocode/.test(m)) return 'ocr';
+        if (/synced with disk|deleted batch|state loaded|sqlite|migrated/.test(m)) return 'storage';
+        if (/retry|dismissed retry/.test(m)) return 'retry';
+        if (/whatsapp|chromium|browser|qr|album|group/.test(m)) return 'whatsapp';
+        return 'watcher';
+    }
+
+    emitLog(level, message, meta = null, options = {}) {
+        const mod = options.module || this._inferLogModule(message);
+        const entry = this.storage.addLog(level, message, meta, { ...options, module: mod });
+        if (!entry) return null;
+        const prefix = `[${entry.level.toUpperCase()}] [${entry.module}]`;
+        console.log(`${entry.timestamp} ${prefix} ${entry.message}`);
         this.broadcast('log', entry);
         return entry;
     }
 
     async start() {
+        if (this.state === 'Stopping') {
+            return { started: false, message: 'Watcher is currently stopping. Wait a moment or click Force Stop.' };
+        }
         if (this.state === 'Running' || this.state === 'Starting' || this.state === 'Waiting for QR') {
             return { started: false, message: `Watcher is already ${this.state}.` };
         }
@@ -485,8 +532,12 @@ class WatcherController {
             : 'Launching Chromium browser...';
         this.broadcastState();
 
-        this._loopPromise = this._runWatcherLoop().finally(() => {
-            this._loopPromise = null;
+        this._activeRunToken += 1;
+        const runToken = this._activeRunToken;
+        this._loopPromise = this._runWatcherLoop(runToken).finally(() => {
+            if (this._activeRunToken === runToken) {
+                this._loopPromise = null;
+            }
         });
 
         return { started: true, message: `Watcher started (${enabledGroups.length} group(s)).` };
@@ -494,8 +545,12 @@ class WatcherController {
 
     async _runFirstTimeGroupDiscovery() {
         try {
+            const settings = this.storage.getSettings();
             if (!this.extractor.isOpen()) {
-                await this.extractor.launch();
+                await this.extractor.launch({
+                    shouldInterrupt: () => this.stopRequested,
+                    browserChannel: settings.browserChannel,
+                });
             }
             if (this.stopRequested) {
                 this.state = 'Idle';
@@ -570,7 +625,11 @@ class WatcherController {
                 this.state = 'Starting';
                 this.statusDetail = 'Launching WhatsApp Web to scan groups...';
                 this.broadcastState();
-                await this.extractor.launch();
+                const settings = this.storage.getSettings();
+                await this.extractor.launch({
+                    shouldInterrupt: () => this.stopRequested,
+                    browserChannel: settings.browserChannel,
+                });
                 const loggedIn = await this.extractor.waitForLogin(() => this.stopRequested);
                 if (!loggedIn || this.stopRequested) {
                     throw new Error('WhatsApp Web login was cancelled.');
@@ -737,31 +796,80 @@ class WatcherController {
         return { paused: true, message: 'Pause requested.' };
     }
 
-    async stop({ closeBrowser = true } = {}) {
-        if (this.state === 'Idle') {
+    async stop({ closeBrowser = true, force = false } = {}) {
+        if (this.state === 'Idle' && !force) {
             this._stopDiskSyncTimer();
             if (closeBrowser) await this.extractor.close();
             return { stopped: true, message: 'Already stopped.' };
         }
 
+        if (this.state === 'Stopping' && !force) {
+            return { stopped: false, message: 'Already stopping — click Force Stop if it does not finish in a few seconds.' };
+        }
+
+        const prevState = this.state;
         this.stopRequested = true;
         this.pauseRequested = false;
+
+        if (typeof this.extractor.abortActiveLaunch === 'function') {
+            this.extractor.abortActiveLaunch();
+        }
+
+        if (force) {
+            this._activeRunToken += 1;
+            this._loopPromise = null;
+            this._discoveryPromise = null;
+            this.discoveredChats.scanning = false;
+            this.emitLog('warn', 'Force Stop requested — resetting watcher state and closing browser.');
+            if (closeBrowser) {
+                await this.extractor.close().catch(() => {});
+            }
+            await this.storage.flush();
+            this.currentBatch = null;
+            this.qrDataUrl = null;
+            this.qrUpdatedAt = null;
+            this.progress = createInitialProgress();
+            this.state = 'Idle';
+            this.statusDetail = 'Force stopped cleanly — ready to start';
+            this.broadcastState();
+            return { stopped: true, forced: true, message: 'Watcher force-stopped and reset to Idle.' };
+        }
+
         this.state = 'Stopping';
-        this.statusDetail = 'Finishing current item and saving state...';
+        this.statusDetail = 'Stopping watcher and closing browser safely...';
         this.emitLog('info', 'Stop requested — persisting state and shutting down browser safely.');
         this.broadcastState();
 
-        if (this._loopPromise) {
-            await this._loopPromise;
+        if (closeBrowser && (prevState === 'Starting' || prevState === 'Waiting for QR' || prevState === 'Selecting Groups')) {
+            await this.extractor.close().catch(() => {});
         }
-        if (this._discoveryPromise) {
-            await this._discoveryPromise;
-        }
-        this.discoveredChats.scanning = false;
 
+        const pendingPromises = [this._loopPromise, this._discoveryPromise].filter(Boolean);
+        let timedOut = false;
+        if (pendingPromises.length > 0) {
+            const graceMs = Math.max(200, Number(this._stopGraceTimeoutMs) || 10000);
+            await Promise.race([
+                Promise.allSettled(pendingPromises),
+                new Promise((resolve) => {
+                    setTimeout(() => {
+                        timedOut = true;
+                        resolve();
+                    }, graceMs);
+                }),
+            ]);
+        }
+
+        if (timedOut) {
+            this._activeRunToken += 1;
+            this._loopPromise = null;
+            this._discoveryPromise = null;
+            this.emitLog('warn', 'Graceful stop timed out — force-closing browser and resetting to Idle.');
+        }
+
+        this.discoveredChats.scanning = false;
         await this.storage.flush();
         if (closeBrowser) {
-            await this.extractor.close();
+            await this.extractor.close().catch(() => {});
         }
 
         this.currentBatch = null;
@@ -769,9 +877,26 @@ class WatcherController {
         this.qrUpdatedAt = null;
         this.progress = createInitialProgress();
         this.state = 'Idle';
-        this.statusDetail = 'Stopped cleanly';
+        this.statusDetail = timedOut ? 'Stopped (timeout recovery) — ready to start' : 'Stopped cleanly';
         this.broadcastState();
-        return { stopped: true, message: 'Watcher stopped cleanly.' };
+        return { stopped: true, timedOut, message: 'Watcher stopped cleanly.' };
+    }
+
+    async resetWhatsAppProfile() {
+        if (this.state !== 'Idle' && this.state !== 'Error') {
+            await this.stop({ closeBrowser: true, force: true });
+        }
+        if (typeof this.extractor.resetProfile !== 'function') {
+            throw new Error('Browser profile reset is not supported by the current extractor.');
+        }
+        const res = await this.extractor.resetProfile();
+        this.statusDetail = 'WhatsApp browser profile reset — click Start Watcher to scan QR';
+        this.broadcastState();
+        return {
+            ok: true,
+            removed: res.removed || [],
+            message: 'WhatsApp browser profile cleared cleanly. Click Start Watcher to scan a fresh QR code.',
+        };
     }
 
     _getMessageKey(msg) {
@@ -799,15 +924,20 @@ class WatcherController {
         return false;
     }
 
-    async _runWatcherLoop() {
-        const shouldInterrupt = () => this.stopRequested || this.pauseRequested;
+    async _runWatcherLoop(runToken = this._activeRunToken) {
+        const isStale = () => runToken !== this._activeRunToken;
+        const shouldInterrupt = () => this.stopRequested || this.pauseRequested || isStale();
 
         try {
-            await this.extractor.launch();
-            if (this.stopRequested) return;
+            const initialSettings = this.storage.getSettings();
+            await this.extractor.launch({
+                shouldInterrupt: () => this.stopRequested || isStale(),
+                browserChannel: initialSettings.browserChannel,
+            });
+            if (this.stopRequested || isStale()) return;
 
-            const loggedIn = await this.extractor.waitForLogin(() => this.stopRequested);
-            if (!loggedIn || this.stopRequested) return;
+            const loggedIn = await this.extractor.waitForLogin(() => this.stopRequested || isStale());
+            if (!loggedIn || this.stopRequested || isStale()) return;
 
             this.state = 'Running';
             this.statusDetail = 'WhatsApp Web connected — starting group rotation...';
@@ -956,16 +1086,20 @@ class WatcherController {
                 );
             }
         } catch (err) {
+            if (isStale()) return;
             this.state = 'Error';
             this.statusDetail = err.message;
             this.emitLog('error', `Watcher stopped due to error: ${err.message}`);
             await this.storage.flush();
             this.broadcastState();
         } finally {
+            if (isStale()) return;
             this.currentBatch = null;
             if (this.stopRequested) {
                 await this.storage.flush();
                 await this.extractor.close();
+                this.qrDataUrl = null;
+                this.qrUpdatedAt = null;
                 this.progress = createInitialProgress();
                 this.state = 'Idle';
                 this.statusDetail = 'Stopped cleanly';
@@ -1602,9 +1736,21 @@ class WatcherController {
         }
 
         const queue = this.storage.getRetryQueue();
-        const targets = specificId ? queue.filter((i) => i.id === specificId) : [...queue];
+        const targets = specificId
+            ? queue.filter((i) => i.id === specificId)
+            : queue.filter((i) => i.status !== 'Permanent' && i.retryable !== false);
+        const skippedPermanent = specificId ? 0 : queue.length - targets.length;
         if (targets.length === 0) {
-            return { ok: true, retried: 0, succeeded: 0, message: 'Retry queue is empty.' };
+            return {
+                ok: true,
+                retried: 0,
+                succeeded: 0,
+                skippedPermanent,
+                message:
+                    skippedPermanent > 0
+                        ? `All ${skippedPermanent} item(s) reached max retries (marked Permanent). Retry individually or click Clear Permanent.`
+                        : 'Retry queue is empty.',
+            };
         }
 
         const settings = this.storage.getSettings();
@@ -1622,7 +1768,10 @@ class WatcherController {
 
         try {
             if (!this.extractor.isOpen()) {
-                await this.extractor.launch();
+                await this.extractor.launch({
+                    shouldInterrupt: () => this.stopRequested,
+                    browserChannel: settings.browserChannel,
+                });
                 const loggedIn = await this.extractor.waitForLogin(() => this.stopRequested);
                 if (!loggedIn) throw new Error('WhatsApp Web login was interrupted.');
             }

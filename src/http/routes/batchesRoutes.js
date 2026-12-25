@@ -9,13 +9,25 @@ const { openLocalFolder } = require('../../utils/osDialogs');
 function createBatchesRouter(controller) {
     const router = express.Router();
 
-    // Reconcile Batch Folders list with actual folders & photos on disk
+    // Reconcile Batch Folders, Validated Copies & Retry Queue with actual folders & photos on disk
     router.post('/api/batches/sync', async (_req, res) => {
         try {
-            const result = await controller.reconcileWithDisk({ silent: false });
-            const message = result.changed
-                ? `Synced: removed ${result.removedBatches} deleted folder(s) and ${result.removedPhotos} missing photo(s).`
-                : 'All batch folders are already in sync with disk.';
+            const result = await controller.reconcileWithDisk({ silent: false, manual: true });
+            let message;
+            if (result.changed) {
+                const parts = [];
+                if (result.removedBatches > 0) parts.push(`removed ${result.removedBatches} deleted folder(s)`);
+                if (result.removedPhotos > 0) parts.push(`${result.removedPhotos} missing photo(s)`);
+                if (result.removedRetries > 0) parts.push(`cleared ${result.removedRetries} stale retry item(s)`);
+                if (result.resetValidatedPhotos > 0) {
+                    parts.push(`reset ${result.resetValidatedPhotos} missing validated photo(s)`);
+                }
+                message = `Synced: ${parts.join(', ')}.`;
+            } else if (result.skippedUnmounted > 0) {
+                message = `Skipped ${result.skippedUnmounted} batch(es) because the output drive/root is currently unavailable.`;
+            } else {
+                message = 'All batch folders are already in sync with disk.';
+            }
             return res.json({ ok: true, ...result, message });
         } catch (err) {
             return res.status(500).json({ ok: false, error: err.message });
@@ -37,12 +49,14 @@ function createBatchesRouter(controller) {
             if (!result.removed) {
                 return res.status(404).json({ ok: false, error: result.error || 'Batch not found.' });
             }
+            const retryNote =
+                result.removedRetries > 0 ? ` and cleared ${result.removedRetries} retry item(s)` : '';
             return res.json({
                 ok: true,
                 ...result,
                 message: result.deletedFromDisk
-                    ? `Deleted "${result.folderName}" from disk and list.`
-                    : `Removed "${result.folderName}" from list.`,
+                    ? `Deleted "${result.folderName}" from disk and list${retryNote}.`
+                    : `Removed "${result.folderName}" from list${retryNote}.`,
             });
         } catch (err) {
             return res.status(500).json({ ok: false, error: err.message });

@@ -15,7 +15,9 @@ export type BatchStatus = 'Queued' | 'Saving' | 'Done' | 'Partial/Error';
 
 export type BatchMode = 'caption-fallback' | 'hybrid' | 'time-window' | 'anchor';
 
-export type LogLevel = 'info' | 'success' | 'warn' | 'error';
+export type LogLevel = 'debug' | 'info' | 'success' | 'warn' | 'error';
+
+export type ConfiguredLogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 export type SheetLinkMode = 'both' | 'drive' | 'local';
 
@@ -164,6 +166,8 @@ export interface RuntimeStatus {
     platform: string;
 }
 
+export type BrowserChannel = 'auto' | 'chromium' | 'chrome' | 'msedge';
+
 export interface Settings {
     groupName: string;
     groups: GroupConfig[];
@@ -183,6 +187,11 @@ export interface Settings {
     maxScrollStepsPerPass: number;
     scanFullHistory: boolean;
     pollIntervalMs: number;
+    browserChannel?: BrowserChannel;
+    autoStartOnBoot?: boolean;
+    logLevel?: ConfiguredLogLevel;
+    logRetentionDays?: number;
+    maxRetryAttempts?: number;
 }
 
 export interface BatchSummary {
@@ -237,6 +246,9 @@ export interface RetryItem {
     plusOverlayCount?: number;
     attempts: number;
     lastError: string;
+    errorCategory?: string;
+    retryable?: boolean;
+    nextRetryAt?: string | null;
     addedAt: string;
     lastAttemptAt: string;
     status: string;
@@ -246,6 +258,9 @@ export interface LogEntry {
     id: string;
     timestamp: string;
     level: LogLevel;
+    module?: string;
+    code?: string;
+    requestId?: string;
     message: string;
     meta?: unknown;
 }
@@ -269,4 +284,119 @@ export interface WatcherSnapshot {
     logs: LogEntry[];
     stats: Stats;
     updatedAt: string;
+}
+
+export type DashboardRange = '7d' | '30d' | 'all';
+
+export interface DashboardSummary {
+    totalPhotos: number;
+    totalBatches: number;
+    validatedCount: number;
+    pendingCount: number;
+    needsReviewCount: number;
+    errorCount: number;
+    validatedRatePct: number;
+    districtsCount: number;
+    villagesCount: number;
+    uniqueSenders: number;
+    exportedCount: number;
+    driveUrlCount: number;
+    sheetsRatePct: number;
+    duplicatesCount: number;
+    filteredSkipped: number;
+}
+
+export interface DailyActivityPoint {
+    date: string;
+    uploaded: number;
+    downloaded: number;
+    validated: number;
+}
+
+export interface DistrictStat {
+    district: string;
+    photoCount: number;
+    villageCount: number;
+    validatedCount: number;
+}
+
+export interface VillageStat {
+    folderName: string;
+    district: string;
+    village: string;
+    regency: string;
+    province: string;
+    photoCount: number;
+    lat: number | null;
+    lng: number | null;
+    groups: string[];
+    senders: string[];
+    lastValidatedAt: string;
+}
+
+export interface GroupStat {
+    groupName: string;
+    photoCount: number;
+    batchCount: number;
+    validatedCount: number;
+}
+
+export interface SenderStat {
+    sender: string;
+    senderName: string;
+    senderNumber: string;
+    photoCount: number;
+    validatedCount: number;
+}
+
+export interface MapClusterPhoto {
+    batchId: string;
+    filename: string;
+    validatedFilename: string;
+    validatedFolder: string;
+    timestamp: string;
+    sender: string;
+}
+
+export interface MapCluster {
+    clusterKey: string;
+    folderName: string;
+    status: string;
+    district: string;
+    village: string;
+    regency: string;
+    province: string;
+    photoCount: number;
+    lat: number;
+    lng: number;
+    groups: string[];
+    lastValidatedAt: string;
+    samplePhotos: MapClusterPhoto[];
+}
+
+export interface DashboardStats {
+    ok?: boolean;
+    filters: {
+        range: DashboardRange;
+        group: string;
+    };
+    availableGroups: string[];
+    summary: DashboardSummary;
+    dailyActivity: DailyActivityPoint[];
+    validationBreakdown: {
+        validated: number;
+        pending: number;
+        needsReview: number;
+        error: number;
+    };
+    sheetsBreakdown: {
+        withDriveUrl: number;
+        exportedLocalOnly: number;
+        notExported: number;
+    };
+    byDistrict: DistrictStat[];
+    byVillage: VillageStat[];
+    byGroup: GroupStat[];
+    topSenders: SenderStat[];
+    mapClusters: MapCluster[];
 }

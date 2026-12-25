@@ -74,6 +74,8 @@ interface ValidatedFoldersPanelProps {
     onStopValidation: () => void;
     onOpenValidatedFolder: (folderName?: string) => void;
     onNotify: (message: string, severity?: 'success' | 'error' | 'info') => void;
+    initialSearch?: string;
+    filterNonce?: number;
 }
 
 interface ValidatedPhotosExpandProps {
@@ -220,13 +222,22 @@ export function ValidatedFoldersPanel({
     onStopValidation,
     onOpenValidatedFolder,
     onNotify,
+    initialSearch,
+    filterNonce = 0,
 }: ValidatedFoldersPanelProps) {
     const [sorting, setSorting] = useState<SortingState>([
         { id: 'lastValidatedAt', desc: true },
     ]);
-    const [globalFilter, setGlobalFilter] = useState('');
+    const [globalFilter, setGlobalFilter] = useState(initialSearch || '');
     const [expanded, setExpanded] = useState<ExpandedState>({});
     const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 });
+
+    useEffect(() => {
+        if (filterNonce > 0) {
+            setGlobalFilter(initialSearch || '');
+            setPagination((p) => ({ ...p, pageIndex: 0 }));
+        }
+    }, [filterNonce, initialSearch]);
 
     const [manualTarget, setManualTarget] = useState<ValidatedPhotoEntry | null>(null);
     const [manualDistrict, setManualDistrict] = useState('');

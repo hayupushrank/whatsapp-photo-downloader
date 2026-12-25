@@ -74,6 +74,9 @@ interface BatchesTableProps {
     onValidateBatch: (batch: BatchSummary) => void;
     validating?: boolean;
     syncingDisk?: boolean;
+    initialGroupFilter?: string;
+    initialSearch?: string;
+    filterNonce?: number;
 }
 
 function getBatchStatusColor(
@@ -268,15 +271,26 @@ export function BatchesTable({
     onValidateBatch,
     validating = false,
     syncingDisk = false,
+    initialGroupFilter,
+    initialSearch,
+    filterNonce = 0,
 }: BatchesTableProps) {
     const [sorting, setSorting] = useState<SortingState>([
         { id: 'lastTimestamp', desc: true },
     ]);
-    const [globalFilter, setGlobalFilter] = useState('');
+    const [globalFilter, setGlobalFilter] = useState(initialSearch || '');
     const [statusFilter, setStatusFilter] = useState<string>('all');
-    const [groupFilter, setGroupFilter] = useState<string>('all');
+    const [groupFilter, setGroupFilter] = useState<string>(initialGroupFilter || 'all');
     const [expanded, setExpanded] = useState<ExpandedState>({});
     const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 });
+
+    useEffect(() => {
+        if (filterNonce > 0) {
+            setGroupFilter(initialGroupFilter || 'all');
+            setGlobalFilter(initialSearch || '');
+            setPagination((p) => ({ ...p, pageIndex: 0 }));
+        }
+    }, [filterNonce, initialGroupFilter, initialSearch]);
 
     const [lightbox, setLightbox] = useState<{ batch: BatchDetail; index: number } | null>(null);
     const [deleteTarget, setDeleteTarget] = useState<BatchSummary | null>(null);

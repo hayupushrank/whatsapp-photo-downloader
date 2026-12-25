@@ -252,6 +252,7 @@ test('disk sync & delete: reconciles deleted folders/photos, guards unmounted ro
         'sync-b2': Buffer.from('photo-beta-two-bytes'),
         'sync-c1': Buffer.from('photo-gamma-one-bytes'),
         'sync-d1': Buffer.from('photo-delta-one-bytes'),
+        'sync-guard-1': Buffer.from('photo-guard-one-bytes'),
     };
 
     const mockExtractor = {
@@ -384,10 +385,119 @@ test('disk sync & delete: reconciles deleted folders/photos, guards unmounted ro
 
         const batchCountBefore = storage.getSnapshot().batches.length;
         assert.equal(batchCountBefore, 2);
+
+        // 1. Mark one surviving photo as validated with a real validated/ file, then delete the validated copy
+        const survivingBatch = storage.getBatchById(rB1.batchId);
+        const valDir = path.join(syncDir, 'validated', 'KDKMP_TESTDIST_TESTVILL');
+        await fsp.mkdir(valDir, { recursive: true });
+        const valFilePath = path.join(valDir, survivingBatch.photos[0].filename);
+        await fsp.writeFile(valFilePath, Buffer.from('validated-copy'));
+        await storage.savePhotoValidationResult({
+            batchId: survivingBatch.batchId,
+            filename: survivingBatch.photos[0].filename,
+            validationStatus: 'validated',
+            validatedFolder: 'KDKMP_TESTDIST_TESTVILL',
+            validatedFilePath: valFilePath,
+            district: 'TestDist',
+            village: 'TestVill',
+            photoLat: -6.7,
+            photoLng: 108.5,
+        });
+        assert.equal(storage.getValidatedFolderSummaries().length, 1);
+
+        // Delete the validated copy while keeping the raw batch intact -> Sync Disk resets validation to pending
+        await fsp.rm(valDir, { recursive: true, force: true });
+        const valSyncRes = await httpPostJson(srv.port, '/api/batches/sync', {});
+        assert.equal(valSyncRes.status, 200);
+        assert.equal(valSyncRes.json.changed, true);
+        assert.equal(valSyncRes.json.resetValidatedPhotos, 1);
+        assert.equal(storage.getValidatedFolderSummaries().length, 0);
+        assert.equal(storage.getBatchById(rB1.batchId).photos[0].validationStatus, 'pending');
+
+        // 2. Single-batch delete clears only matching retries (sender + caption) and keeps unrelated retries intact
+        await storage.enqueueRetry({
+            messageId: 'retry-match-alpha',
+            groupName: 'Delivery KSM cirebon',
+            sender: '+62 813-1003-719',
+            senderNumber: '+62 813-1003-719',
+            timestamp: ts,
+            caption: 'KDKMP_Alpha',
+            error: 'locator.click: Timeout 6000ms exceeded.',
+        });
+        await storage.enqueueRetry({
+            messageId: 'retry-keep-other',
+            groupName: 'Delivery KSM cirebon',
+            sender: '+62 899-0000-111',
+            senderNumber: '+62 899-0000-111',
+            timestamp: ts,
+            caption: 'KDKMP_Other',
+            error: 'Media Viewer modal did not open',
+        });
+        // Also add an orphan retry for a retry-only group whose folder does not exist on disk
+        await storage.enqueueRetry({
+            messageId: 'retry-orphan-group',
+            groupName: 'Monitoring - FRD - KSM',
+            sender: '+62 855-1234-567',
+            timestamp: ts,
+            caption: 'KDKMP_Orphan',
+            error: 'Message row not mounted',
+        });
+
+        const delAlphaRes = await httpDeleteJson(
+            srv.port,
+            `/api/batches/${encodeURIComponent(rARedownload.batchId)}?deleteFiles=true`
+        );
+        assert.equal(delAlphaRes.status, 200);
+        assert.equal(delAlphaRes.json.removed, true);
+        assert.equal(delAlphaRes.json.removedRetries, 1);
+        // Unrelated retry in same group & orphan group retry survive single-batch delete
+        assert.equal(storage.getRetryQueue().length, 2);
+        const keptRetry = storage.getRetryQueue().find((r) => r.messageId === 'retry-keep-other');
+        assert.equal(keptRetry.errorCategory, 'MEDIA_VIEWER');
+
+        // 3. Deleting the per-group subfolder inside driveSyncFolder MUST prune its batches AND clear all its retries + orphan group retries
         await fsp.rm(groupDir, { recursive: true, force: true });
-        const guardRes = await controller.reconcileWithDisk({ silent: true });
-        assert.equal(guardRes.changed, false);
-        assert.equal(storage.getSnapshot().batches.length, batchCountBefore);
+        const groupDelSync = await httpPostJson(srv.port, '/api/batches/sync', {});
+        assert.equal(groupDelSync.status, 200);
+        assert.equal(groupDelSync.json.changed, true);
+        assert.equal(groupDelSync.json.removedBatches, 1);
+        assert.equal(groupDelSync.json.removedRetries, 2);
+        assert.equal(storage.getSnapshot().batches.length, 0);
+        assert.equal(storage.getRetryQueue().length, 0);
+
+        // 4. Unmounted base root guard: if driveSyncFolder itself is missing during auto-sync (manual: false), batches are preserved;
+        //    on manual Sync Disk (manual: true) when parent volume is still mounted, they are pruned.
+        await fsp.mkdir(groupDir, { recursive: true });
+        const rGuard = await controller._processSinglePhotoMessage(
+            { messageId: 'sync-guard-1', sender: 'SS', senderNumber: '+62 813-1003-719', timestamp: ts, caption: 'KDKMP_Guard' },
+            uploader, settings, () => false, groupCtx
+        );
+        await storage.setBatchStatus(rGuard.batchId, 'Done');
+        await storage.enqueueRetry({
+            messageId: 'retry-guard-1',
+            groupName: 'Delivery KSM cirebon',
+            sender: '+62 813-1003-719',
+            timestamp: ts,
+            caption: 'KDKMP_Guard',
+            error: 'Timeout 6000ms exceeded',
+        });
+
+        // Remove the entire driveSyncFolder (simulates unmounted drive during background sync)
+        await fsp.rm(syncDir, { recursive: true, force: true });
+        const autoGuardRes = await controller.reconcileWithDisk({ silent: true, manual: false });
+        assert.equal(autoGuardRes.changed, false);
+        assert.equal(autoGuardRes.skippedUnmounted, 1);
+        assert.equal(storage.getSnapshot().batches.length, 1);
+        assert.equal(storage.getRetryQueue().length, 1);
+
+        // Manual Sync Disk sees parent tmpDir is mounted, so it prunes deleted base folder & retries
+        const manualSyncRes = await httpPostJson(srv.port, '/api/batches/sync', {});
+        assert.equal(manualSyncRes.status, 200);
+        assert.equal(manualSyncRes.json.changed, true);
+        assert.equal(manualSyncRes.json.removedBatches, 1);
+        assert.equal(manualSyncRes.json.removedRetries, 1);
+        assert.equal(storage.getSnapshot().batches.length, 0);
+        assert.equal(storage.getRetryQueue().length, 0);
     } finally {
         await srv.close();
     }
