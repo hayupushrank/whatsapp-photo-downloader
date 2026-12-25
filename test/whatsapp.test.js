@@ -885,3 +885,169 @@ test('first-time flow: Start with 0 groups launches WA, scans Groups/Lists, and 
     storage.close();
     await fsp.rm(tmpDir, { recursive: true, force: true });
 });
+
+
+test('WhatsAppExtractor regression: bundled Chromium first, stale lock cleanup, profile mismatch detection & interruptible launch', async () => {
+    const tmpDir = await makeTempDir('wa-extractor-launch-test-');
+    const profileDir = path.join(tmpDir, 'wa_profile');
+    await fsp.mkdir(profileDir, { recursive: true });
+
+    const exBundled = new WhatsAppExtractor({
+        profileDir,
+        hasBundledChromiumFn: () => true,
+        logFn: () => {},
+    });
+    assert.deepEqual(exBundled._resolveCandidateChannels('auto'), [null, 'chrome', 'msedge']);
+    assert.deepEqual(exBundled._resolveCandidateChannels('chromium'), [null]);
+    assert.deepEqual(exBundled._resolveCandidateChannels('chrome'), ['chrome', null]);
+    assert.deepEqual(exBundled._resolveCandidateChannels('msedge'), ['msedge', null]);
+
+    const exNoBundled = new WhatsAppExtractor({
+        profileDir,
+        hasBundledChromiumFn: () => false,
+        logFn: () => {},
+    });
+    const fallbackOrder = exNoBundled._resolveCandidateChannels('auto');
+    assert.equal(fallbackOrder[0], 'chrome');
+
+    // Stale lock cleanup removes SingletonLock & lockfile
+    await fsp.writeFile(path.join(profileDir, 'SingletonLock'), 'stale', 'utf8');
+    await fsp.writeFile(path.join(profileDir, 'lockfile'), 'stale', 'utf8');
+    await exBundled._cleanStaleLockFiles(profileDir);
+    await assert.rejects(() => fsp.access(path.join(profileDir, 'SingletonLock')));
+    await assert.rejects(() => fsp.access(path.join(profileDir, 'lockfile')));
+
+    // Profile mismatch detection flags Chrome/Edge metadata when targeting bundled Chromium
+    await fsp.writeFile(
+        path.join(profileDir, 'Last Browser'),
+        'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+        'utf8'
+    );
+    assert.equal(await exBundled._detectProfileBrowserMismatch(profileDir, null), true);
+    assert.equal(await exBundled._detectProfileBrowserMismatch(profileDir, 'chrome'), false);
+    assert.equal(await exBundled._detectProfileBrowserMismatch(profileDir, 'msedge'), true);
+
+    // Pre-aborted launch exits immediately without touching Playwright
+    const abortedRes = await exBundled.launch({ shouldInterrupt: () => true });
+    assert.equal(abortedRes.aborted, true);
+    assert.equal(abortedRes.launched, false);
+
+    // resetProfile clears profile directories safely
+    const resetRes = await exBundled.resetProfile();
+    assert.equal(resetRes.ok, true);
+    assert.equal(resetRes.removed.length, 1);
+
+    await fsp.rm(tmpDir, { recursive: true, force: true });
+});
+
+test('WatcherController regression: hung launch recovers via Stop timeout / Force Stop, resumes cleanly on next Start, and supports profile reset API', async () => {
+    const tmpDir = await makeTempDir('wa-stop-resume-test-');
+    const syncDir = path.join(tmpDir, 'Drive');
+    const dbPath = path.join(tmpDir, 'wa_foto.db');
+    const storage = new StateStorage(dbPath);
+
+    let launchCount = 0;
+    let releaseHungLaunch = null;
+    let abortedCalled = 0;
+    let resetCalled = 0;
+
+    const mockExtractor = {
+        isOpen: () => false,
+        abortActiveLaunch: () => {
+            abortedCalled += 1;
+        },
+        launch: async () => {
+            launchCount += 1;
+            if (launchCount === 1) {
+                // Simulate a browser hanging inside launchPersistentContext
+                await new Promise((resolve) => {
+                    releaseHungLaunch = resolve;
+                });
+                return { launched: false, aborted: true };
+            }
+            return { launched: true, aborted: false };
+        },
+        close: async () => {},
+        resetProfile: async () => {
+            resetCalled += 1;
+            return { ok: true, removed: [path.join(tmpDir, 'wa_profile')] };
+        },
+        waitForLogin: async () => true,
+        openGroup: async (g) => g,
+        scrollToBottom: async () => {},
+        scanFullGroupHistory: async () => ({
+            allPhotos: [],
+            pendingPhotos: [],
+            alreadyDownloadedCount: 0,
+            scannedTotal: 0,
+            estimatedPendingPhotos: 0,
+            scrollSteps: 1,
+            reachedTop: true,
+            interrupted: false,
+        }),
+        scanVisiblePhotoMessages: async () => [],
+    };
+
+    const controller = new WatcherController({
+        storage,
+        extractorFactory: () => mockExtractor,
+        uploaderFactory: (s) => new LocalDriveSyncUploader(s.driveSyncFolder),
+    });
+    controller._stopGraceTimeoutMs = 250; // Fast grace timeout for test
+
+    await controller.init();
+    await storage.updateSettings({
+        groupName: 'Delivery KSM cirebon',
+        driveSyncFolder: syncDir,
+        browserChannel: 'chromium',
+        autoStartOnBoot: true,
+        pollIntervalMs: 5000,
+    });
+    assert.equal(storage.getSettings().browserChannel, 'chromium');
+    assert.equal(storage.getSettings().autoStartOnBoot, true);
+
+    const srv = await startTestServer(createApp(controller));
+    try {
+        // 1. Start watcher -> hangs inside launch #1
+        const start1 = await httpPostJson(srv.port, '/api/watcher/start', {});
+        assert.equal(start1.status, 200);
+        assert.equal(controller.state, 'Starting');
+
+        // 2. Stop while launch is hung -> MUST recover cleanly to Idle via bounded timeout (never stuck in Stopping!)
+        const stopRes = await httpPostJson(srv.port, '/api/watcher/stop', {});
+        assert.equal(stopRes.status, 200);
+        assert.equal(stopRes.json.stopped, true);
+        assert.equal(stopRes.json.timedOut, true);
+        assert.ok(abortedCalled >= 1);
+        assert.equal(controller.state, 'Idle');
+
+        // 3. Immediately Start again -> resumes cleanly on launch #2!
+        const start2 = await httpPostJson(srv.port, '/api/watcher/start', {});
+        assert.equal(start2.status, 200);
+        assert.equal(start2.json.started, true);
+
+        // Even if hung launch #1 resolves late, runToken prevents it from clobbering run #2!
+        if (releaseHungLaunch) releaseHungLaunch();
+        await new Promise((r) => setTimeout(r, 80));
+        assert.equal(controller.state, 'Running');
+        assert.equal(launchCount, 2);
+
+        // 4. Force Stop via API immediately resets back to Idle
+        const forceStopRes = await httpPostJson(srv.port, '/api/watcher/stop', { force: true });
+        assert.equal(forceStopRes.status, 200);
+        assert.equal(forceStopRes.json.forced, true);
+        assert.equal(controller.state, 'Idle');
+
+        // 5. Profile reset endpoint clears profile cleanly
+        const resetRes = await httpPostJson(srv.port, '/api/whatsapp/profile/reset', {});
+        assert.equal(resetRes.status, 200);
+        assert.equal(resetRes.json.ok, true);
+        assert.equal(resetCalled, 1);
+    } finally {
+        await srv.close();
+    }
+
+    await storage.flush();
+    storage.close();
+    await fsp.rm(tmpDir, { recursive: true, force: true });
+});

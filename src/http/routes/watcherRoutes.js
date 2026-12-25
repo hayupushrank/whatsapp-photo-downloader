@@ -59,8 +59,9 @@ function createWatcherRouter(controller) {
         res.json({ ok: true, ...result });
     });
 
-    router.post('/api/watcher/stop', async (_req, res) => {
-        const result = await controller.stop({ closeBrowser: true });
+    router.post('/api/watcher/stop', async (req, res) => {
+        const force = Boolean(req.body && req.body.force);
+        const result = await controller.stop({ closeBrowser: true, force });
         res.json({ ok: true, ...result });
     });
 
@@ -86,11 +87,37 @@ function createWatcherRouter(controller) {
         }
     });
 
+    // Bulk clear retry queue (?mode=all|permanent)
+    router.delete('/api/retry', async (req, res) => {
+        const mode = String(req.query?.mode || req.body?.mode || 'all').toLowerCase();
+        const removedCount = await controller.storage.clearRetryQueue({ mode });
+        if (removedCount > 0) {
+            controller.emitLog(
+                'info',
+                mode === 'permanent'
+                    ? `Cleared ${removedCount} permanently-failed item(s) from Retry Queue.`
+                    : `Cleared all ${removedCount} item(s) from Retry Queue.`,
+                null,
+                { module: 'retry' }
+            );
+            controller.broadcastState();
+        }
+        res.json({
+            ok: true,
+            removedCount,
+            remaining: controller.storage.getRetryQueue().length,
+            message:
+                removedCount > 0
+                    ? `Cleared ${removedCount} retry queue item(s).`
+                    : 'No matching retry items to clear.',
+        });
+    });
+
     // Dismiss an item from the Retry Queue
     router.delete('/api/retry/:id', async (req, res) => {
         const removed = await controller.storage.removeRetryItem(req.params.id);
         if (removed) {
-            controller.emitLog('info', `Dismissed retry item ${req.params.id}.`);
+            controller.emitLog('info', `Dismissed retry item ${req.params.id}.`, null, { module: 'retry' });
             controller.broadcastState();
         }
         res.json({ ok: removed });
@@ -120,6 +147,17 @@ function createWatcherRouter(controller) {
             return res.json(result);
         } catch (err) {
             return res.status(400).json({ ok: false, error: err.message });
+        }
+    });
+
+    // Reset browser profile cleanly (without touching SQLite DB or downloaded photos)
+    router.post('/api/whatsapp/profile/reset', async (_req, res) => {
+        try {
+            const result = await controller.resetWhatsAppProfile();
+            return res.json(result);
+        } catch (err) {
+            controller.emitLog('error', `Profile reset failed: ${err.message}`);
+            return res.status(500).json({ ok: false, error: err.message });
         }
     });
 

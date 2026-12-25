@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
     AppBar,
     Badge,
@@ -16,6 +17,7 @@ import Brightness7Icon from '@mui/icons-material/Brightness7';
 import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import GroupsIcon from '@mui/icons-material/Groups';
 import LogoutIcon from '@mui/icons-material/Logout';
+import MenuIcon from '@mui/icons-material/Menu';
 import PauseIcon from '@mui/icons-material/Pause';
 import PhotoLibraryIcon from '@mui/icons-material/PhotoLibrary';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
@@ -35,10 +37,11 @@ interface TopAppBarProps {
     onOpenGroupPicker: () => void;
     onStart: () => void;
     onPause: () => void;
-    onStop: () => void;
+    onStop: (force?: boolean) => void;
     onRescan: () => void;
     onRetryAll: () => void;
     onOpenFolder: () => void;
+    onToggleMobileNav?: () => void;
     authRequired?: boolean;
     onLogout?: () => void;
 }
@@ -56,6 +59,7 @@ export function TopAppBar({
     onRescan,
     onRetryAll,
     onOpenFolder,
+    onToggleMobileNav,
     authRequired = false,
     onLogout,
 }: TopAppBarProps) {
@@ -72,6 +76,16 @@ export function TopAppBar({
     const isBusyStopping = state === 'Stopping' || state === 'Pausing';
     const canRescan =
         state === 'Running' && progressPhase !== 'scanning' && progressPhase !== 'downloading';
+
+    const [allowForceStop, setAllowForceStop] = useState(false);
+    useEffect(() => {
+        if (state !== 'Stopping') {
+            setAllowForceStop(false);
+            return;
+        }
+        const timer = window.setTimeout(() => setAllowForceStop(true), 5000);
+        return () => window.clearTimeout(timer);
+    }, [state]);
 
     const streamChip =
         streamHealth === 'live'
@@ -108,6 +122,17 @@ export function TopAppBar({
                 }}
             >
                 <Stack direction="row" alignItems="center" spacing={1.25} sx={{ mr: 'auto' }}>
+                    {onToggleMobileNav && (
+                        <IconButton
+                            color="inherit"
+                            size="small"
+                            onClick={onToggleMobileNav}
+                            aria-label="Open navigation menu"
+                            sx={{ display: { xs: 'inline-flex', md: 'none' } }}
+                        >
+                            <MenuIcon />
+                        </IconButton>
+                    )}
                     <Box
                         sx={{
                             width: 38,
@@ -193,14 +218,14 @@ export function TopAppBar({
                     </Button>
 
                     <Button
-                        variant="outlined"
+                        variant={allowForceStop ? 'contained' : 'outlined'}
                         color="error"
                         size="small"
                         startIcon={<StopIcon />}
-                        disabled={state === 'Idle' || state === 'Stopping'}
-                        onClick={onStop}
+                        disabled={state === 'Idle' || (state === 'Stopping' && !allowForceStop)}
+                        onClick={() => onStop(allowForceStop)}
                     >
-                        Stop
+                        {allowForceStop ? 'Force Stop' : 'Stop'}
                     </Button>
 
                     <Tooltip title="Scan full group history again (oldest → latest)">

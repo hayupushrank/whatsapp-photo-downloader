@@ -1,3 +1,4 @@
+const fs = require('fs');
 const path = require('path');
 const fsp = require('fs/promises');
 const { chromium } = require('playwright');
@@ -24,6 +25,8 @@ const { extractAlbumPhotos, extractPhotoByMessageId } = require('./mediaViewer')
 
 const DESKTOP_CHROME_UA =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+const DEFAULT_LAUNCH_TIMEOUT_MS = 20000;
+const STALE_LOCK_FILES = ['SingletonLock', 'SingletonSocket', 'SingletonCookie', 'lockfile'];
 
 /**
  * Playwright-based WhatsApp Web coordinator using a persistent Chromium profile (`wa_profile`).
@@ -37,6 +40,8 @@ class WhatsAppExtractor {
         onQrUpdate,
         headless,
         browserChannel,
+        launchTimeoutMs,
+        hasBundledChromiumFn,
     } = {}) {
         this.profileDir = path.resolve(profileDir || getDefaultPaths().profileDir);
         this.log = logFn || (() => { });
@@ -47,35 +52,133 @@ class WhatsAppExtractor {
             browserChannel !== undefined
                 ? String(browserChannel || '').trim().toLowerCase()
                 : String(process.env.BROWSER_CHANNEL || 'auto').trim().toLowerCase();
+        this.launchTimeoutMs = Math.max(3000, Number(launchTimeoutMs) || DEFAULT_LAUNCH_TIMEOUT_MS);
+        this._hasBundledChromiumFn =
+            typeof hasBundledChromiumFn === 'function'
+                ? hasBundledChromiumFn
+                : () => {
+                      try {
+                          const exe = chromium.executablePath();
+                          return Boolean(exe && fs.existsSync(exe));
+                      } catch {
+                          return false;
+                      }
+                  };
         this.context = null;
         this.page = null;
         this.currentGroupName = null;
+        this._activeProfileDir = this.profileDir;
+        this._launchAborted = false;
     }
 
     isOpen() {
         return Boolean(this.context && this.page && !this.page.isClosed());
     }
 
-    _resolveCandidateChannels() {
+    abortActiveLaunch() {
+        this._launchAborted = true;
+    }
+
+    _resolveCandidateChannels(overrideChannel) {
         if (isRunningInDocker()) return [null];
-        if (!this.browserChannel || this.browserChannel === 'chromium' || this.browserChannel === 'bundled') {
+        const raw = overrideChannel !== undefined ? overrideChannel : this.browserChannel;
+        const choice = String(raw || 'auto').trim().toLowerCase();
+
+        if (!choice || choice === 'chromium' || choice === 'bundled') {
             return [null];
         }
-        if (this.browserChannel !== 'auto') {
-            return [this.browserChannel, null];
+        if (choice === 'chrome') {
+            return ['chrome', null];
         }
-        if (process.platform === 'win32') return ['msedge', 'chrome', null];
-        if (process.platform === 'darwin') return ['chrome', null];
+        if (choice === 'msedge' || choice === 'edge') {
+            return ['msedge', null];
+        }
+
+        // 'auto': prefer Playwright's own bundled Chromium first (isolated from Edge Startup Boost
+        // and Chrome background processes), falling back to Chrome -> Edge only if missing.
+        if (this._hasBundledChromiumFn()) {
+            return [null, 'chrome', 'msedge'];
+        }
+        if (process.platform === 'win32') return ['chrome', 'msedge', null];
         return ['chrome', null];
     }
 
-    async launch() {
-        if (this.isOpen()) return;
+    async _cleanStaleLockFiles(dirPath) {
+        for (const name of STALE_LOCK_FILES) {
+            const target = path.join(dirPath, name);
+            try {
+                if (fs.existsSync(target)) {
+                    await fsp.rm(target, { force: true });
+                    this.log('info', `Removed stale Chromium lock file: ${name}`);
+                }
+            } catch {
+                // Non-fatal if locked by another process
+            }
+        }
+    }
 
-        await fsp.mkdir(this.profileDir, { recursive: true });
+    async _detectProfileBrowserMismatch(dirPath, targetChannel) {
+        try {
+            const lastBrowserPath = path.join(dirPath, 'Last Browser');
+            if (!fs.existsSync(lastBrowserPath)) return false;
+            const raw = (await fsp.readFile(lastBrowserPath, 'utf8')).replace(/\0/g, '').toLowerCase();
+            if (!raw) return false;
+            const isSystemChrome = raw.includes('google\\chrome') || raw.includes('google/chrome');
+            const isSystemEdge = raw.includes('microsoft\\edge') || raw.includes('microsoft/edge');
+            if (targetChannel === null && (isSystemChrome || isSystemEdge)) return true;
+            if (targetChannel === 'chrome' && isSystemEdge) return true;
+            if (targetChannel === 'msedge' && isSystemChrome) return true;
+            return false;
+        } catch {
+            return false;
+        }
+    }
+
+    _getIsolatedProfileDir(channel) {
+        const suffix = channel ? `_${channel}` : '_chromium';
+        return `${this.profileDir}${suffix}`;
+    }
+
+    async resetProfile() {
+        await this.close();
+        const dirs = [
+            this.profileDir,
+            this._getIsolatedProfileDir(null),
+            this._getIsolatedProfileDir('chrome'),
+            this._getIsolatedProfileDir('msedge'),
+        ];
+        const removed = [];
+        for (const d of dirs) {
+            if (fs.existsSync(d)) {
+                await fsp.rm(d, { recursive: true, force: true });
+                removed.push(d);
+            }
+        }
+        this._activeProfileDir = this.profileDir;
+        this.log('warn', `Reset WhatsApp browser profile (${removed.length} folder(s) cleared). Next start will ask to scan QR.`);
+        return { ok: true, removed };
+    }
+
+    async launch(options = {}) {
+        if (this.isOpen()) return { launched: true, reused: true };
+
+        const shouldInterrupt =
+            typeof options === 'function'
+                ? options
+                : typeof options?.shouldInterrupt === 'function'
+                    ? options.shouldInterrupt
+                    : null;
+        const isInterrupted = () => Boolean(this._launchAborted || (shouldInterrupt && shouldInterrupt()));
+
+        this._launchAborted = false;
+        if (isInterrupted()) return { launched: false, aborted: true };
+
         const inDocker = isRunningInDocker();
         const modeLabel = this.headless ? 'headless' : 'visible';
-        this.log('info', `Launching Chromium (${modeLabel}) with persistent profile at ${this.profileDir}`);
+        const channels = this._resolveCandidateChannels(options?.browserChannel);
+
+        await fsp.mkdir(this.profileDir, { recursive: true });
+        this.log('info', `Launching browser (${modeLabel}, channels: ${channels.map((c) => c || 'bundled-chromium').join(' → ')})...`);
 
         const launchArgs = [
             '--disable-blink-features=AutomationControlled',
@@ -94,30 +197,57 @@ class WhatsAppExtractor {
             headless: this.headless,
             acceptDownloads: true,
             viewport: { width: 1280, height: 860 },
+            timeout: this.launchTimeoutMs,
             userAgent: this.headless ? DESKTOP_CHROME_UA : undefined,
             args: launchArgs,
         };
 
-        const channels = this._resolveCandidateChannels();
         let lastErr = null;
         for (const ch of channels) {
+            if (isInterrupted()) {
+                this.log('info', 'Browser launch aborted before trying next channel.');
+                return { launched: false, aborted: true };
+            }
+
+            const label = ch ? `system "${ch}"` : 'bundled Playwright Chromium';
+            const hasMismatch = await this._detectProfileBrowserMismatch(this.profileDir, ch);
+            const targetProfileDir = hasMismatch ? this._getIsolatedProfileDir(ch) : this.profileDir;
+            await fsp.mkdir(targetProfileDir, { recursive: true });
+            await this._cleanStaleLockFiles(targetProfileDir);
+
+            if (hasMismatch) {
+                this.log(
+                    'warn',
+                    `Detected previous system-browser profile in ${path.basename(this.profileDir)}; using clean ${path.basename(targetProfileDir)} for ${label} to avoid profile crashes.`
+                );
+            }
+
             try {
                 const opts = ch ? { ...baseOptions, channel: ch } : baseOptions;
-                this.context = await chromium.launchPersistentContext(this.profileDir, opts);
-                this.log(
-                    'info',
-                    ch
-                        ? `Launched system browser channel "${ch}" (${modeLabel}).`
-                        : `Launched bundled Playwright Chromium (${modeLabel}).`
-                );
+                const ctx = await chromium.launchPersistentContext(targetProfileDir, opts);
+
+                // If Stop was clicked while the browser was starting, close it immediately!
+                if (isInterrupted()) {
+                    await ctx.close().catch(() => { });
+                    this.log('info', `Aborted ${label} immediately after launch because Stop was requested.`);
+                    return { launched: false, aborted: true };
+                }
+
+                this.context = ctx;
+                this._activeProfileDir = targetProfileDir;
+                this.log('info', `Launched ${label} (${modeLabel}) using ${targetProfileDir}.`);
                 lastErr = null;
                 break;
             } catch (err) {
                 lastErr = err;
-                if (ch) {
-                    this.log('info', `System browser channel "${ch}" unavailable (${err.message.split('\n')[0]}); trying next fallback...`);
-                }
+                const summary = String(err.message || err).split('\n')[0];
+                this.log('warn', `Failed to launch ${label} (${summary}); trying next fallback...`);
             }
+        }
+
+        if (isInterrupted()) {
+            await this.close();
+            return { launched: false, aborted: true };
         }
 
         if (!this.context) {
@@ -128,26 +258,45 @@ class WhatsAppExtractor {
         this.page = pages.length > 0 ? pages[0] : await this.context.newPage();
 
         if (!this.page.url().startsWith('https://web.whatsapp.com')) {
+            if (isInterrupted()) {
+                await this.close();
+                return { launched: false, aborted: true };
+            }
             this.log('info', 'Navigating to https://web.whatsapp.com ...');
-            await this.page.goto('https://web.whatsapp.com', {
-                waitUntil: 'domcontentloaded',
-                timeout: 60000,
-            });
+            try {
+                await this.page.goto('https://web.whatsapp.com', {
+                    waitUntil: 'domcontentloaded',
+                    timeout: 45000,
+                });
+            } catch (navErr) {
+                if (isInterrupted()) {
+                    await this.close();
+                    return { launched: false, aborted: true };
+                }
+                throw navErr;
+            }
         }
+
+        return { launched: true, aborted: false };
     }
 
     async close() {
+        this._launchAborted = true;
         this.onQrUpdate(null);
-        if (this.context) {
+        const ctx = this.context;
+        this.context = null;
+        this.page = null;
+        this.currentGroupName = null;
+        if (ctx) {
             try {
-                await this.context.close();
+                await Promise.race([
+                    ctx.close(),
+                    new Promise((resolve) => setTimeout(resolve, 4000)),
+                ]);
             } catch (err) {
                 this.log('warn', `Error while closing Chromium context: ${err.message}`);
             }
         }
-        this.context = null;
-        this.page = null;
-        this.currentGroupName = null;
     }
 
     async _captureQrCodeDataUrl() {
