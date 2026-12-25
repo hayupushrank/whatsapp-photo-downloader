@@ -6,6 +6,7 @@ interface PipelineDonutsCardProps {
         validated: number;
         pending: number;
         needsReview: number;
+        rejected?: number;
         error: number;
     };
     sheetsBreakdown: {
@@ -29,7 +30,8 @@ export function PipelineDonutsCard({
         { id: 'validated', value: validationBreakdown.validated, label: 'Validated', color: theme.palette.success.main },
         { id: 'pending', value: validationBreakdown.pending, label: 'Pending', color: theme.palette.info.main },
         { id: 'needsReview', value: validationBreakdown.needsReview, label: 'Needs Review', color: theme.palette.warning.main },
-        { id: 'error', value: validationBreakdown.error, label: 'Error', color: theme.palette.error.main },
+        { id: 'rejected', value: validationBreakdown.rejected || 0, label: 'Rejected', color: theme.palette.error.dark },
+        { id: 'error', value: validationBreakdown.error, label: 'Error', color: theme.palette.error.light },
     ].filter((d) => d.value > 0);
 
     const sheetsData = [
@@ -77,6 +79,8 @@ export function PipelineDonutsCard({
                                 if (!clicked) return;
                                 if (clicked.id === 'needsReview') {
                                     onDrillValidationStatus('_needs_review');
+                                } else if (clicked.id === 'rejected') {
+                                    onDrillValidationStatus('_rejected');
                                 } else {
                                     onDrillValidationStatus();
                                 }

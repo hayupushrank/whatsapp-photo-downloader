@@ -5,7 +5,38 @@ const { resolveTessdataDir } = require('../utils/appPaths');
 const { parseImageDimensions } = require('./batcher');
 
 const NEEDS_REVIEW_FOLDER = '_needs_review';
+const REJECTED_FOLDER_KEY = '_rejected';
 const DEFAULT_VALIDATED_TEMPLATE = 'KDKMP_{district}_{village}';
+const DEFAULT_VILLAGE_SNAP_RADIUS_METERS = 500;
+
+function haversineMeters(lat1, lng1, lat2, lng2) {
+    const la1 = Number(lat1);
+    const ln1 = Number(lng1);
+    const la2 = Number(lat2);
+    const ln2 = Number(lng2);
+    if (
+        !Number.isFinite(la1) ||
+        !Number.isFinite(ln1) ||
+        !Number.isFinite(la2) ||
+        !Number.isFinite(ln2)
+    ) {
+        return Infinity;
+    }
+    const R = 6371000;
+    const toRad = (deg) => (deg * Math.PI) / 180;
+    const dLat = toRad(la2 - la1);
+    const dLng = toRad(ln2 - ln1);
+    const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(toRad(la1)) * Math.cos(toRad(la2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function hasTimestampWatermark(meta) {
+    if (!meta || typeof meta !== 'object') return false;
+    const ts = String(meta.captureTimestamp || '').trim();
+    return ts.length >= 6;
+}
 
 function coordinateCacheKey(lat, lng) {
     const la = Number(lat);
@@ -48,6 +79,152 @@ function renderValidatedFolderName(template, { district, village, regency } = {}
         .replace(/^[_.-]+|[_.-]+$/g, '');
 
     return rendered || NEEDS_REVIEW_FOLDER;
+}
+
+/**
+ * Resolve a photo's validated folder within the scope of its village region:
+ * 1. Canonical village name match (prevents splits like "Gintung Kidul" vs "Gintungkidul"
+ *    or KDKMP_UNKNOWN_VILLAGE when an existing validated folder already knows the district).
+ * 2. Proximity village-scope snap within `snapRadiusMeters` (default 500 m) when coordinates
+ *    are slightly different within the same village region (never snapping across two
+ *    explicitly different official districts).
+ * 3. Standard template rendering (`KDKMP_{district}_{village}`).
+ */
+function resolveVillageScopeFolder({
+    lat = null,
+    lng = null,
+    district = '',
+    village = '',
+    regency = '',
+    template = DEFAULT_VALIDATED_TEMPLATE,
+    existingFolders = [],
+    snapRadiusMeters = DEFAULT_VILLAGE_SNAP_RADIUS_METERS,
+    isSubVillageFallback = false,
+} = {}) {
+    const validFolders = (Array.isArray(existingFolders) ? existingFolders : []).filter(
+        (f) =>
+            f &&
+            f.folderName &&
+            f.folderName !== NEEDS_REVIEW_FOLDER &&
+            f.folderName !== REJECTED_FOLDER_KEY &&
+            f.status !== 'needs_review' &&
+            f.status !== 'rejected'
+    );
+
+    const candDistNorm = normalizeAdminSegment(district);
+    const candVillNorm = normalizeAdminSegment(village);
+    const hasCoords =
+        lat !== null &&
+        lat !== undefined &&
+        lng !== null &&
+        lng !== undefined &&
+        Number.isFinite(Number(lat)) &&
+        Number.isFinite(Number(lng));
+    const numLat = hasCoords ? Number(lat) : null;
+    const numLng = hasCoords ? Number(lng) : null;
+
+    // 1. Canonical village name match (with district match or missing-district inheritance within 5 km)
+    if (candVillNorm) {
+        let bestNameMatch = null;
+        let bestNameDist = Infinity;
+        for (const f of validFolders) {
+            const fVillNorm = normalizeAdminSegment(f.village);
+            const fDistNorm = normalizeAdminSegment(f.district);
+            if (!fVillNorm || fVillNorm !== candVillNorm) continue;
+
+            if (candDistNorm && fDistNorm && candDistNorm !== fDistNorm) continue;
+
+            const fHasCoords =
+                f.lat !== null &&
+                f.lat !== undefined &&
+                f.lng !== null &&
+                f.lng !== undefined &&
+                Number.isFinite(Number(f.lat)) &&
+                Number.isFinite(Number(f.lng));
+            const distM = hasCoords && fHasCoords ? haversineMeters(numLat, numLng, f.lat, f.lng) : 0;
+
+            // If district is missing on either side, guard against identically-named villages > 5 km apart
+            if ((!candDistNorm || !fDistNorm) && hasCoords && fHasCoords && distM > 5000) {
+                continue;
+            }
+
+            if (distM < bestNameDist) {
+                bestNameDist = distM;
+                bestNameMatch = f;
+            }
+        }
+
+        if (bestNameMatch) {
+            return {
+                folderName: bestNameMatch.folderName,
+                district: bestNameMatch.district || district,
+                village: bestNameMatch.village || village,
+                regency: bestNameMatch.regency || regency,
+                matchedBy: 'village-name',
+                distanceMeters: Number.isFinite(bestNameDist) ? Math.round(bestNameDist) : 0,
+            };
+        }
+    }
+
+    // 2. Village-scope coordinate proximity snap (e.g. slightly different coordinates within same village)
+    const maxRadius = Math.max(0, Number(snapRadiusMeters) || 0);
+    if (hasCoords && maxRadius > 0) {
+        let nearest = null;
+        let nearestDist = Infinity;
+        for (const f of validFolders) {
+            if (
+                f.lat === null ||
+                f.lat === undefined ||
+                f.lng === null ||
+                f.lng === undefined ||
+                !Number.isFinite(Number(f.lat)) ||
+                !Number.isFinite(Number(f.lng))
+            ) {
+                continue;
+            }
+            const fDistNorm = normalizeAdminSegment(f.district);
+            // Never snap across two explicitly different official districts
+            if (candDistNorm && fDistNorm && candDistNorm !== fDistNorm) {
+                continue;
+            }
+            const distM = haversineMeters(numLat, numLng, f.lat, f.lng);
+            if (distM <= maxRadius && distM < nearestDist) {
+                nearestDist = distM;
+                nearest = f;
+            }
+        }
+
+        if (nearest) {
+            const nearestVillNorm = normalizeAdminSegment(nearest.village);
+            const shouldSnap =
+                isSubVillageFallback ||
+                !candVillNorm ||
+                !candDistNorm ||
+                candVillNorm === nearestVillNorm ||
+                (candDistNorm && candDistNorm === normalizeAdminSegment(nearest.district));
+            if (shouldSnap) {
+                return {
+                    folderName: nearest.folderName,
+                    district: nearest.district || district,
+                    village: nearest.village || village,
+                    regency: nearest.regency || regency,
+                    matchedBy: 'village-proximity',
+                    distanceMeters: Math.round(nearestDist),
+                };
+            }
+        }
+    }
+
+    // 3. Default template rendering
+    const folderName = renderValidatedFolderName(template, { district, village, regency });
+    return {
+        folderName,
+        district,
+        village,
+        regency,
+        matchedBy: 'geocoded',
+        distanceMeters: null,
+    };
 }
 
 function sanitizeOcrNumberToken(raw) {
@@ -377,6 +554,7 @@ async function reverseGeocode({
     let province = '';
     let displayName = '';
     let provider = '';
+    let isSubVillageFallback = false;
 
     const gmapsKey = String(googleMapsApiKey || '').trim();
     if (gmapsKey) {
@@ -414,7 +592,10 @@ async function reverseGeocode({
         if (nomRes.ok) {
             const nom = await nomRes.json();
             const addr = nom.address || {};
-            village = addr.village || addr.suburb || addr.hamlet || addr.neighbourhood || addr.quarter || '';
+            const officialVillage = addr.village || addr.suburb || addr.town_village || '';
+            const subVillage = addr.hamlet || addr.neighbourhood || addr.quarter || '';
+            village = officialVillage || subVillage;
+            isSubVillageFallback = Boolean(!officialVillage && subVillage);
             district = addr.municipality || addr.city_district || addr.district || '';
             regency = addr.county || addr.city || addr.town || '';
             province = addr.state || '';
@@ -455,7 +636,7 @@ async function reverseGeocode({
         }
 
         district = district.replace(/^(?:Kecamatan|Kec\.?)\s+/i, '').trim();
-        village = village.replace(/^(?:Desa|Kelurahan|Kel\.?)\s+/i, '').trim();
+        village = village.replace(/^(?:Desa|Kelurahan|Kel\.?|Dusun|Blok)\s+/i, '').trim();
     }
 
     const result = {
@@ -468,6 +649,7 @@ async function reverseGeocode({
         province,
         displayName,
         provider: provider || 'unknown',
+        isSubVillageFallback,
         fromCache: false,
     };
 
@@ -507,6 +689,81 @@ async function copyPhotoToValidatedFolder({ sourcePath, validatedRootDir, folder
     await fsp.copyFile(sourcePath, partPath);
     await fsp.rename(partPath, destPath);
     return { validatedFilePath: destPath, validatedFilename: destName };
+}
+
+/**
+ * Physically move a rejected photo (missing timestamp watermark) out of its raw batch
+ * folder into `<rejectedRootDir>/<batchFolderName>/<filename>` with collision safety.
+ */
+async function movePhotoToRejectedFolder({
+    sourcePath,
+    rejectedRootDir,
+    batchFolderName = '',
+    preferredFilename,
+    sha256,
+}) {
+    const safeBatchSubdir = String(batchFolderName || '')
+        .trim()
+        .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
+        .replace(/^\.+|\.+$/g, '')
+        .slice(0, 120);
+    const destDir = safeBatchSubdir
+        ? path.resolve(rejectedRootDir, safeBatchSubdir)
+        : path.resolve(rejectedRootDir);
+    await fsp.mkdir(destDir, { recursive: true });
+
+    const ext = path.extname(preferredFilename || sourcePath) || '.jpg';
+    const shortHash = String(sha256 || '').slice(0, 8);
+    let destName = path.basename(preferredFilename || sourcePath);
+    let destPath = path.join(destDir, destName);
+
+    if (path.resolve(sourcePath) === path.resolve(destPath)) {
+        return {
+            rejectedFilePath: destPath,
+            rejectedFilename: destName,
+            relativeSubpath: safeBatchSubdir ? `${safeBatchSubdir}/${destName}` : destName,
+        };
+    }
+
+    if (fs.existsSync(destPath)) {
+        const existingBuf = await fsp.readFile(destPath).catch(() => null);
+        const srcBuf = await fsp.readFile(sourcePath);
+        if (existingBuf && existingBuf.equals(srcBuf)) {
+            await fsp.rm(sourcePath, { force: true }).catch(() => {});
+            return {
+                rejectedFilePath: destPath,
+                rejectedFilename: destName,
+                relativeSubpath: safeBatchSubdir ? `${safeBatchSubdir}/${destName}` : destName,
+            };
+        }
+        const base = path.basename(destName, ext);
+        let counter = 2;
+        while (fs.existsSync(destPath)) {
+            const suffix = shortHash ? `${shortHash}_${counter}` : `${counter}`;
+            destName = `${base}_${suffix}${ext}`;
+            destPath = path.join(destDir, destName);
+            counter += 1;
+        }
+    }
+
+    try {
+        await fsp.rename(sourcePath, destPath);
+    } catch (err) {
+        if (err && err.code === 'EXDEV') {
+            const partPath = path.join(destDir, `.${destName}.part`);
+            await fsp.copyFile(sourcePath, partPath);
+            await fsp.rename(partPath, destPath);
+            await fsp.rm(sourcePath, { force: true });
+        } else {
+            throw err;
+        }
+    }
+
+    return {
+        rejectedFilePath: destPath,
+        rejectedFilename: destName,
+        relativeSubpath: safeBatchSubdir ? `${safeBatchSubdir}/${destName}` : destName,
+    };
 }
 
 function buildValidatedManifest(folderName, photos = []) {
@@ -580,9 +837,16 @@ function buildValidatedManifest(folderName, photos = []) {
         };
     });
 
+    const folderStatus =
+        folderName === REJECTED_FOLDER_KEY
+            ? 'rejected'
+            : folderName === NEEDS_REVIEW_FOLDER
+              ? 'needs_review'
+              : 'validated';
+
     return {
         validatedFolder: folderName,
-        status: folderName === NEEDS_REVIEW_FOLDER ? 'needs_review' : 'validated',
+        status: folderStatus,
         district: district || null,
         village: village || null,
         regency: regency || null,
@@ -597,7 +861,10 @@ function buildValidatedManifest(folderName, photos = []) {
 }
 
 async function writeValidatedManifest(validatedRootDir, folderName, photos) {
-    const destDir = path.resolve(validatedRootDir, folderName);
+    const destDir =
+        folderName === REJECTED_FOLDER_KEY
+            ? path.resolve(validatedRootDir)
+            : path.resolve(validatedRootDir, folderName);
     await fsp.mkdir(destDir, { recursive: true });
     const manifest = buildValidatedManifest(folderName, photos);
     const finalPath = path.join(destDir, 'manifest.json');
@@ -609,15 +876,21 @@ async function writeValidatedManifest(validatedRootDir, folderName, photos) {
 
 module.exports = {
     NEEDS_REVIEW_FOLDER,
+    REJECTED_FOLDER_KEY,
     DEFAULT_VALIDATED_TEMPLATE,
+    DEFAULT_VILLAGE_SNAP_RADIUS_METERS,
+    haversineMeters,
+    hasTimestampWatermark,
     coordinateCacheKey,
     normalizeAdminSegment,
     renderValidatedFolderName,
+    resolveVillageScopeFolder,
     parseWatermarkMetadata,
     LocalOcrEngine,
     extractWatermarkWithGemini,
     reverseGeocode,
     copyPhotoToValidatedFolder,
+    movePhotoToRejectedFolder,
     buildValidatedManifest,
     writeValidatedManifest,
 };

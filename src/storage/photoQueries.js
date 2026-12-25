@@ -1,5 +1,5 @@
 const path = require('path');
-const { NEEDS_REVIEW_FOLDER } = require('../services/photoValidator');
+const { NEEDS_REVIEW_FOLDER, REJECTED_FOLDER_KEY } = require('../services/photoValidator');
 const { makePhotoRowKey } = require('./defaults');
 
 /**
@@ -98,11 +98,18 @@ function mapJoinedPhotoRow(r, defaultDriveRoot) {
     };
 }
 
-function queryPhotosForSheetExport(db, defaultDriveRoot, { batchIds = null, includeAlreadyExported = false, onlyMissingDriveUrl = false } = {}) {
+function queryPhotosForSheetExport(
+    db,
+    defaultDriveRoot,
+    { batchIds = null, includeAlreadyExported = false, onlyMissingDriveUrl = false, includeRejected = false } = {}
+) {
     if (!db) return [];
     const where = [];
     const params = [];
 
+    if (!includeRejected) {
+        where.push(`(p.validation_status IS NULL OR p.validation_status != 'rejected')`);
+    }
     if (Array.isArray(batchIds) && batchIds.length > 0) {
         where.push(`p.batch_id IN (${batchIds.map(() => '?').join(', ')})`);
         params.push(...batchIds);
@@ -184,16 +191,23 @@ function queryValidatedFolderSummaries(db) {
     for (const r of rows) {
         let entry = map.get(r.folderName);
         if (!entry) {
+            const folderStatus =
+                r.folderName === REJECTED_FOLDER_KEY
+                    ? 'rejected'
+                    : r.folderName === NEEDS_REVIEW_FOLDER
+                      ? 'needs_review'
+                      : 'validated';
             entry = {
                 folderName: r.folderName,
-                status: r.folderName === NEEDS_REVIEW_FOLDER ? 'needs_review' : 'validated',
+                status: folderStatus,
                 district: r.district || '',
                 village: r.village || '',
                 regency: r.regency || '',
                 province: r.province || '',
                 photoCount: 0,
-                lat: r.photoLat !== null && r.photoLat !== undefined ? Number(r.photoLat) : null,
-                lng: r.photoLng !== null && r.photoLng !== undefined ? Number(r.photoLng) : null,
+                latSum: 0,
+                lngSum: 0,
+                coordCount: 0,
                 groups: new Set(),
                 senders: new Set(),
                 lastValidatedAt: r.validatedAt || '',
@@ -205,9 +219,17 @@ function queryValidatedFolderSummaries(db) {
         if (!entry.village && r.village) entry.village = r.village;
         if (!entry.regency && r.regency) entry.regency = r.regency;
         if (!entry.province && r.province) entry.province = r.province;
-        if (entry.lat === null && r.photoLat !== null && r.photoLat !== undefined) {
-            entry.lat = Number(r.photoLat);
-            entry.lng = Number(r.photoLng);
+        if (
+            r.photoLat !== null &&
+            r.photoLat !== undefined &&
+            r.photoLng !== null &&
+            r.photoLng !== undefined &&
+            Number.isFinite(Number(r.photoLat)) &&
+            Number.isFinite(Number(r.photoLng))
+        ) {
+            entry.latSum += Number(r.photoLat);
+            entry.lngSum += Number(r.photoLng);
+            entry.coordCount += 1;
         }
         const g = r.photoGroupName || r.batchGroupName || '';
         if (g) entry.groups.add(g);
@@ -218,22 +240,26 @@ function queryValidatedFolderSummaries(db) {
         }
     }
 
-    return Array.from(map.values()).map((e) => ({
-        folderName: e.folderName,
-        status: e.status,
-        district: e.district,
-        village: e.village,
-        regency: e.regency,
-        province: e.province,
-        photoCount: e.photoCount,
-        lat: e.lat,
-        lng: e.lng,
-        coordinates:
-            e.lat !== null && e.lng !== null ? `${e.lat.toFixed(6)}, ${e.lng.toFixed(6)}` : '',
-        groups: Array.from(e.groups),
-        senders: Array.from(e.senders),
-        lastValidatedAt: e.lastValidatedAt,
-    }));
+    return Array.from(map.values()).map((e) => {
+        const avgLat = e.coordCount > 0 ? Number((e.latSum / e.coordCount).toFixed(6)) : null;
+        const avgLng = e.coordCount > 0 ? Number((e.lngSum / e.coordCount).toFixed(6)) : null;
+        return {
+            folderName: e.folderName,
+            status: e.status,
+            district: e.district,
+            village: e.village,
+            regency: e.regency,
+            province: e.province,
+            photoCount: e.photoCount,
+            lat: avgLat,
+            lng: avgLng,
+            coordinates:
+                avgLat !== null && avgLng !== null ? `${avgLat.toFixed(6)}, ${avgLng.toFixed(6)}` : '',
+            groups: Array.from(e.groups),
+            senders: Array.from(e.senders),
+            lastValidatedAt: e.lastValidatedAt,
+        };
+    });
 }
 
 function getCachedGeocode(db, coordKey) {

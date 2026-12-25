@@ -11,10 +11,13 @@ const {
     LocalOcrEngine,
     parseWatermarkMetadata,
     renderValidatedFolderName,
+    resolveVillageScopeFolder,
+    hasTimestampWatermark,
+    haversineMeters,
     coordinateCacheKey,
 } = require('../src/services/photoValidator');
 const { WatcherController, createApp } = require('../server');
-const { makeTempDir, startTestServer, httpPostJson, makeFakePng } = require('./helpers');
+const { makeTempDir, startTestServer, httpGetBuffer, httpPostJson, makeFakePng } = require('./helpers');
 
 test('photoValidator: parses AUCMA GPS & Timemark printed address watermarks and renders KDKMP_{district}_{village}', () => {
     const aucma = parseWatermarkMetadata(
@@ -53,6 +56,62 @@ test('photoValidator: parses AUCMA GPS & Timemark printed address watermarks and
     assert.equal(unmarked.lat, null);
     assert.equal(unmarked.district, '');
     assert.equal(unmarked.village, '');
+    assert.equal(hasTimestampWatermark(unmarked), false);
+    assert.equal(hasTimestampWatermark(aucma), true);
+    assert.equal(hasTimestampWatermark(timemark), true);
+
+    // Village-scope coordinate grouping tests
+    assert.ok(haversineMeters(-6.668103, 108.379199, -6.6695, 108.3799) < 200);
+    const existingFolders = [
+        {
+            folderName: 'KDKMP_CIWARINGIN_GINTUNGKIDUL',
+            status: 'validated',
+            district: 'Ciwaringin',
+            village: 'Gintung Kidul',
+            regency: 'Cirebon',
+            lat: -6.668103,
+            lng: 108.379199,
+        },
+    ];
+    // 1. Slightly different coordinate ~170m away returning sub-village hamlet snaps to same village folder
+    const snapped = resolveVillageScopeFolder({
+        lat: -6.6695,
+        lng: 108.3799,
+        district: 'Ciwaringin',
+        village: 'Blok Tengah',
+        regency: 'Cirebon',
+        existingFolders,
+        snapRadiusMeters: 500,
+        isSubVillageFallback: true,
+    });
+    assert.equal(snapped.folderName, 'KDKMP_CIWARINGIN_GINTUNGKIDUL');
+    assert.equal(snapped.matchedBy, 'village-proximity');
+
+    // 2. Same village name missing district inherits district from existing village folder
+    const mergedName = resolveVillageScopeFolder({
+        lat: -6.669,
+        lng: 108.3795,
+        district: '',
+        village: 'Desa Gintungkidul',
+        regency: '',
+        existingFolders,
+        snapRadiusMeters: 500,
+    });
+    assert.equal(mergedName.folderName, 'KDKMP_CIWARINGIN_GINTUNGKIDUL');
+    assert.equal(mergedName.matchedBy, 'village-name');
+
+    // 3. Different official district does NOT snap across district boundaries
+    const diffDistrict = resolveVillageScopeFolder({
+        lat: -6.6696,
+        lng: 108.38,
+        district: 'Palimanan',
+        village: 'Tegalkarang',
+        regency: 'Cirebon',
+        existingFolders,
+        snapRadiusMeters: 500,
+    });
+    assert.equal(diffDistrict.folderName, 'KDKMP_PALIMANAN_TEGALKARANG');
+    assert.equal(diffDistrict.matchedBy, 'geocoded');
 });
 
 test('photoValidator regression: LocalOcrEngine falls back to full-image scan when bottom crop has no GPS/address', async () => {
@@ -93,7 +152,8 @@ test('photo validation pipeline: OCR + cached reverse geocode -> validated/KDKMP
         'val-1': Buffer.from('aucma-gintung-photo-1'),
         'val-2': Buffer.from('aucma-gintung-photo-2'),
         'val-3': Buffer.from('timemark-cicau-photo-3'),
-        'val-4': Buffer.from('unmarked-photo-4'),
+        'val-4': Buffer.from('timestamp-no-location-photo-4'),
+        'val-5': Buffer.from('no-timestamp-rejected-photo-5'),
     };
 
     const mockExtractor = {
@@ -116,7 +176,7 @@ test('photo validation pipeline: OCR + cached reverse geocode -> validated/KDKMP
             }
             if (s === 'aucma-gintung-photo-2') {
                 return parseWatermarkMetadata(
-                    '22 Des 2026 - 15:48:05 WIB\nGPS: -6.668112, 108.379205\nAkurasi 3.0 m'
+                    '22 Des 2026 - 15:48:05 WIB\nGPS: -6.669500, 108.379900\nAkurasi 3.0 m'
                 );
             }
             if (s === 'timemark-cicau-photo-3') {
@@ -124,7 +184,10 @@ test('photo validation pipeline: OCR + cached reverse geocode -> validated/KDKMP
                     '18:50 | 10 Desember 2026\nJl. Kenari, Cicau, Kec. Cikarang Pusat, Kabupaten Bekasi, Jawa Barat 17530'
                 );
             }
-            return parseWatermarkMetadata('no watermark here');
+            if (s === 'timestamp-no-location-photo-4') {
+                return parseWatermarkMetadata('22 Des 2026 - 16:05:00 WIB\nblurry location text');
+            }
+            return parseWatermarkMetadata('random chat photo without watermark');
         },
         terminate: async () => {},
     };
@@ -135,8 +198,9 @@ test('photo validation pipeline: OCR + cached reverse geocode -> validated/KDKMP
         const cached = st.getCachedGeocode(key);
         if (cached) return { ...cached, fromCache: true };
         geocodeNetworkCalls += 1;
+        // Photo 1 gets official village; Photo 2 (~170m away) returns sub-village hamlet so village-scope snapping merges it!
         const rec =
-            Math.abs(lat - -6.6681) < 0.01
+            Math.abs(lat - -6.668103) < 0.0005
                 ? {
                       coordKey: key,
                       lat,
@@ -147,18 +211,33 @@ test('photo validation pipeline: OCR + cached reverse geocode -> validated/KDKMP
                       province: 'Jawa Barat',
                       displayName: 'Gintung Kidul, Ciwaringin, Cirebon',
                       provider: 'nominatim+bigdatacloud',
+                      isSubVillageFallback: false,
                   }
-                : {
-                      coordKey: key,
-                      lat,
-                      lng,
-                      district: 'Dukupuntang',
-                      village: 'Sindangjawa',
-                      regency: 'Cirebon',
-                      province: 'Jawa Barat',
-                      displayName: 'Sindangjawa, Dukupuntang, Cirebon',
-                      provider: 'nominatim+bigdatacloud',
-                  };
+                : Math.abs(lat - -6.6695) < 0.0005
+                  ? {
+                        coordKey: key,
+                        lat,
+                        lng,
+                        district: 'Ciwaringin',
+                        village: 'Blok Tengah',
+                        regency: 'Cirebon',
+                        province: 'Jawa Barat',
+                        displayName: 'Blok Tengah, Ciwaringin, Cirebon',
+                        provider: 'nominatim+bigdatacloud',
+                        isSubVillageFallback: true,
+                    }
+                  : {
+                        coordKey: key,
+                        lat,
+                        lng,
+                        district: 'Dukupuntang',
+                        village: 'Sindangjawa',
+                        regency: 'Cirebon',
+                        province: 'Jawa Barat',
+                        displayName: 'Sindangjawa, Dukupuntang, Cirebon',
+                        provider: 'nominatim+bigdatacloud',
+                        isSubVillageFallback: false,
+                    };
         st.saveCachedGeocode(rec);
         return { ...rec, fromCache: false };
     };
@@ -202,9 +281,17 @@ test('photo validation pipeline: OCR + cached reverse geocode -> validated/KDKMP
         { messageId: 'val-4', sender: 'Krisna', senderNumber: '+62 851-5620-4595', timestamp: ts, caption: '' },
         uploader, settings, () => false, groupCtx
     );
+    const p5 = await controller._processSinglePhotoMessage(
+        { messageId: 'val-5', sender: 'Budi', senderNumber: '+62 812-9999-0000', timestamp: ts, caption: '' },
+        uploader, settings, () => false, groupCtx
+    );
     for (const b of storage.getBatches()) {
         await storage.setBatchStatus(b.batchId, 'Done');
     }
+
+    const p5RawBatchFolder = storage.getBatchById(p5.batchId).folderName;
+    const p5RawPath = path.join(groupDir, p5RawBatchFolder, p5.filename);
+    assert.equal(fs.existsSync(p5RawPath), true);
 
     const srv = await startTestServer(createApp(controller));
 
@@ -214,10 +301,37 @@ test('photo validation pipeline: OCR + cached reverse geocode -> validated/KDKMP
         assert.equal(runRes.json.ok, true);
         assert.equal(runRes.json.validatedCount, 3);
         assert.equal(runRes.json.needsReviewCount, 1);
+        assert.equal(runRes.json.rejectedCount, 1);
         assert.equal(runRes.json.failedCount, 0);
-        assert.equal(geocodeNetworkCalls, 1);
+        assert.equal(geocodeNetworkCalls, 2);
 
         const validatedRoot = storage.resolveValidatedRootDir();
+        const rejectedRoot = storage.resolveRejectedRootDir();
+
+        // Photo 5 (no timestamp watermark) was MOVED out of its raw batch folder into rejected/<batchFolder>/
+        assert.equal(fs.existsSync(p5RawPath), false);
+        const p5RejectedPath = path.join(rejectedRoot, p5RawBatchFolder, p5.filename);
+        assert.equal(fs.existsSync(p5RejectedPath), true);
+        const rejManifest = JSON.parse(await fsp.readFile(path.join(rejectedRoot, 'manifest.json'), 'utf8'));
+        assert.equal(rejManifest.status, 'rejected');
+        assert.equal(rejManifest.totalPhotos, 1);
+
+        // Rejected photo is excluded from Google Sheets export by default, but preserved across Disk Sync (never re-downloaded!)
+        const sheetRows = storage.getPhotosForSheetExport();
+        assert.equal(sheetRows.some((r) => r.filename === p5.filename), false);
+        assert.equal(sheetRows.length, 4);
+
+        const syncAfterReject = await controller.reconcileWithDisk({ silent: true });
+        assert.equal(syncAfterReject.changed, false);
+        assert.equal(storage.hasProcessedMessage('val-5'), true);
+
+        // Rejected photo streams cleanly through /api/validation/folders/_rejected/photos/:filename
+        const rejImgRes = await httpGetBuffer(
+            srv.port,
+            `/api/validation/folders/_rejected/photos/${encodeURIComponent(p5.filename)}`
+        );
+        assert.equal(rejImgRes.status, 200);
+        assert.equal(rejImgRes.buf.toString('utf8'), 'no-timestamp-rejected-photo-5');
 
         const gintungDir = path.join(validatedRoot, 'KDKMP_CIWARINGIN_GINTUNGKIDUL');
         const gintungManifest = JSON.parse(await fsp.readFile(path.join(gintungDir, 'manifest.json'), 'utf8'));

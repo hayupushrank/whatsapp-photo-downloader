@@ -1,5 +1,5 @@
 const path = require('path');
-const { NEEDS_REVIEW_FOLDER } = require('../services/photoValidator');
+const { NEEDS_REVIEW_FOLDER, REJECTED_FOLDER_KEY } = require('../services/photoValidator');
 
 function parseRangeCutoffIso(range, now = new Date()) {
     const r = String(range || 'all').trim().toLowerCase();
@@ -57,6 +57,7 @@ function queryDashboardStats(
                 validatedCount: 0,
                 pendingCount: 0,
                 needsReviewCount: 0,
+                rejectedCount: 0,
                 errorCount: 0,
                 validatedRatePct: 0,
                 districtsCount: 0,
@@ -69,7 +70,7 @@ function queryDashboardStats(
                 filteredSkipped: Number(filteredSkippedTotal) || 0,
             },
             dailyActivity: [],
-            validationBreakdown: { validated: 0, pending: 0, needsReview: 0, error: 0 },
+            validationBreakdown: { validated: 0, pending: 0, needsReview: 0, rejected: 0, error: 0 },
             sheetsBreakdown: { withDriveUrl: 0, exportedLocalOnly: 0, notExported: 0 },
             byDistrict: [],
             byVillage: [],
@@ -145,6 +146,7 @@ function queryDashboardStats(
     let validatedCount = 0;
     let pendingCount = 0;
     let needsReviewCount = 0;
+    let rejectedCount = 0;
     let errorCount = 0;
     let withDriveUrl = 0;
     let exportedLocalOnly = 0;
@@ -175,6 +177,7 @@ function queryDashboardStats(
         const status = r.validationStatus || 'pending';
         if (status === 'validated') validatedCount += 1;
         else if (status === 'needs_review') needsReviewCount += 1;
+        else if (status === 'rejected') rejectedCount += 1;
         else if (status === 'error') errorCount += 1;
         else pendingCount += 1;
 
@@ -246,7 +249,11 @@ function queryDashboardStats(
             if (status === 'validated') dRec.validatedCount += 1;
         }
 
-        if (r.validatedFolder && r.validatedFolder !== NEEDS_REVIEW_FOLDER) {
+        if (
+            r.validatedFolder &&
+            r.validatedFolder !== NEEDS_REVIEW_FOLDER &&
+            r.validatedFolder !== REJECTED_FOLDER_KEY
+        ) {
             const vKey = `${district.toLowerCase()}|${village.toLowerCase()}|${r.validatedFolder}`;
             villageKeySet.add(vKey);
             let vRec = villageMap.get(r.validatedFolder);
@@ -394,6 +401,7 @@ function queryDashboardStats(
             validatedCount,
             pendingCount,
             needsReviewCount,
+            rejectedCount,
             errorCount,
             validatedRatePct,
             districtsCount: districtSet.size,
@@ -410,6 +418,7 @@ function queryDashboardStats(
             validated: validatedCount,
             pending: pendingCount,
             needsReview: needsReviewCount,
+            rejected: rejectedCount,
             error: errorCount,
         },
         sheetsBreakdown: {

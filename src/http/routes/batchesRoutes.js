@@ -105,9 +105,24 @@ function createBatchesRouter(controller) {
             return res.status(400).json({ ok: false, error: 'Invalid batch folder.' });
         }
 
-        const filePath = resolveContainedPath(resolved.batchDir, rawFilename);
+        let filePath = resolveContainedPath(resolved.batchDir, rawFilename);
         if (!filePath || filePath === resolved.batchDir) {
             return res.status(400).json({ ok: false, error: 'Invalid photo path.' });
+        }
+
+        if (!fs.existsSync(filePath)) {
+            // If photo was rejected & moved to rejected/<batchFolder>/, serve it from rejectedRootDir
+            const photoRec = Array.isArray(batch.photos)
+                ? batch.photos.find((p) => p.filename === rawFilename)
+                : null;
+            if (photoRec && photoRec.validationStatus === 'rejected' && photoRec.filePath) {
+                const rejectedRoot = controller.storage.resolveRejectedRootDir();
+                const relParts = path.relative(rejectedRoot, photoRec.filePath).split(path.sep).filter(Boolean);
+                const safeRejected = resolveContainedPath(rejectedRoot, ...relParts);
+                if (safeRejected && fs.existsSync(safeRejected)) {
+                    filePath = safeRejected;
+                }
+            }
         }
 
         if (!fs.existsSync(filePath)) {

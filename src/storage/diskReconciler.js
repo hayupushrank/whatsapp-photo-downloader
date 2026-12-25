@@ -407,13 +407,22 @@ async function reconcileStateWithDisk(storage, { rewriteManifestFn = null, allow
         }
 
         const parentMissing = !fs.existsSync(loc.parentRoot);
-        if (parentMissing || !fs.existsSync(loc.batchDir)) {
+        const batchDirMissing = parentMissing || !fs.existsSync(loc.batchDir);
+        const photos = Array.isArray(batch.photos) ? batch.photos : [];
+
+        // If all raw files in a batch were moved to rejected/, keep the batch alive as long as
+        // at least one rejected photo still exists at its moved filePath on disk.
+        const hasSurvivingRejected =
+            batchDirMissing &&
+            photos.some(
+                (p) => p.validationStatus === 'rejected' && p.filePath && fs.existsSync(p.filePath)
+            );
+
+        if (batchDirMissing && !hasSurvivingRejected) {
             removedBatchIds.add(batch.batchId);
             removedBatchRecords.push(batch);
             removedBatchesCount += 1;
-            removedPhotosCount += Array.isArray(batch.photos)
-                ? batch.photos.length
-                : Number(batch.photoCount) || 0;
+            removedPhotosCount += photos.length > 0 ? photos.length : Number(batch.photoCount) || 0;
             const gKey = String(batch.groupName || '').trim().toLowerCase();
             if (gKey) {
                 affectedGroups.add(gKey);
@@ -422,16 +431,20 @@ async function reconcileStateWithDisk(storage, { rewriteManifestFn = null, allow
             continue;
         }
 
-        const photos = Array.isArray(batch.photos) ? batch.photos : [];
         if (photos.length > 0) {
             const keptPhotos = [];
             const missingFiles = new Set();
 
             for (const photo of photos) {
-                const filePath = path.join(loc.batchDir, photo.filename);
+                const isRejected = photo.validationStatus === 'rejected';
+                const filePath =
+                    isRejected && photo.filePath
+                        ? photo.filePath
+                        : path.join(loc.batchDir, photo.filename);
                 if (fs.existsSync(filePath)) {
-                    // Reconcile validated/ file copy for surviving raw photos
+                    // Reconcile validated/ file copy for surviving non-rejected raw photos
                     if (
+                        !isRejected &&
                         validatedRootMounted &&
                         (photo.validatedFilePath ||
                             photo.validatedFolder ||
@@ -481,7 +494,9 @@ async function reconcileStateWithDisk(storage, { rewriteManifestFn = null, allow
                     batch.firstTimestamp = timestamps[0];
                     batch.lastTimestamp = timestamps[timestamps.length - 1];
                 }
-                batchesToRewriteManifest.push(batch);
+                if (!batchDirMissing) {
+                    batchesToRewriteManifest.push(batch);
+                }
             }
         }
 

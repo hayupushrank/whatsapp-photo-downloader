@@ -1,9 +1,11 @@
 const fs = require('fs');
+const path = require('path');
 const express = require('express');
 
 const { isRunningInDocker } = require('../../utils/appPaths');
 const { isSafePathSegment, resolveContainedPath, isAllowedImageFilename } = require('../../utils/pathSafety');
 const { openLocalFolder } = require('../../utils/osDialogs');
+const { REJECTED_FOLDER_KEY } = require('../../services/photoValidator');
 
 function createValidationRouter(controller) {
     const router = express.Router();
@@ -48,7 +50,7 @@ function createValidationRouter(controller) {
         return res.json({ ok: true, folderName, photos });
     });
 
-    // Stream a photo file from a validated folder for thumbnails & Lightbox
+    // Stream a photo file from a validated or rejected folder for thumbnails & Lightbox
     router.get('/api/validation/folders/:folderName/photos/:filename', (req, res) => {
         const folderName = String(req.params.folderName || '').trim();
         const filename = String(req.params.filename || '').trim();
@@ -58,6 +60,25 @@ function createValidationRouter(controller) {
         if (!isAllowedImageFilename(filename)) {
             return res.status(400).json({ ok: false, error: 'Unsupported file type.' });
         }
+
+        if (folderName === REJECTED_FOLDER_KEY) {
+            const rejectedRoot = controller.storage.resolveRejectedRootDir();
+            const rejectedPhotos = controller.storage.getValidatedFolderPhotos(REJECTED_FOLDER_KEY);
+            const matched = rejectedPhotos.find(
+                (p) => p.validatedFilename === filename || p.filename === filename
+            );
+            const rawCandidate = matched && (matched.validatedFilePath || matched.filePath);
+            const relParts = rawCandidate
+                ? path.relative(rejectedRoot, rawCandidate).split(path.sep).filter(Boolean)
+                : [filename];
+            const safePath = resolveContainedPath(rejectedRoot, ...relParts);
+            if (!safePath || !fs.existsSync(safePath)) {
+                return res.status(404).json({ ok: false, error: 'Rejected photo file not found on disk.' });
+            }
+            res.setHeader('Cache-Control', 'private, max-age=300');
+            return res.sendFile(safePath);
+        }
+
         const rootDir = controller.storage.resolveValidatedRootDir();
         const filePath = resolveContainedPath(rootDir, folderName, filename);
         if (!filePath || !fs.existsSync(filePath)) {
@@ -85,13 +106,15 @@ function createValidationRouter(controller) {
         }
     });
 
-    // Open the validated root folder or a specific validated folder in OS Explorer
+    // Open the validated root folder, rejected root folder, or a specific validated folder in OS Explorer
     router.post('/api/validation/open-folder', async (req, res) => {
         try {
             const rootDir = controller.storage.resolveValidatedRootDir();
             const subFolder = req.body && req.body.folderName ? String(req.body.folderName).trim() : '';
             let targetDir = rootDir;
-            if (subFolder) {
+            if (subFolder === REJECTED_FOLDER_KEY) {
+                targetDir = controller.storage.resolveRejectedRootDir();
+            } else if (subFolder) {
                 const candidate = resolveContainedPath(rootDir, subFolder);
                 if (!candidate) {
                     return res.status(400).json({ ok: false, error: 'Invalid validated folder name.' });

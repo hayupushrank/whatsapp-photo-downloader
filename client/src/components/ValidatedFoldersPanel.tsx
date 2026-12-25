@@ -131,7 +131,9 @@ function ValidatedPhotosExpand({ folder, onAssignLocation }: ValidatedPhotosExpa
     return (
         <Box sx={{ p: 2, bgcolor: 'action.hover' }}>
             <Typography variant="subtitle2" color="text.secondary" sx={{ mb: 1.5 }}>
-                Validated Photos ({photos.length}) &middot; Saved with complete manifest.json
+                {folder.status === 'rejected'
+                    ? `Rejected Photos (${photos.length}) · Moved to rejected/ (missing timestamp watermark)`
+                    : `Validated Photos (${photos.length}) · Saved with complete manifest.json`}
             </Typography>
             <Grid container spacing={1.5}>
                 {photos.map((photo) => {
@@ -388,14 +390,29 @@ export function ValidatedFoldersPanel({
             }),
             colHelper.accessor('status', {
                 header: 'Status',
-                cell: (info) => (
-                    <Chip
-                        size="small"
-                        label={info.getValue() === 'needs_review' ? 'Needs Review' : 'Validated'}
-                        color={info.getValue() === 'needs_review' ? 'warning' : 'success'}
-                        sx={{ fontWeight: 700, fontSize: '0.72rem' }}
-                    />
-                ),
+                cell: (info) => {
+                    const statusVal = info.getValue();
+                    const label =
+                        statusVal === 'rejected'
+                            ? 'Rejected'
+                            : statusVal === 'needs_review'
+                              ? 'Needs Review'
+                              : 'Validated';
+                    const color =
+                        statusVal === 'rejected'
+                            ? 'error'
+                            : statusVal === 'needs_review'
+                              ? 'warning'
+                              : 'success';
+                    return (
+                        <Chip
+                            size="small"
+                            label={label}
+                            color={color}
+                            sx={{ fontWeight: 700, fontSize: '0.72rem' }}
+                        />
+                    );
+                },
             }),
             colHelper.accessor('lastValidatedAt', {
                 header: 'Validated At',
@@ -409,10 +426,16 @@ export function ValidatedFoldersPanel({
                 id: 'actions',
                 header: 'Open',
                 cell: ({ row }) => (
-                    <Tooltip title={`Open validated/${row.original.folderName}`}>
+                    <Tooltip
+                        title={
+                            row.original.status === 'rejected'
+                                ? 'Open rejected/ folder'
+                                : `Open validated/${row.original.folderName}`
+                        }
+                    >
                         <IconButton
                             size="small"
-                            color="primary"
+                            color={row.original.status === 'rejected' ? 'error' : 'primary'}
                             onClick={() => onOpenValidatedFolder(row.original.folderName)}
                         >
                             <FolderOpenIcon fontSize="small" />
