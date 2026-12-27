@@ -16,7 +16,7 @@ Every HTTP response includes an `X-Request-Id` correlation header. Unhandled rou
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/api/health` | Unauthenticated health check (`{ ok, state, inDocker, uptimeSec }`) used by Docker `HEALTHCHECK` and reverse proxies. |
+| `GET` | `/api/health` | Unauthenticated health check (`{ ok, state, inDocker, uptimeSec, startedAt, apiCapabilities }`) used by Docker `HEALTHCHECK`, launchers, and stale-backend detection. |
 | `GET` | `/api/auth/status` | Returns `{ ok: true, authRequired, authenticated }`. |
 | `POST` | `/api/auth/login` | Authenticates `{ "password": "..." }` with timing-safe comparison and sets `wa_session` (`HttpOnly; SameSite=Lax`). |
 | `POST` | `/api/auth/logout` | Clears the `wa_session` cookie. |
@@ -49,6 +49,9 @@ Every HTTP response includes an `X-Request-Id` correlation header. Unhandled rou
 | `GET` | `/api/whatsapp/groups` | Scan WhatsApp sidebar titles. Query params: `category` (default `groups`), `launch=true\|1` (open WA if closed). |
 | `POST` | `/api/whatsapp/groups/confirm` | Save selected groups (`{ "groupNames": [...], "startMonitoring": true }`) and optionally start monitoring immediately. |
 | `POST` | `/api/whatsapp/profile/reset` | Stop watcher and clear local Chromium profile folder (`wa_profile*`) so next start prompts a clean QR scan without touching SQLite or photos. |
+| `GET` | `/api/system/factory-reset/preview` | Preview what **Factory Reset** will wipe (batches, photos, folders, profiles) and confirm how many trained SOP samples will be preserved. |
+| `POST` | `/api/system/factory-reset` | Wipe runtime photos, custom folders, SQLite user tables, logs, and browser profiles while strictly preserving `sop_training_samples`, `data/models/`, and `data/tessdata/`. |
+| `POST` | `/api/system/shutdown` | Loopback-only (`127.0.0.1` / `::1`) graceful shutdown used by `Stop-App.bat`, `stop-app.sh`, and the Windows System Tray to close Playwright Chromium, flush SQLite, and exit Node cleanly. |
 
 ---
 
@@ -75,6 +78,31 @@ Every HTTP response includes an `X-Request-Id` correlation header. Unhandled rou
 | `GET` | `/api/validation/folders/:folderName/photos/:filename` | Stream a validated photo image safely (`Cache-Control: private, max-age=300`). |
 | `POST` | `/api/validation/manual` | Manually assign location (`{ "batchId", "filename", "district", "village", "lat", "lng" }`), move photo to `validated/KDKMP_*`, and rewrite affected `manifest.json` files. |
 | `POST` | `/api/validation/open-folder` | Open `validated/` root or a specific subfolder (`{ "folderName" }`) in OS file explorer (returns host-path notice in Docker). |
+
+---
+
+## SOP AI Filter & Training (`sopRoutes.js`)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/sop/spec` | Return the 15-category / 34-photo SOP specification (`categories`, `nonSopCategoryId`, `defaultInstruction`), trained sample counts, and local CLIP model status. |
+| `GET` | `/api/sop/checklist` | Compute 15-item / 34-photo completeness checklists (`completedRequiredPhotos`, `totalRequiredPhotos`, `photoCompletenessPct`, `missingCategories`, `docAuditWarnings`) for batches and validated folders. |
+| `POST` | `/api/sop/label` | Assign or override a photo's SOP category (`{ "batchId", "filename", "categoryId", "trainModel": true }`), rescue rejected photos when labeled as SOP, auto-rename already-validated copies in `validated/`, and retrain the local CLIP prototype head. |
+| `POST` | `/api/sop/train-folder` | Batch-import labeled sample photos from `<folderPath>/01..15/*.jpg` (or `non_sop/`) to train the local CLIP classifier. |
+| `POST` | `/api/sop/model/warmup` | Pre-load the local ONNX CLIP model into memory and build zero-shot + trained prototypes. |
+| `DELETE` | `/api/sop/training-samples` | Clear all learned `sop_training_samples` rows from SQLite and reset the local classifier back to zero-shot defaults. |
+
+---
+
+## Photo Inspector & Dry-Run Tester (`inspectorRoutes.js`)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/inspector/photos` | Filterable photo inspection queue with live status badge counts (`all`, `pending`, `validated`, `needs_review`, `rejected`, `doc_warnings`, `unreviewed`). Query params: `status`, `group`, `sopCategory`, `search`, `limit`, `offset`. |
+| `POST` | `/api/inspector/photos/reanalyze` | Re-run OCR + reverse geocode + SOP classification on a single photo (`{ "batchId", "filename" }`) without moving files on disk. |
+| `POST` | `/api/inspector/photos/decision` | Apply an inspection decision (`action: "approve" \| "reject" \| "needs_review"`) with optional District/Village, GPS, SOP category, Document 1 compliance override, review note, and `trainModel`. Automatically copies/renames in `validated/` or moves to `rejected/` and updates `manifest.json`. |
+| `POST` | `/api/inspector/photos/bulk` | Bulk approve, reject, or mark `needs_review` across multiple `{ batchId, filename }` items. |
+| `POST` | `/api/inspector/test-local` | Pure in-memory dry-run (`{ "imageBase64", "filename" }`, up to `15 MB`) returning predicted verdict, watermark OCR, geocoded folder, SOP category, and Document 1 audit without mutating SQLite or disk. |
 
 ---
 

@@ -1,8 +1,8 @@
 # WhatsApp Photo Downloader (`WA Drive Batcher`)
 
-> **Beta Release (`v0.1.0-beta.3`)** · MIT Licensed · Local-first & Docker-ready (`linux/amd64` + `linux/arm64`)
+> **Beta Release (`v0.2.0-beta.1`)** · MIT Licensed · Zero-Install Windows App, Local-First Node.js & Docker-Ready (`linux/amd64` + `linux/arm64`)
 
-A local-first Node.js + Playwright + React (MUI v7 + TanStack Table) web application that safely collects photos (including hidden `+N` albums) from one or more WhatsApp Web groups, organizes them into configurable batch folders synced with Google Drive, validates watermark GPS/address metadata into standardized `KDKMP_{district}_{village}` folders with rich `manifest.json` files, and exports photo links to Google Sheets.
+A local-first Node.js + Playwright + React (MUI v7 + TanStack Table) desktop & web application that safely collects photos (including hidden `+N` albums) from one or more WhatsApp Web groups, filters and classifies them against a **15-item / 34-photo SOP checklist** using hybrid OCR + local CLIP AI + optional Gemini Vision, lets you inspect & approve photos in a zero-scroll built-in **Photo Inspector**, organizes validated photos into standardized `KDKMP_{district}_{village}` folders with content-based auto-renaming and rich `manifest.json` files, and exports photo links to Google Sheets.
 
 > Your WhatsApp Web session (`wa_profile/`), SQLite database (`data/wa_foto.db`), and photos stay completely on your machine or private server/NAS.
 
@@ -10,30 +10,40 @@ A local-first Node.js + Playwright + React (MUI v7 + TanStack Table) web applica
 
 ## Key Features
 
-- **Interactive Analytics Dashboard & Collapsible Navigation**: Left collapsible sidebar (`Dashboard`, `Batches`, `Validated Folders`, `Logs & Retry`), live KPI cards, Daily Activity chart, Validation/Sheets/Duplicates donuts, interactive Leaflet GPS coverage map, District/Village coverage bar chart, Group/Sender breakdown, CSV export, and one-click drill-down into Batches and Validated Folders.
+- **Zero-Install Windows App & One-Click Launchers**: Ship a single-file `WA-Drive-Batcher-Setup.exe` (~98 MB, no Node.js or Admin rights required) or portable ZIP with a native GUI `WA Drive Batcher.exe` launcher (custom icon, zero terminal window, first-launch Chromium download splash, System Tray menu), plus `Start-App.bat` / `Stop-App.bat` (Windows) and `Start-App.command` / `start-app.sh` (macOS/Linux) with a shared **2-tab Playwright browser** (Tab 1 = App, Tab 2 = WhatsApp Web).
+- **15-Item / 34-Photo Hybrid SOP AI Filter & Document Audit**: Pre-filters and classifies photos against `DOKUMENTASI_POD_KDMP.pdf` (14 required items = 34 photos + 1 optional 3-ply copy strip) and audits `AUCMA_Document_Mandatory.pdf` BAPB / Surat Jalan / Delivery Note compliance (stamps, signatures, date, overlap) using fast OCR shortcuts, local ONNX CLIP prototypes (`@huggingface/transformers`), and optional Gemini Vision fallback — with online retraining and privacy-safe training-seed portability.
+- **Zero-Scroll In-App Photo Inspector & Auto-Renaming**: Viewport-locked 3-pane desktop workspace with zoom/pan/rotate canvas, keyboard shortcuts (`A`/`R`/arrows), pinned decision bar, 3-tab right detail pane (`SOP (N/34)` clickable checklist, interactive Leaflet `Location` map, `OCR & Info`), bulk approve/reject, pure in-memory **Local Photo Tester** dry-run, and automatic content-based renaming in `validated/` folders (e.g. `05_Label_Freezer_SD616AIC_01.jpg`).
+- **Operational Workspace & Analytics Dashboard**: Pipeline-grouped collapsible sidebar (`Dashboard`, `Batches`, `Inspect & Validate`, `Validated Folders`, `Activity & Errors`, `Settings`), live workflow pipeline bar, KPI cards, Daily Activity chart, Validation/Sheets/Duplicates donuts, interactive Leaflet GPS map, District/Village coverage bar chart, dedicated 5-tab Settings page, CSV export, and one-click drill-down.
+- **Full-Screen Dark ANSI Terminal Activity Log**: Edge-to-edge always-dark `#0d1117` console filling 100% viewport width & height with line numbers, non-wrapping 24h `HH:mm:ss` timestamps, Wrap toggle, Copy Line / Copy All, Jump to Bottom, live SSE badge, searchable filters, `.jsonl`/`txt.log` downloads, and a full-height sticky-header Retry Queue.
+- **Factory Reset (Testing Mode)**: One-click reset in **Settings → Danger Zone** that clears photos, SQLite records, logs, and WhatsApp sessions while strictly preserving your trained SOP knowledge base (`sop_training_samples`, `data/models/`, `data/tessdata/`).
 - **Cross-Device Docker Bundle (`amd64` + `arm64`)**: Runs identically on Windows 10/11, macOS (Apple Silicon & Intel), and Linux/NAS with headless Chromium, pre-baked offline OCR, live in-dashboard QR scanning, optional `APP_PASSWORD` LAN authentication, and an optional `rclone` Google Drive sync sidecar.
-- **First-Time Interactive Group Discovery**: Click **Start & Scan Groups** with zero groups pre-configured — WhatsApp Web opens for QR sign-in (with live QR streamed directly into the dashboard), scans your **Groups** tab (and custom WhatsApp Lists/Categories), and lets you pick which groups to monitor.
-- **Resilient Browser Lifecycle & Session Recovery**: Prefers bundled **Playwright Chromium** first (with configurable Browser Engine selector and fallback to Chrome/Edge), automatically clears stale `SingletonLock` files after PC restarts, isolates mismatched Edge/Chromium profiles, bounds Stop with a **Force Stop** escape hatch, and provides one-click **Reset Browser Session** in Settings.
-- **Multi-Group Rotation & Per-Group Folders**: Monitor multiple WhatsApp groups with optional per-group output directories and per-group duplicate scoping.
-- **Two-Phase Full-History Scan & Progress Bar**: Scans from oldest history to latest, counts undownloaded photos & hidden `+N` albums, then downloads chronologically with human-like scroll/save delays and live Pause/Resume.
-- **Hidden `+N` Album Extraction**: Opens collapsed multi-photo albums (e.g. `3 visible + 37 hidden = 40`), extracts every photo (skipping videos), reconciles progress totals, and supports per-photo caption overrides.
-- **Per-Group Duplicate Handling (`dup_` or Skip)**: Uses SHA-256 hashing per group with overlapping synthetic-album coalescing and Media Viewer boundary guards, plus a Settings toggle to either preserve repeats with a `dup_` prefix (default) or skip duplicates silently.
-- **Configurable Caption & Fallback Folder Templates**: Matches captions (default `\bKDKMP_[A-Za-z0-9_-]+\b`, uppercased) into `{date}_{sender}_{match}` and routes uncaptioned photos to `{sender}-{date}`.
-- **3-Layer Media Exception Filters**: Automatically skips link/Google Maps preview thumbnails, stickers (`.webp`), emojis, GIFs, PDF/document previews, contact avatars, and files below configurable KB / pixel thresholds.
-- **Photo Validation Pipeline (OCR + Map Geocoding)**:
-  - Runs 100% local `tesseract.js` OCR (bottom 40% → top 30% → full-image fallback, plus optional Gemini Vision fallback) to read timestamp, GPS coordinates, or printed addresses (`Kec.` / `Desa`).
-  - Reverse-geocodes coordinates via free **OpenStreetMap Nominatim + BigDataCloud** (or optional Google Maps Geocoding API) with persistent SQLite coordinate caching (`geocode_cache`) and **village-scope coordinate snapping** (configurable radius, default `500 m`) so slightly offset GPS points inside the same village merge into one `KDKMP_{district}_{village}` folder.
-  - Automatically **rejects photos missing a camera timestamp watermark** (configurable in Settings), physically moving them out of raw batches into `<Drive Sync Folder>/rejected/<batchFolder>/` (tracked in SQLite so they are never re-downloaded, excluded from Google Sheets by default, and inspectable/rescuable in **Validated Folders**).
-  - Copies validated photos non-destructively into `validated/KDKMP_{district}_{village}/` (or `validated/_needs_review/` when timestamp is present but location is unreadable) and writes a rich `manifest.json` containing sender name, sender number, WhatsApp group, uploaded/captured/downloaded/validated timestamps, coordinates, and total photo count.
-- **SQLite Persistence & Mount-Aware Disk Reconciliation**: Uses Node's built-in `node:sqlite` (`data/wa_foto.db`, WAL mode) with automatic migration from legacy `data/state.json`, mount-aware **Sync with Disk** (prunes deleted group/batch folders, clears stale Retry Queue entries for deleted folders, and resets deleted `validated/` copies back to `pending` while still guarding disconnected external drives).
-- **Structured Rotating Logs & Smart Retry Queue**: Dual output to `data/txt.log` and daily `data/logs/app-YYYY-MM-DD.jsonl` with buffered async writes, `5 MB` rotation, configurable log level & retention pruning (default `14` days), automatic secret redaction, ANSI/Playwright Call-log cleanup, searchable Log Explorer with `.jsonl`/`txt.log` downloads, categorized Retry Queue with exponential backoff & `Permanent` auto-marking, bulk **Clear Permanent** / **Clear All**, and a global React `ErrorBoundary`.
-- **Google Sheets Export (Zero OAuth Boilerplate)**: Exports local paths and/or real Google Drive file URLs via a copy-pasteable Google Apps Script Web App (`Code.gs`), with duplicate-row prevention and missing-Drive-URL re-sync.
+- **First-Time Interactive Group Discovery & Multi-Group Rotation**: Click **Start & Scan Groups** with zero groups pre-configured — WhatsApp Web opens for QR sign-in, scans your **Groups** tab (and custom Lists/Categories), and lets you pick one or more groups with optional per-group output folders and per-group duplicate scoping.
+- **Two-Phase Full-History Scan, Hidden `+N` Albums & Duplicate Controls**: Scans chronologically from oldest history to latest with live progress bar, extracts collapsed multi-photo albums (skipping videos, preventing carousel drift), and either tags repeats with `dup_` or skips duplicates silently via `duplicateMode`.
+- **Configurable Templates & 3-Layer Media Exception Filters**: Routes matched captions (`\bKDKMP_[A-Za-z0-9_-]+\b`, uppercased) to `{date}_{sender}_{match}` and uncaptioned photos to `{sender}-{date}`, while blocking link/map thumbnails, stickers, emojis, GIFs, documents, avatars, and tiny/low-res files.
+- **Photo Validation Pipeline (OCR + Map Geocoding + Village Snapping)**:
+  - Local `tesseract.js` OCR (bottom 40% → top 30% → full-image fallback + optional Gemini Vision fallback) + OpenStreetMap Nominatim / BigDataCloud (or Google Maps API) reverse geocoding with SQLite `geocode_cache` and configurable **Village Snap Radius** (default `500 m`).
+  - Automatically rejects photos missing a camera timestamp watermark into `<Drive Sync Folder>/rejected/<batchFolder>/` (tracked in SQLite, excluded from Sheets, rescuable in **Inspect & Validate**).
+  - Writes validated copies into `validated/KDKMP_{district}_{village}/` with content-based filenames and rich `manifest.json` files.
+- **SQLite Persistence, Mount-Aware Disk Sync & Google Sheets Export**: Node built-in `node:sqlite` (`data/wa_foto.db`, WAL mode), automatic mount-aware **Sync with Disk**, and zero-OAuth Google Sheets export (`Code.gs`) with local paths and/or Drive URLs.
 
 ---
 
 ## Quickstart
 
-### Option A: Docker (Recommended for Cross-OS / Server / NAS)
+### Option A: Windows Zero-Install Installer or Portable App (Recommended for Non-Technical Users)
+
+No Node.js, no terminal, and no Administrator rights required:
+
+1. Download **`WA-Drive-Batcher-Setup.exe`** from the GitHub Releases page (or build it yourself with `npm run package:win`).
+2. Double-click **`WA-Drive-Batcher-Setup.exe`** → click **Install** → a **WA Drive Batcher** icon appears on your Desktop & Start Menu.
+3. Double-click the **WA Drive Batcher** icon:
+   - First launch shows a progress bar while downloading Chromium once into `%LocalAppData%\WA Drive Batcher\browsers`.
+   - The app opens automatically in Tab 1, and a **System Tray** icon appears in the bottom-right taskbar (**Open App**, **Open Output Folder**, **Restart**, **Stop & Exit**).
+   - Clicking **Start Watcher** opens WhatsApp Web in Tab 2; closing the browser window or clicking **Stop & Exit** shuts down cleanly.
+
+*(Prefer portable? Unzip `WA-Drive-Batcher-win-x64-portable.zip` anywhere and double-click `WA Drive Batcher.exe`.)*
+
+### Option B: Docker (Cross-OS / Server / NAS)
 
 Works identically on Windows 10/11, macOS (Apple Silicon & Intel), and Linux/NAS with zero Node.js or browser setup:
 
@@ -49,11 +59,11 @@ docker compose up -d
 
 Pre-built multi-arch images (`linux/amd64`, `linux/arm64`) are published to:
 - `ghcr.io/hayupushrank/whatsapp-photo-downloader:latest`
-- `ghcr.io/hayupushrank/whatsapp-photo-downloader:0.1.0-beta.3`
+- `ghcr.io/hayupushrank/whatsapp-photo-downloader:0.2.0-beta.1`
 
 Then open **http://localhost:3000**, click **Start & Scan Groups**, and scan the live WhatsApp QR code directly inside the dashboard. See [docs/DOCKER_DEPLOYMENT.md](docs/DOCKER_DEPLOYMENT.md) for Google Drive bind-mounts, `rclone` NAS sync, optional `APP_PASSWORD` protection, and multi-arch builds.
 
-### Option B: Run Natively with Node.js
+### Option C: Run Natively with Node.js (Developers)
 
 Requires **Node.js `>= 22.5.0`** (for built-in `node:sqlite`).
 
@@ -71,11 +81,11 @@ npm run build
 # 3. Install Playwright Chromium (recommended for native runs; avoids post-restart Edge hangs)
 npm run install:browser
 
-# 4. Start the local server (http://127.0.0.1:3000)
+# 4. Start the local server (http://127.0.0.1:3000) — or double-click Start-App.bat / Start-App.command
 npm start
 ```
 
-Then open **http://127.0.0.1:3000** in your browser.
+Then open **http://127.0.0.1:3000** in your browser (or double-click `Start-App.bat` on Windows / `Start-App.command` on macOS to open the app directly in Playwright Chromium Tab 1).
 
 ---
 
@@ -119,10 +129,13 @@ Photos without readable GPS coordinates or address text are copied into `validat
 | Command | Description |
 | --- | --- |
 | `npm start` | Start Express + SSE backend serving the built React UI (`127.0.0.1:3000` locally, `0.0.0.0:3000` in Docker) |
+| `npm run dev:server` | Fast auto-restarting backend dev server (mtime+size debounced watcher, instant socket teardown) |
 | `npm run build` | Type-check (`tsc --noEmit`) and build the React + MUI frontend into `client/dist/` |
 | `npm run dev:client` | Run Vite dev server on `http://127.0.0.1:5173` proxying `/api` to `:3000` |
 | `npm run install:client` | Install frontend npm packages in `client/` |
 | `npm run install:browser` | Download Playwright Chromium binary |
+| `npm run package:win` | Build zero-install Windows `WA-Drive-Batcher-Setup.exe`, portable ZIP & native GUI `WA Drive Batcher.exe` |
+| `npm run package:unix` | Build clean macOS & Linux release archive (`WA-Drive-Batcher-unix.tar.gz`) |
 | `npm test` | Run all modular Node unit & integration test suites (`test/*.test.js`) |
 
 ---

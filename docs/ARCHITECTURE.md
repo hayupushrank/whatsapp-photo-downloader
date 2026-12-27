@@ -4,28 +4,46 @@
 
 ```text
 whatsapp-photo-downloader/
-├── server.js                           # Thin HTTP + graceful-shutdown entry point
+├── server.js                           # Thin HTTP + 2-tab Playwright + graceful-shutdown entry point
 ├── package.json
+├── Start-App.bat / Stop-App.bat        # One-click Windows 2-tab Playwright launchers
+├── Start-App.command / start-app.sh / stop-app.sh  # macOS Finder & Linux launchers
 ├── Dockerfile                          # Multi-stage amd64/arm64 build (Node 22 + Chromium + offline OCR)
 ├── docker-compose.yml                  # Main service + optional rclone Google Drive sync sidecar
 ├── .env.example                        # Sample Docker environment variables
 ├── .github/workflows/
 │   └── docker-publish.yml              # Automated multi-arch GHCR Docker publish workflow
 ├── scripts/
+│   ├── dev-server.js                   # Fast debounced mtime+size auto-restarting dev server
+│   ├── package-win.js                  # Zero-install Windows Setup.exe & Portable ZIP builder
+│   ├── package-unix.js                 # Clean macOS & Linux tarball release builder
+│   ├── packaging/
+│   │   ├── generate-icon.js            # Zero-dependency multi-res PNG-in-ICO icon generator
+│   │   ├── export-sop-seed.js          # Privacy-safe sop_training_samples seed exporter
+│   │   ├── Launcher.cs                 # Native Windows GUI launcher (Splash + Chromium setup + System Tray)
+│   │   └── Installer.cs                # Native no-Admin Windows Setup Wizard (embedded payload.zip)
 │   ├── docker-build-multiarch.sh       # Linux/macOS Docker Buildx helper
 │   └── docker-build-multiarch.ps1      # Windows PowerShell Docker Buildx helper
 ├── src/
 │   ├── controller/
-│   │   ├── WatcherController.js        # Lifecycle state machine, scan/download/retry loop, live QR & SSE hub
-│   │   └── validationRunner.js         # OCR + geocoding photo validation & manual override runner
+│   │   ├── WatcherController.js        # Lifecycle state machine, SSE hub & runner coordinator
+│   │   ├── historyScanner.js           # Two-phase history scan & multi-group loop runner
+│   │   ├── mediaProcessor.js           # Single photo & hidden +N album download/SOP pre-gate processor
+│   │   ├── retryRunner.js              # Exponential-backoff retry pass runner
+│   │   ├── photoAnalysisPipeline.js    # Shared OCR + Geocode + SOP analysis helper
+│   │   ├── validationRunner.js         # Batch OCR + geocoding validation & manual override runner
+│   │   ├── inspectorRunner.js          # Photo Inspector queue, decision, bulk & dry-run tester runner
+│   │   └── factoryResetRunner.js       # Guardrailed testing factory reset preserving trained SOP knowledge
 │   ├── http/
 │   │   ├── authMiddleware.js           # Optional APP_PASSWORD cookie/Bearer auth & /api/auth/*
 │   │   ├── errorMiddleware.js          # X-Request-Id correlation, asyncHandler & central JSON error handler
 │   │   ├── createApp.js                # Express app assembly, /api/health, static client/dist & SPA fallback
 │   │   └── routes/
-│   │       ├── watcherRoutes.js        # /api/status, /api/events, /api/settings, /api/watcher/*, /api/retry*, /api/whatsapp/*
+│   │       ├── watcherRoutes.js        # /api/status, /api/events, /api/settings, /api/watcher/*, /api/retry*, /api/whatsapp/*, /api/system/*
 │   │       ├── batchesRoutes.js        # /api/batches/*, /api/open-folder
 │   │       ├── validationRoutes.js     # /api/validation/*
+│   │       ├── sopRoutes.js            # /api/sop/* (15-item/34-photo spec, checklist, labeling & training)
+│   │       ├── inspectorRoutes.js      # /api/inspector/* (queue, reanalyze, decisions, bulk & local dry-run)
 │   │       ├── sheetsRoutes.js         # /api/sheets/*
 │   │       ├── logsRoutes.js           # /api/logs, /api/logs/files, /api/logs/download, /api/logs/open
 │   │       ├── fsRoutes.js             # /api/browse-folder, /api/fs/*
@@ -33,20 +51,23 @@ whatsapp-photo-downloader/
 │   ├── services/
 │   │   ├── batcher.js                  # Folder templates, caption regex, image header parser, exception filters
 │   │   ├── driveUploader.js            # Atomic local-disk writer for Google Drive sync folders
-│   │   ├── photoValidator.js           # Watermark parser, LocalOcrEngine, Gemini fallback, reverse geocoder, manifest writer
+│   │   ├── geminiClient.js             # Shared Gemini Vision REST client (OCR + SOP + Document 1 audit)
+│   │   ├── photoValidator.js           # Watermark parser, LocalOcrEngine, reverse geocoder, SOP auto-renamer & manifest writer
+│   │   ├── sopCriteria.js              # 15-category / 34-photo SOP spec, OCR shortcuts & checklist calculator
+│   │   ├── sopVisionClassifier.js      # Local ONNX CLIP embedder + TrainablePrototypeHead + hybrid classifier
 │   │   └── sheetsExporter.js           # Apps Script Web App client & Code.gs generator
 │   ├── storage/
-│   │   ├── defaults.js                 # Default settings & normalizers (incl. logging, retry & browser engine)
+│   │   ├── defaults.js                 # Default settings & normalizers (incl. SOP, logging, retry & browser engine)
 │   │   ├── schema.js                   # SQLite DDL, idempotent migrations & legacy state.json hydrator
-│   │   ├── photoQueries.js             # Joined SQL queries (Sheets export, validation, validated folders, geocode cache)
+│   │   ├── photoQueries.js             # Joined SQL queries (Sheets, validation, inspector queue, geocode cache)
 │   │   ├── dashboardQueries.js         # SQLite dashboard aggregations, GPS map clusters & CSV coverage builder
 │   │   ├── diskReconciler.js           # Mount-aware disk sync, validated/ reset, retry cleanup & batch deletion
-│   │   └── StateStorage.js             # Node built-in node:sqlite (WAL) store + structured rotating logger
+│   │   └── StateStorage.js             # Node built-in node:sqlite (WAL) store, SOP seed auto-import & structured logger
 │   ├── utils/
-│   │   ├── appPaths.js                 # Portable vs OS AppData vs Docker path & runtime env resolver
+│   │   ├── appPaths.js                 # Portable vs OS AppData vs Docker vs WA_APP_ROOT path resolver
 │   │   ├── errors.js                   # Typed AppError hierarchy, Playwright ANSI/Call-log cleanup & retry classifier
 │   │   ├── logger.js                   # Zero-dependency buffered rotating logger (txt.log + daily .jsonl + redaction)
-│   │   ├── pathSafety.js               # Path-traversal containment & allowed image extensions
+│   │   ├── pathSafety.js               # Path-traversal containment, dangerous-root guard & allowed image extensions
 │   │   └── osDialogs.js                # Native Explorer/Notepad/FolderPicker & FS directory listing
 │   └── whatsapp/
 │       ├── selectors.js                # WhatsApp Web DOM selectors
@@ -54,30 +75,33 @@ whatsapp-photo-downloader/
 │       ├── scroller.js                 # Unified #main scroll container helpers
 │       ├── chatScanner.js              # Category/List tabs, sidebar scanner, visible & full-history message scanner
 │       ├── mediaViewer.js              # Single photo & hidden +N album modal/drawer extraction
-│       └── WhatsAppExtractor.js        # Playwright coordinator (bundled Chromium first, lock cleanup, interruptible launch)
+│       └── WhatsAppExtractor.js        # Lazy-loaded Playwright coordinator (2-tab App+WA mode, lock cleanup, interruptible launch)
 ├── client/                             # React 19 + TypeScript + Vite + MUI v7 + TanStack Table v8
 │   └── src/
-│       ├── constants/defaults.ts       # Shared frontend defaults & template preview
-│       ├── utils/formatters.ts         # Date/time formatting utilities
+│       ├── constants/defaults.ts       # Shared frontend defaults, 15-item/34-photo SOP options & filename previews
+│       ├── utils/formatters.ts         # Date/time & 24h terminal timestamp formatting utilities
+│       ├── utils/statusBadges.ts       # Shared status chip/color helpers
 │       ├── hooks/useWatcherStream.ts   # Auth-gated SSE client with automatic polling fallback
+│       ├── hooks/useLeafletMap.ts      # Reusable adaptive Light/Dark Leaflet map lifecycle hook
 │       └── components/
 │           ├── ErrorBoundary.tsx       # Global React render crash boundary with recovery actions
-│           ├── TopAppBar.tsx
-│           ├── SidebarNav.tsx          # Collapsible left navigation sidebar (desktop + mobile drawer)
+│           ├── TopAppBar.tsx           # Context-aware header with Watcher controls & theme toggle
+│           ├── SidebarNav.tsx          # Pipeline-grouped collapsible left navigation sidebar
 │           ├── CompactLiveBanner.tsx   # Compact watcher/validation/QR status bar for secondary views
 │           ├── StatusProgressCard.tsx
+│           ├── SopChecklistBanner.tsx  # 34-photo / 14-item SOP completeness banner
 │           ├── QrCodeCard.tsx          # Live WhatsApp QR code display & enlarge modal
 │           ├── LoginGate.tsx           # Optional APP_PASSWORD sign-in screen
 │           ├── BatchesTable.tsx
 │           ├── ValidatedFoldersPanel.tsx
-│           ├── LogsAndRetryPanel.tsx   # Searchable Log Explorer + categorized Retry Queue with bulk clear
+│           ├── LogsAndRetryPanel.tsx   # Full-screen dark ANSI Terminal Log + sticky-header Retry Queue
 │           ├── GroupPickerDialog.tsx
 │           ├── SheetsExportDialog.tsx
 │           ├── FolderBrowserDialog.tsx
-│           ├── SettingsDrawer.tsx
-│           ├── dashboard/              # Lazy-loaded Analytics Dashboard (MUI X Charts + Leaflet GPS Map)
-│           └── settings/               # 5 focused SettingsDrawer section components
-├── test/                               # Node built-in test runner suites (27 tests across 8 suites)
+│           ├── dashboard/              # Lazy-loaded Analytics Dashboard + WorkflowPipelineBar + Leaflet GPS Map
+│           ├── inspector/              # Lazy-loaded Zero-Scroll Photo Inspector, Canvas, MiniGpsMap & Local Tester
+│           └── settings/               # Lazy-loaded 5-tab SettingsPage (Groups, Naming, Validation, SOP AI, System & Danger Zone)
+├── test/                               # Node built-in test runner suites (35 tests across 11 suites)
 │   ├── helpers.js
 │   ├── batcher.test.js
 │   ├── storage.test.js
@@ -86,7 +110,10 @@ whatsapp-photo-downloader/
 │   ├── validation.test.js
 │   ├── deployment.test.js
 │   ├── dashboard.test.js
-│   └── logging.test.js
+│   ├── logging.test.js
+│   ├── sop.test.js
+│   ├── inspector.test.js
+│   └── factoryReset.test.js
 └── docs/                               # Architecture, API reference, Docker & Google Sheets guides
 ```
 
@@ -189,6 +216,21 @@ erDiagram
         TEXT validation_source
         TEXT validation_error
         TEXT ocr_text
+        TEXT sop_category
+        REAL sop_confidence
+        TEXT sop_source
+        TEXT sop_reason
+        TEXT doc_audit_json
+        TEXT reviewed_at
+        TEXT review_note
+    }
+    sop_training_samples {
+        TEXT id PK
+        TEXT category_id
+        TEXT embedding_json
+        TEXT source
+        TEXT sample_ref
+        TEXT created_at
     }
     hashes {
         TEXT hash_key PK

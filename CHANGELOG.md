@@ -6,6 +6,40 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.2.0-beta.1] - 2026-12-27
+
+### Added
+- **15-Item / 34-Photo Hybrid SOP Filter & Vision Classifier (`AUCMA_Document_Mandatory.pdf` + `DOKUMENTASI_POD_KDMP.pdf`)**:
+  - Added full 15-category SOP specification (`src/services/sopCriteria.js`) totaling **34 required photos** across `#01`–`#14` (including `#05` Freezer `SD-616AIC` ×4, `#06` Showcase `SC-469AI` ×4, `#08` BAPB/Surat Jalan/DN ×4, `#09` Babinsa Signing ×1, `#11` Power & Temp Display ×8, `#12` Interior ×4, `#13` Electrical Setup ×2) plus optional `#15` 3-Ply Copy Strip (`15_rangkap_dokumen_3_ply`).
+  - Implemented `SopPhotoClassifier` & `TrainablePrototypeHead` (`src/services/sopVisionClassifier.js`) combining fast OCR shortcuts (`SD-616AIC`, `SC-469AI`, `BAPB`, `Delivery Note`, `Surat Jalan`, `3-Ply`), local ONNX CLIP visual embeddings (`@huggingface/transformers`), and optional Gemini Vision escalation (`src/services/geminiClient.js`) with **Document 1 compliance auditing** (stamps, signatures, date, overlap, scribbles) and automatic knowledge distillation into SQLite `sop_training_samples`.
+  - Added REST endpoints (`src/http/routes/sopRoutes.js`): `GET /api/sop/spec`, `GET /api/sop/checklist`, `POST /api/sop/label`, `POST /api/sop/train-folder`, `POST /api/sop/model/warmup`, and `DELETE /api/sop/training-samples`.
+- **Zero-Scroll In-App Photo Inspector & Validator**:
+  - Added viewport-locked 3-pane desktop Inspector (`client/src/components/inspector/InspectorPage.tsx`, `PhotoCanvasViewer.tsx`, `InspectorDetailPane.tsx`, `MiniGpsMap.tsx`, `LocalPhotoTesterDialog.tsx`) with zero outer page scroll, zoom/pan/rotate canvas, keyboard shortcuts (`A` approve, `R` reject, arrow navigation), pinned top action bar, and 3 compact detail tabs (`SOP (N/34)`, `Location`, `OCR & Info`).
+  - Included clickable 15-item / 34-photo SOP checklist chips, interactive Leaflet GPS pin map, bulk approve/reject, and a pure in-memory **Local Photo Tester** dry-run (`POST /api/inspector/test-local`) that evaluates OCR + Geocode + SOP without touching SQLite or disk.
+  - Added backend inspector runner & routes (`src/controller/inspectorRunner.js`, `src/http/routes/inspectorRoutes.js`).
+- **SOP Content-Based Auto-Renaming in `validated/` Folders**:
+  - Added `buildSopValidatedFilename()` (`src/services/photoValidator.js`) so validated photos are automatically named by content (e.g. `05_Label_Freezer_SD616AIC_01.jpg`, `08_Dokumen_BAPB_Surat_Jalan_02.jpg`, preserving `dup_` prefix) while raw batch files stay untouched as audit sources. Re-labeling or rejecting automatically cleans up stale copies and updates `manifest.json` (`filename` + `originalFilename`).
+- **Factory Reset (Testing Mode)**:
+  - Added `GET /api/system/factory-reset/preview` and `POST /api/system/factory-reset` (`src/controller/factoryResetRunner.js`, `DangerZoneSection.tsx`) with strict path-safety guardrails to wipe photos, SQLite state, logs, and WhatsApp profiles back to clean defaults while **strictly preserving** the trained SOP knowledge base (`sop_training_samples`, `data/models/`, `data/tessdata/`).
+- **Full-Screen Dark ANSI Terminal Activity Log**:
+  - Revamped `LogsAndRetryPanel.tsx` into an always-dark `#0d1117` terminal spanning 100% width × `calc(100vh - 64px)` height with zero outer page scroll, line-number gutter, non-wrapping 24-hour `HH:mm:ss` timestamps, Wrap toggle, per-line & Copy All buttons, automatic Jump to Bottom, live SSE indicator, dark JSON detail blocks, and a full-height sticky-header **Errors & Retry Queue** tab.
+- **One-Click Launchers & Zero-Install Desktop Packaging (`Setup.exe`, Portable `.exe` & macOS/Linux)**:
+  - Added shared 2-tab Playwright browser mode (`WA_OPEN_APP_IN_PLAYWRIGHT=1`): **Tab 1** opens the App UI, **Start Watcher** opens **Tab 2** for WhatsApp Web, **Stop Watcher** closes only Tab 2, and closing the browser or running `Stop-App.bat` / `POST /api/system/shutdown` shuts down everything cleanly.
+  - Added double-clickable Windows launchers (`Start-App.bat`, `Stop-App.bat`) and macOS/Linux launchers (`Start-App.command`, `start-app.sh`, `stop-app.sh`).
+  - Added zero-install Windows release packager (`npm run package:win` → `scripts/package-win.js`) bundling portable `node.exe`, trimming `~338 MB` of non-`win32-x64`/web binaries, generating a custom multi-resolution `.ico` (`scripts/packaging/generate-icon.js`), compiling a native Windows GUI launcher (`WA Drive Batcher.exe` via `Launcher.cs` with first-launch Chromium download splash & System Tray menu, zero terminal window) and a single-file no-Admin installer (`WA-Drive-Batcher-Setup.exe` via `Installer.cs`), plus privacy-safe SOP training seed export/auto-import (`scripts/packaging/export-sop-seed.js`) and `npm run package:unix` (`scripts/package-unix.js`).
+- **Expanded Automated Test Suite**: Added `test/sop.test.js`, `test/inspector.test.js`, `test/factoryReset.test.js`, and expanded `validation`, `whatsapp`, and `deployment` suites (**35 passing tests** across 11 suites).
+
+### Changed
+- **Operational Workspace UI/UX Revamp**: Reorganized navigation into pipeline-grouped views (`Dashboard`, `Batches`, `Inspect & Validate`, `Validated Folders`, `Activity & Errors`, `Settings`), added `WorkflowPipelineBar.tsx`, replaced `SettingsDrawer` with a dedicated 5-tab `SettingsPage.tsx`, added `SopChecklistBanner.tsx`, shared `useLeafletMap.ts` & `statusBadges.ts`, and split lazy route chunks cleanly.
+- **Backend Deep Modularization**: Refactored `WatcherController.js` and `photoValidator.js` into focused runners and services (`geminiClient.js`, `photoAnalysisPipeline.js`, `mediaProcessor.js`, `historyScanner.js`, `retryRunner.js`, `inspectorRunner.js`, `factoryResetRunner.js`).
+- **Fast Cold Boot & Dev Server**: Lazy-loaded `playwright` (cutting cold boot from ~806 ms to ~230 ms), added instant SSE/HTTP socket teardown on shutdown, added `scripts/dev-server.js` (`npm run dev:server`) with debounced mtime+size watching, and added stale-backend detection (`__CLIENT_BUILD_TIME__` + `/api/health` `apiCapabilities`).
+
+### Fixed
+- **Clean `EADDRINUSE` Error Handling**: Added `server.on('error')` handling in `server.js` so port conflicts exit cleanly with an actionable message instead of an uncaught exception stack trace.
+- **Inspector & Validation File Consistency**: Cleaned up stale validated files on relabel/reject/manual-override, guarded Leaflet map instance reuse, and ensured `WhatsAppExtractor.close({ closeContext: false })` preserves Tab 1 while closing Tab 2.
+
+---
+
 ## [0.1.0-beta.3] - 2026-12-25
 
 ### Added
