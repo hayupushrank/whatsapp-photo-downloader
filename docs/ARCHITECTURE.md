@@ -92,10 +92,12 @@ whatsapp-photo-downloader/
 │       ├── utils/lazyWithRetry.ts      # Loop-guarded React.lazy() stale-chunk auto-reload wrapper
 │       ├── hooks/useWatcherStream.ts   # Auth-gated SSE client with automatic polling fallback
 │       ├── hooks/useLeafletMap.ts      # Reusable adaptive Light/Dark Leaflet map lifecycle hook
+│       ├── hooks/useSopSamples.ts      # Session-cached loader for the 37 official SOP example photos
 │       └── components/
 │           ├── ErrorBoundary.tsx       # Global React render crash boundary with recovery actions
 │           ├── TopAppBar.tsx           # Context-aware header with Watcher controls, ID|EN switcher, Help (?) & theme toggle
-│           ├── HelpDialog.tsx          # 3-tab bilingual Help dialog (5-step Workflow, Shortcuts, 34-Photo SOP Reference)
+│           ├── HelpDialog.tsx          # 3-tab bilingual Help dialog (Workflow, Shortcuts, 34-Photo Visual SOP Reference)
+│           ├── SopSampleLightbox.tsx   # Full-resolution dark-stage Lightbox & filmstrip for official SOP example photos
 │           ├── SpotlightTour.tsx       # Interactive 9-step SVG cutout spotlight product tour & coach marks
 │           ├── SidebarNav.tsx          # Pipeline-grouped collapsible left navigation sidebar
 │           ├── CompactLiveBanner.tsx   # Compact watcher/validation/QR status bar for secondary views
@@ -112,7 +114,7 @@ whatsapp-photo-downloader/
 │           ├── dashboard/              # Lazy-loaded Analytics Dashboard + WorkflowPipelineBar + Leaflet GPS Map
 │           ├── inspector/              # Lazy-loaded Zero-Scroll Photo Inspector, Canvas, MiniGpsMap & Local Tester
 │           └── settings/               # Lazy-loaded 5-tab SettingsPage (Groups, Naming, Validation, SOP AI, System & Danger Zone)
-├── test/                               # Node built-in test runner suites (42 tests across 12 suites)
+├── test/                               # Node built-in test runner suites (43 tests across 12 suites)
 │   ├── helpers.js
 │   ├── batcher.test.js
 │   ├── storage.test.js

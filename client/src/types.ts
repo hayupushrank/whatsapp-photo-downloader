@@ -655,3 +655,23 @@ export interface FactoryResetResult {
     warnings: string[];
     message: string;
 }
+
+export interface SopSampleItem {
+    filename: string;
+    categoryId: string;
+    required: boolean;
+    page: number | null;
+    width: number | null;
+    height: number | null;
+    slotLabel: string;
+    url: string;
+    thumbUrl: string;
+}
+
+export interface SopSamplesResponse {
+    ok: boolean;
+    available: boolean;
+    totalFiles: number;
+    samples: SopSampleItem[];
+    byCategory: Record<string, SopSampleItem[]>;
+}

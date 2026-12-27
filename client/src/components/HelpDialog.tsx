@@ -10,6 +10,7 @@ import {
     DialogTitle,
     IconButton,
     Paper,
+    Skeleton,
     Stack,
     Tab,
     Table,
@@ -19,6 +20,7 @@ import {
     TableHead,
     TableRow,
     Tabs,
+    Tooltip,
     Typography,
 } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
@@ -28,8 +30,10 @@ import KeyboardOutlinedIcon from '@mui/icons-material/KeyboardOutlined';
 import PlayCircleOutlineIcon from '@mui/icons-material/PlayCircleOutline';
 import RouteOutlinedIcon from '@mui/icons-material/RouteOutlined';
 import { SOP_CATEGORY_OPTIONS } from '../constants/defaults';
+import { useSopSamples } from '../hooks/useSopSamples';
 import { useI18n } from '../i18n/I18nContext';
 import { MONO_FONT } from '../theme';
+import { SopSampleLightbox } from './SopSampleLightbox';
 
 export type HelpDialogTab = 'workflow' | 'shortcuts' | 'sop';
 
@@ -66,6 +70,14 @@ function KeyCap({ children }: { children: string }) {
 export function HelpDialog({ open, initialTab = 'workflow', onClose, onStartTour }: HelpDialogProps) {
     const { t, sopLabel } = useI18n();
     const [tab, setTab] = useState<HelpDialogTab>(initialTab);
+    const [lightbox, setLightbox] = useState<{ open: boolean; categoryId: string | null; filename: string | null }>({
+        open: false,
+        categoryId: null,
+        filename: null,
+    });
+    const { samples: allSamples, byCategory, available: hasSamples, loading: samplesLoading } = useSopSamples(
+        open && tab === 'sop'
+    );
 
     useEffect(() => {
         if (open) setTab(initialTab);
@@ -82,7 +94,8 @@ export function HelpDialog({ open, initialTab = 'workflow', onClose, onStartTour
     const sopRows = SOP_CATEGORY_OPTIONS.filter((c) => c.id !== 'non_sop');
 
     return (
-        <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
+        <>
+        <Dialog open={open} onClose={onClose} maxWidth={tab === 'sop' ? 'lg' : 'md'} fullWidth>
             <DialogTitle sx={{ pb: 1 }}>
                 <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1}>
                     <Stack direction="row" alignItems="center" spacing={1}>
@@ -226,42 +239,111 @@ export function HelpDialog({ open, initialTab = 'workflow', onClose, onStartTour
                         <Alert severity="info" sx={{ py: 0.5 }}>
                             {t('help.sop.totalNote')}
                         </Alert>
-                        <TableContainer component={Paper} variant="outlined" sx={{ maxHeight: 360, borderRadius: 2 }}>
+                        <TableContainer component={Paper} variant="outlined" sx={{ maxHeight: 460, borderRadius: 2 }}>
                             <Table size="small" stickyHeader>
                                 <TableHead>
                                     <TableRow>
                                         <TableCell sx={{ width: 52, fontWeight: 700 }}>{t('help.sop.colNum')}</TableCell>
-                                        <TableCell sx={{ fontWeight: 700 }}>{t('help.sop.colCategory')}</TableCell>
-                                        <TableCell align="center" sx={{ width: 110, fontWeight: 700 }}>
+                                        <TableCell sx={{ minWidth: 195, fontWeight: 700 }}>{t('help.sop.colCategory')}</TableCell>
+                                        <TableCell align="center" sx={{ width: 108, fontWeight: 700 }}>
                                             {t('help.sop.colQty')}
                                         </TableCell>
+                                        <TableCell sx={{ minWidth: 220, fontWeight: 700 }}>{t('help.sop.colExamples')}</TableCell>
                                         <TableCell sx={{ fontWeight: 700 }}>{t('help.sop.colPrefix')}</TableCell>
                                     </TableRow>
                                 </TableHead>
                                 <TableBody>
-                                    {sopRows.map((cat) => (
-                                        <TableRow key={cat.id} hover>
-                                            <TableCell sx={{ fontFamily: MONO_FONT, fontWeight: 700 }}>
-                                                #{cat.code}
-                                            </TableCell>
-                                            <TableCell>{sopLabel(cat.id)}</TableCell>
-                                            <TableCell align="center">
-                                                {cat.conditional ? (
-                                                    <Chip size="small" label={t('common.optional')} variant="outlined" />
-                                                ) : (
-                                                    <Chip
-                                                        size="small"
-                                                        color="primary"
-                                                        label={`${cat.minExpectedCount} ${t('common.photos')}`}
-                                                        sx={{ fontWeight: 700 }}
-                                                    />
-                                                )}
-                                            </TableCell>
-                                            <TableCell sx={{ fontFamily: MONO_FONT, fontSize: '0.74rem', color: 'text.secondary' }}>
-                                                {cat.filenamePrefix}_01.jpg
-                                            </TableCell>
-                                        </TableRow>
-                                    ))}
+                                    {sopRows.map((cat) => {
+                                        const catSamples = byCategory[cat.id] || [];
+                                        return (
+                                            <TableRow key={cat.id} hover>
+                                                <TableCell sx={{ fontFamily: MONO_FONT, fontWeight: 700 }}>
+                                                    #{cat.code}
+                                                </TableCell>
+                                                <TableCell sx={{ fontWeight: 600 }}>{sopLabel(cat.id)}</TableCell>
+                                                <TableCell align="center">
+                                                    {cat.conditional ? (
+                                                        <Chip size="small" label={t('common.optional')} variant="outlined" />
+                                                    ) : (
+                                                        <Chip
+                                                            size="small"
+                                                            color="primary"
+                                                            label={`${cat.minExpectedCount} ${t('common.photos')}`}
+                                                            sx={{ fontWeight: 700 }}
+                                                        />
+                                                    )}
+                                                </TableCell>
+                                                <TableCell sx={{ py: 0.75 }}>
+                                                    {samplesLoading ? (
+                                                        <Stack direction="row" spacing={0.6}>
+                                                            <Skeleton variant="rounded" width={46} height={46} />
+                                                            {cat.minExpectedCount > 1 && (
+                                                                <Skeleton variant="rounded" width={46} height={46} />
+                                                            )}
+                                                        </Stack>
+                                                    ) : catSamples.length > 0 ? (
+                                                        <Stack direction="row" spacing={0.65} flexWrap="wrap" useFlexGap>
+                                                            {catSamples.map((sample) => (
+                                                                <Tooltip
+                                                                    key={sample.filename}
+                                                                    title={`${sample.slotLabel} — ${t('help.sop.clickToZoom')}`}
+                                                                    arrow
+                                                                >
+                                                                    <Box
+                                                                        onClick={() =>
+                                                                            setLightbox({
+                                                                                open: true,
+                                                                                categoryId: cat.id,
+                                                                                filename: sample.filename,
+                                                                            })
+                                                                        }
+                                                                        sx={{
+                                                                            width: 46,
+                                                                            height: 46,
+                                                                            borderRadius: 1.25,
+                                                                            overflow: 'hidden',
+                                                                            border: 1,
+                                                                            borderColor: 'divider',
+                                                                            cursor: 'pointer',
+                                                                            bgcolor: 'action.hover',
+                                                                            transition: 'transform 120ms, border-color 120ms, box-shadow 120ms',
+                                                                            '&:hover': {
+                                                                                transform: 'scale(1.08)',
+                                                                                borderColor: 'primary.main',
+                                                                                boxShadow: 2,
+                                                                                zIndex: 1,
+                                                                            },
+                                                                        }}
+                                                                    >
+                                                                        <Box
+                                                                            component="img"
+                                                                            src={sample.thumbUrl}
+                                                                            alt={sample.slotLabel}
+                                                                            loading="lazy"
+                                                                            decoding="async"
+                                                                            sx={{
+                                                                                width: '100%',
+                                                                                height: '100%',
+                                                                                objectFit: 'cover',
+                                                                                display: 'block',
+                                                                            }}
+                                                                        />
+                                                                    </Box>
+                                                                </Tooltip>
+                                                            ))}
+                                                        </Stack>
+                                                    ) : (
+                                                        <Typography variant="caption" color="text.disabled">
+                                                            {hasSamples ? '—' : t('help.sop.noSamples')}
+                                                        </Typography>
+                                                    )}
+                                                </TableCell>
+                                                <TableCell sx={{ fontFamily: MONO_FONT, fontSize: '0.73rem', color: 'text.secondary' }}>
+                                                    {cat.filenamePrefix}_01.jpg
+                                                </TableCell>
+                                            </TableRow>
+                                        );
+                                    })}
                                 </TableBody>
                             </Table>
                         </TableContainer>
@@ -286,5 +368,13 @@ export function HelpDialog({ open, initialTab = 'workflow', onClose, onStartTour
                 </Button>
             </DialogActions>
         </Dialog>
+        <SopSampleLightbox
+            open={lightbox.open}
+            allSamples={allSamples}
+            categoryId={lightbox.categoryId}
+            initialFilename={lightbox.filename}
+            onClose={() => setLightbox((prev) => ({ ...prev, open: false }))}
+        />
+        </>
     );
 }

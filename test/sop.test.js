@@ -480,3 +480,57 @@ test('PDF sample extractor: visual y/x page sorting, 37-slot spec, and flat-fold
     storage.close();
     await fsp.rm(tmpDir, { recursive: true, force: true });
 });
+
+test('SOP Reference Samples API: serves 37 official examples, cached ?thumb=1 ETag/304 & blocks traversal', async () => {
+    const http = require('http');
+    const os = require('os');
+    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'wa-sop-samples-api-'));
+    const storage = new StateStorage(path.join(tmpDir, 'wa_foto.db'), { sopSeedFilePath: null });
+    const controller = new WatcherController({ storage });
+    await controller.init();
+    const srv = await startTestServer(createApp(controller));
+
+    const getRaw = (urlPath, headers = {}) =>
+        new Promise((resolve, reject) => {
+            const req = http.request({ hostname: '127.0.0.1', port: srv.port, path: urlPath, method: 'GET', headers }, (res) => {
+                const chunks = [];
+                res.on('data', (c) => chunks.push(c));
+                res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, buf: Buffer.concat(chunks) }));
+            });
+            req.on('error', reject);
+            req.end();
+        });
+
+    try {
+        const listRes = await httpGetJson(srv.port, '/api/sop/samples');
+        assert.equal(listRes.status, 200);
+        assert.equal(listRes.json.ok, true);
+        assert.equal(listRes.json.available, true);
+        assert.equal(listRes.json.totalFiles, 37);
+        assert.equal(Object.keys(listRes.json.byCategory).length, 15);
+        const first = listRes.json.samples[0];
+        assert.equal(first.filename, '01_Lokasi_Kopdes_01.jpg');
+        assert.equal(first.categoryId, '01_lokasi_kopdes');
+        assert.ok(first.slotLabel);
+
+        // Stream resized thumbnail + strong ETag -> 304 Not Modified
+        const thumbRes = await getRaw(first.thumbUrl);
+        assert.equal(thumbRes.status, 200);
+        assert.ok(thumbRes.headers.etag);
+        assert.equal(thumbRes.buf[0], 0xff);
+        assert.equal(thumbRes.buf[1], 0xd8);
+
+        const notModRes = await getRaw(first.thumbUrl, { 'If-None-Match': thumbRes.headers.etag });
+        assert.equal(notModRes.status, 304);
+
+        // Path traversal / non-image rejected cleanly with 400
+        const badRes = await getRaw('/api/sop/samples/..%2Fpackage.json');
+        assert.equal(badRes.status, 400);
+    } finally {
+        await srv.close();
+        controller.closeAllSseClients();
+        await storage.flush();
+        storage.close();
+        await fsp.rm(tmpDir, { recursive: true, force: true });
+    }
+});

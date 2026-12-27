@@ -86,6 +86,8 @@ Every HTTP response includes an `X-Request-Id` correlation header. Unhandled rou
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/sop/spec` | Return the 15-category / 34-photo SOP specification (`categories`, `nonSopCategoryId`, `defaultInstruction`), trained sample counts, and local CLIP model status. |
+| `GET` | `/api/sop/samples` | Return the catalog of all 37 official SOP reference example photos from `samples/` grouped by category (`available`, `totalFiles`, `samples[]`, `byCategory`) with human-readable `slotLabel`, `url`, and `thumbUrl`. |
+| `GET` | `/api/sop/samples/:filename` | Stream an official SOP reference example photo safely (`Cache-Control: public, max-age=86400`). Supports `?thumb=1&w=160` cached resized thumbnails with strong `ETag` / `304 Not Modified`. |
 | `GET` | `/api/sop/checklist` | Compute 15-item / 34-photo completeness checklists (`completedRequiredPhotos`, `totalRequiredPhotos`, `photoCompletenessPct`, `missingCategories`, `docAuditWarnings`) for batches and validated folders. |
 | `POST` | `/api/sop/label` | Assign or override a photo's SOP category (`{ "batchId", "filename", "categoryId", "trainModel": true }`), rescue rejected photos when labeled as SOP, auto-rename already-validated copies in `validated/`, and retrain the local CLIP prototype head. |
 | `POST` | `/api/sop/train-folder` | Batch-import labeled sample photos from either subfolder layout (`<folderPath>/01..15/*.jpg` or `non_sop/`) OR flat prefixed files (`<folderPath>/01_Lokasi_Kopdes_01.jpg`..`15_*.jpg`, honoring optional `manifest.json` `trainEligible: false` exclusions and SHA-256 deduplication). |

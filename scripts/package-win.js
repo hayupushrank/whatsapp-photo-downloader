@@ -321,6 +321,9 @@ async function main() {
     }
     fs.cpSync(path.join(ROOT, 'src'), path.join(STAGE_DIR, 'src'), { recursive: true });
     fs.cpSync(path.join(ROOT, 'client', 'dist'), path.join(STAGE_DIR, 'client', 'dist'), { recursive: true });
+    if (fs.existsSync(path.join(ROOT, 'samples'))) {
+        fs.cpSync(path.join(ROOT, 'samples'), path.join(STAGE_DIR, 'samples'), { recursive: true });
+    }
 
     // Bundle portable Node.js runtime (zero Node install needed on target PC)
     const runtimeDir = path.join(STAGE_DIR, 'runtime');

@@ -261,7 +261,14 @@ export const EN_MESSAGES = {
     'help.sop.colCategory': 'SOP Category',
     'help.sop.colQty': 'Required Qty',
     'help.sop.colPrefix': 'Auto-Renamed Filename Format',
-    'help.sop.totalNote': 'Total required across #01–#14: 34 photos (#15 3-Ply Copy Strip is optional).',
+    'help.sop.colExamples': 'Official Examples',
+    'help.sop.clickToZoom': 'Click any example photo to view full size',
+    'help.sop.noSamples': 'No sample photos bundled',
+    'help.sop.lightboxTitle': 'Official SOP Reference Example',
+    'help.sop.browseAll': 'All {count} Examples',
+    'help.sop.browseCategory': 'Category Only ({count})',
+    'help.sop.totalNote': 'Total required across #01–#14: 34 photos (#15 3-Ply Copy Strip is optional). Click any example thumbnail to zoom.',
+    'inspector.viewSopExample': 'View official SOP example photo(s)',
 
     // 9-Step Interactive Spotlight Tour
     'tour.stepCounter': 'Step {current} of {total}',
@@ -553,7 +560,14 @@ export const ID_MESSAGES: Record<TranslationKey, string> = {
     'help.sop.colCategory': 'Kategori SOP',
     'help.sop.colQty': 'Jumlah Wajib',
     'help.sop.colPrefix': 'Format Penamaan File Otomatis',
-    'help.sop.totalNote': 'Total wajib pada #01–#14: 34 foto (#15 Rangkap Dokumen 3-Ply bersifat opsional).',
+    'help.sop.colExamples': 'Contoh Foto Resmi',
+    'help.sop.clickToZoom': 'Klik contoh foto untuk melihat ukuran penuh',
+    'help.sop.noSamples': 'Contoh foto belum tersedia',
+    'help.sop.lightboxTitle': 'Contoh Foto Referensi SOP Resmi',
+    'help.sop.browseAll': 'Semua {count} Contoh',
+    'help.sop.browseCategory': 'Kategori Ini ({count})',
+    'help.sop.totalNote': 'Total wajib pada #01–#14: 34 foto (#15 Rangkap Dokumen 3-Ply opsional). Klik foto contoh untuk memperbesar.',
+    'inspector.viewSopExample': 'Lihat contoh foto resmi SOP',
 
     // 9-Step Interactive Spotlight Tour
     'tour.stepCounter': 'Langkah {current} dari {total}',

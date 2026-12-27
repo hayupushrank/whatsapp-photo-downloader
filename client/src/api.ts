@@ -15,6 +15,7 @@ import type {
     SopCategorySpec,
     SopChecklistSummary,
     SopModelStatus,
+    SopSamplesResponse,
     ValidatedPhotoEntry,
     WatcherSnapshot,
     WhatsAppCategory,
@@ -423,6 +424,10 @@ export function fetchSopSpec(): Promise<{
     modelStatus: SopModelStatus | null;
 }> {
     return apiRequest('/api/sop/spec');
+}
+
+export function fetchSopSamples(): Promise<SopSamplesResponse> {
+    return apiRequest('/api/sop/samples');
 }
 
 export function trainSopFromFolder(folderPath: string): Promise<{

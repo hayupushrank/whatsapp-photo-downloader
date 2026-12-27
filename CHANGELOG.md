@@ -14,7 +14,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - **Pre-Trained 15-Category SOP Knowledge Seed (`seed/sop_training_samples.json`) & PDF Sample Extractor**:
-  - Added pure-Node lossless PDF example extractor (`scripts/extract-pdf-samples.js`, `npm run samples:extract`) that reads page content-stream `(x, y)` coordinates to extract all 37 official SOP example photos (34 required `#01`–`#14` + 3 optional `#15` 3-ply strips) from `DOKUMENTASI_POD_KDMP.pdf` into `samples/` + `manifest.json` (tracked in repo as official reference & training samples), with idempotent `--train` CLIP bootstrapping.
+  - Added pure-Node lossless PDF example extractor (`scripts/extract-pdf-samples.js`, `npm run samples:extract`) that reads page content-stream `(x, y)` coordinates to extract all 37 official SOP example photos (34 required `#01`–`#14` + 3 optional `#15` 3-ply strips) from `DOKUMENTASI_POD_KDMP.pdf` into `samples/` + `manifest.json` (tracked in repo and bundled into Docker & desktop installers), with idempotent `--train` CLIP bootstrapping.
+  - Added cached SOP reference endpoints (`GET /api/sop/samples`, `GET /api/sop/samples/:filename?thumb=1`), inline example thumbnail strips + full-resolution dark-stage Lightbox (`SopSampleLightbox.tsx`) inside **Help & User Guide → SOP Reference (34 Photos)**, and a compact **View Example / Lihat Contoh** button beside the SOP Category selector in **Photo Inspector**.
   - Exported privacy-safe 15-category trained CLIP prototype seed (`seed/sop_training_samples.json`, 44 numeric embeddings, zero PII) via `npm run sop:export-seed` (`scripts/packaging/export-sop-seed.js`) and wired it into fresh clones, `Dockerfile`, and Windows/Unix installers.
   - Extended `SopPhotoClassifier.trainFromDirectory()` to support both subfolder (`<dir>/01..15/*.jpg`) and flat prefixed layouts (`<dir>/01_*.jpg`..`15_*.jpg`) with `manifest.json` exclusion & SHA-256 deduplication.
 - **Strict 5-Tier Validation Location Priority Waterfall**:
@@ -28,7 +29,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Added `ThumbnailCache` (`src/utils/thumbnailCache.js`, `sharp`-backed LRU resized `?thumb=1` JPEG thumbnails with strong `ETag` + `304 Not Modified`) across batch, validated, and Inspector grids.
   - Upgraded `LocalOcrEngine` to a lazy **multi-worker OCR pool** (`poolSize = 2–3`), eliminated redundant OCR passes (`fullImageScanned` tracking + persisted OCR reuse during bulk Re-Classify & auto-validation), and added bounded parallel batch execution (`3×` for bulk Re-Classify, `2×` OCR/geocode pipelining for Validation with deterministic sequential village snapping).
   - Added 5 new SQLite indexes (`photos.group_name`, `photos.sop_category`, `photos.timestamp`, `photos.reviewed_at`, `batches.group_name`), pushed `queryInspectorPhotos()` filtering & counts into SQL (removing the silent 500-item bulk truncation), added direct O(1) `getRejectedPhotoByFilename()`, throttled SSE `broadcastState()` (150 ms trailing), switched `diskReconciler.js` to async `fsp.access()` on a 15s idle interval, removed duplicate boot `/api/status` fetches, and decoupled Dashboard refetches from unrelated `updatedAt` ticks.
-- **Expanded Tests**: Added `test/performance-and-errors.test.js` and expanded `validation.test.js`, `sop.test.js`, and `inspector.test.js` (**42 passing tests** across 12 suites).
+- **Expanded Tests**: Added `test/performance-and-errors.test.js` and expanded `validation.test.js`, `sop.test.js`, and `inspector.test.js` (**43 passing tests** across 12 suites).
 
 ### Changed
 - **Unified HTTP Error Handling, Timeouts & Logging**:

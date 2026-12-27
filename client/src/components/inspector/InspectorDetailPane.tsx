@@ -9,6 +9,7 @@ import {
     Divider,
     FormControl,
     FormControlLabel,
+    IconButton,
     InputLabel,
     LinearProgress,
     MenuItem,
@@ -28,6 +29,7 @@ import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import DriveFileRenameOutlineIcon from '@mui/icons-material/DriveFileRenameOutline';
 import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 import FlagOutlinedIcon from '@mui/icons-material/FlagOutlined';
+import PhotoLibraryOutlinedIcon from '@mui/icons-material/PhotoLibraryOutlined';
 import PlaceOutlinedIcon from '@mui/icons-material/PlaceOutlined';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import {
@@ -35,9 +37,11 @@ import {
     SOP_CATEGORY_OPTIONS,
     SOP_TOTAL_REQUIRED_PHOTOS,
 } from '../../constants/defaults';
+import { useSopSamples } from '../../hooks/useSopSamples';
 import { useI18n } from '../../i18n/I18nContext';
 import { MONO_FONT } from '../../theme';
 import type { DocAuditResult, InspectorPhotoItem } from '../../types';
+import { SopSampleLightbox } from '../SopSampleLightbox';
 import { MiniGpsMap } from './MiniGpsMap';
 
 const DOC_CATEGORY_ID = '08_dokumen_bapb_surat_jalan';
@@ -151,6 +155,9 @@ export function InspectorDetailPane({
             return next;
         });
     };
+
+    const [sampleLightboxOpen, setSampleLightboxOpen] = useState(false);
+    const { samples: allSopSamples, available: hasSopSamples } = useSopSamples(Boolean(photo));
 
     // Compute live 15-item / 34-photo checklist for the active photo's folder/batch
     const folderChecklist = useMemo(() => {
@@ -327,27 +334,49 @@ export function InspectorDetailPane({
                             )}
                         </Stack>
 
-                        <FormControl size="small" fullWidth>
-                            <InputLabel id="inspector-sop-cat-label">{t('inspector.sopCategory')}</InputLabel>
-                            <Select
-                                labelId="inspector-sop-cat-label"
-                                label={t('inspector.sopCategory')}
-                                value={draft.sopCategory}
-                                onChange={(e) =>
-                                    updateDraft((prev) => ({ ...prev, sopCategory: String(e.target.value) }))
-                                }
-                            >
-                                <MenuItem value="">
-                                    <em>{t('inspector.unclassified')}</em>
-                                </MenuItem>
-                                {SOP_CATEGORY_OPTIONS.map((opt) => (
-                                    <MenuItem key={opt.id} value={opt.id}>
-                                        {sopLabel(opt.id)}
-                                        {opt.minExpectedCount > 0 ? ` (${opt.minExpectedCount})` : ''}
+                        <Stack direction="row" spacing={0.75} alignItems="center">
+                            <FormControl size="small" fullWidth>
+                                <InputLabel id="inspector-sop-cat-label">{t('inspector.sopCategory')}</InputLabel>
+                                <Select
+                                    labelId="inspector-sop-cat-label"
+                                    label={t('inspector.sopCategory')}
+                                    value={draft.sopCategory}
+                                    onChange={(e) =>
+                                        updateDraft((prev) => ({ ...prev, sopCategory: String(e.target.value) }))
+                                    }
+                                >
+                                    <MenuItem value="">
+                                        <em>{t('inspector.unclassified')}</em>
                                     </MenuItem>
-                                ))}
-                            </Select>
-                        </FormControl>
+                                    {SOP_CATEGORY_OPTIONS.map((opt) => (
+                                        <MenuItem key={opt.id} value={opt.id}>
+                                            {sopLabel(opt.id)}
+                                            {opt.minExpectedCount > 0 ? ` (${opt.minExpectedCount})` : ''}
+                                        </MenuItem>
+                                    ))}
+                                </Select>
+                            </FormControl>
+                            {hasSopSamples && (
+                                <Tooltip title={t('inspector.viewSopExample')} arrow>
+                                    <IconButton
+                                        size="small"
+                                        color="primary"
+                                        onClick={() => setSampleLightboxOpen(true)}
+                                        aria-label={t('inspector.viewSopExample')}
+                                        sx={{
+                                            border: 1,
+                                            borderColor: 'divider',
+                                            borderRadius: 1.5,
+                                            flexShrink: 0,
+                                            height: 40,
+                                            width: 40,
+                                        }}
+                                    >
+                                        <PhotoLibraryOutlinedIcon fontSize="small" />
+                                    </IconButton>
+                                </Tooltip>
+                            )}
+                        </Stack>
 
                         {/* Auto-Rename Filename Preview */}
                         <Stack
@@ -739,6 +768,12 @@ export function InspectorDetailPane({
                     </Stack>
                 )}
             </Box>
+            <SopSampleLightbox
+                open={sampleLightboxOpen}
+                allSamples={allSopSamples}
+                categoryId={draft.sopCategory && draft.sopCategory !== 'non_sop' ? draft.sopCategory : null}
+                onClose={() => setSampleLightboxOpen(false)}
+            />
         </Paper>
     );
 }
