@@ -54,6 +54,7 @@ import {
     getValidatedPhotoUrl,
 } from '../api';
 import { getSopCategoryShortLabel } from '../constants/defaults';
+import { useI18n } from '../i18n/I18nContext';
 import { MONO_FONT } from '../theme';
 import { formatShortDateTime } from '../utils/formatters';
 import type {
@@ -264,6 +265,7 @@ export function ValidatedFoldersPanel({
     initialSearch,
     filterNonce = 0,
 }: ValidatedFoldersPanelProps) {
+    const { t } = useI18n();
     const [sorting, setSorting] = useState<SortingState>([
         { id: 'lastValidatedAt', desc: true },
     ]);
@@ -459,18 +461,17 @@ export function ValidatedFoldersPanel({
             >
                 <Box>
                     <Typography variant="h6" fontWeight={700} fontSize="1.05rem">
-                        Validated Folders (KDKMP_District_Village)
+                        {t('validated.title')}
                     </Typography>
                     <Typography variant="caption" color="text.secondary">
-                        OCR reads GPS/address watermarks, resolves District &amp; Village on the map, copies photos
-                        into validated/ &amp; writes detailed manifest.json
+                        {t('validated.subtitle')}
                     </Typography>
                 </Box>
 
                 <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
                     <TextField
                         size="small"
-                        placeholder="Search district, village, folder…"
+                        placeholder={t('validated.searchPlaceholder')}
                         value={globalFilter}
                         onChange={(e) => {
                             setGlobalFilter(e.target.value);
@@ -497,7 +498,7 @@ export function ValidatedFoldersPanel({
                             onClick={onStopValidation}
                             sx={{ height: 40, whiteSpace: 'nowrap' }}
                         >
-                            Stop Validation
+                            {t('validated.stopValidation')}
                         </Button>
                     ) : (
                         <>
@@ -510,7 +511,7 @@ export function ValidatedFoldersPanel({
                                 onClick={onValidatePending}
                                 sx={{ height: 40, whiteSpace: 'nowrap' }}
                             >
-                                Validate Pending ({pendingCount})
+                                {t('validated.validatePending', { count: pendingCount })}
                             </Button>
 
                             {needsReviewFolder && needsReviewFolder.photoCount > 0 && (

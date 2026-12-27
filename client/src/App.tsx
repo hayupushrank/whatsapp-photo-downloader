@@ -35,14 +35,17 @@ import {
 import { BatchesTable } from './components/BatchesTable';
 import { CompactLiveBanner } from './components/CompactLiveBanner';
 import { GroupPickerDialog } from './components/GroupPickerDialog';
+import { HelpDialog, type HelpDialogTab } from './components/HelpDialog';
 import { LoginGate } from './components/LoginGate';
 import { LogsAndRetryPanel } from './components/LogsAndRetryPanel';
 import { SheetsExportDialog } from './components/SheetsExportDialog';
 import { SidebarNav, type NavSection } from './components/SidebarNav';
+import { SpotlightTour, TOUR_DONE_STORAGE_KEY } from './components/SpotlightTour';
 import type { SettingsTabId } from './components/settings/SettingsPage';
 import { TopAppBar } from './components/TopAppBar';
 import { ValidatedFoldersPanel } from './components/ValidatedFoldersPanel';
 import { useWatcherStream } from './hooks/useWatcherStream';
+import { useI18n } from './i18n/I18nContext';
 import { buildAppTheme } from './theme';
 import type { BatchSummary, InspectorStatusFilter, InspectorTarget, Settings } from './types';
 import { lazyWithRetry } from './utils/lazyWithRetry';
@@ -85,10 +88,16 @@ function getInitialSidebarCollapsed(): boolean {
 }
 
 export function App() {
+    const { t } = useI18n();
     const [mode, setMode] = useState<PaletteMode>(getInitialThemeMode);
     const [activeSection, setActiveSection] = useState<NavSection>(getInitialActiveSection);
     const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(getInitialSidebarCollapsed);
     const [mobileNavOpen, setMobileNavOpen] = useState(false);
+    const [tourOpen, setTourOpen] = useState(false);
+    const [helpDialog, setHelpDialog] = useState<{ open: boolean; tab: HelpDialogTab }>({
+        open: false,
+        tab: 'workflow',
+    });
 
     useEffect(() => {
         try {
@@ -120,6 +129,21 @@ export function App() {
         authRequired: boolean;
         authenticated: boolean;
     }>({ checked: false, authRequired: false, authenticated: false });
+
+    // Auto-start the Spotlight Product Tour once for brand-new users (after auth gate passes)
+    useEffect(() => {
+        if (!authState.checked) return;
+        if (authState.authRequired && !authState.authenticated) return;
+        let alreadyDone = false;
+        try {
+            alreadyDone = window.localStorage.getItem(TOUR_DONE_STORAGE_KEY) === '1';
+        } catch {
+            alreadyDone = true;
+        }
+        if (alreadyDone) return;
+        const timer = window.setTimeout(() => setTourOpen(true), 650);
+        return () => window.clearTimeout(timer);
+    }, [authState.checked, authState.authRequired, authState.authenticated]);
     const [groupPickerOpen, setGroupPickerOpen] = useState(false);
     const [syncingDisk, setSyncingDisk] = useState(false);
     const prevStateRef = useRef<string | null>(null);
@@ -464,6 +488,8 @@ export function App() {
                         }
                         onRescan={() => void runAction(rescanHistory, 'Full history rescan started.')}
                         onOpenFolder={() => void runAction(() => openOutputFolder(), 'Opened output folder.')}
+                        onStartTour={() => setTourOpen(true)}
+                        onOpenHelp={(tab) => setHelpDialog({ open: true, tab })}
                         authRequired={authState.authRequired}
                         onLogout={handleLogout}
                     />
@@ -542,10 +568,7 @@ export function App() {
                                 >
                                     {isBackendStale && (
                                         <Alert severity="warning">
-                                            <strong>Backend Server Needs Restart:</strong> The running{' '}
-                                            <code>node server.js</code> process is older than this UI build. Restart{' '}
-                                            <code>npm start</code> (or run <code>npm run dev:server</code>) so new
-                                            API endpoints like Factory Reset and Inspector work properly.
+                                            <strong>{t('banner.staleTitle')}</strong> {t('banner.staleBody')}
                                         </Alert>
                                     )}
 
@@ -698,6 +721,19 @@ export function App() {
                         existingGroups={snapshot?.settings.groups ?? []}
                         onClose={() => setGroupPickerOpen(false)}
                         onNotify={showToast}
+                    />
+
+                    <HelpDialog
+                        open={helpDialog.open}
+                        initialTab={helpDialog.tab}
+                        onClose={() => setHelpDialog((prev) => ({ ...prev, open: false }))}
+                        onStartTour={() => setTourOpen(true)}
+                    />
+
+                    <SpotlightTour
+                        open={tourOpen}
+                        onClose={() => setTourOpen(false)}
+                        onNavigateSection={setActiveSection}
                     />
 
                     <Snackbar

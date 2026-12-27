@@ -9,6 +9,7 @@ import {
     Typography,
 } from '@mui/material';
 import QrCodeScannerIcon from '@mui/icons-material/QrCodeScanner';
+import { useI18n } from '../i18n/I18nContext';
 import type { WatcherSnapshot } from '../types';
 import { deriveWatcherProgressDisplay } from '../utils/statusBadges';
 
@@ -23,6 +24,7 @@ export function CompactLiveBanner({
     onGoToDashboard,
     onOpenGroupPicker,
 }: CompactLiveBannerProps) {
+    const { t } = useI18n();
     if (!snapshot) return null;
 
     const { state, qrDataUrl } = snapshot.runtime;
@@ -40,11 +42,11 @@ export function CompactLiveBanner({
                 icon={<QrCodeScannerIcon />}
                 action={
                     <Button size="small" color="inherit" variant="outlined" onClick={onGoToDashboard}>
-                        Scan QR on Overview
+                        {t('banner.viewDashboard')}
                     </Button>
                 }
             >
-                <strong>WhatsApp QR Code Ready:</strong> Open Overview to scan and link WhatsApp Web.
+                <strong>{t('banner.qrReady')}</strong>
             </Alert>
         );
     }
@@ -81,11 +83,11 @@ export function CompactLiveBanner({
                     <Stack direction="row" spacing={1} flexShrink={0}>
                         {state === 'Selecting Groups' && (
                             <Button size="small" variant="contained" onClick={onOpenGroupPicker}>
-                                Choose Groups
+                                {t('banner.pickGroupsNow')}
                             </Button>
                         )}
                         <Button size="small" variant="text" onClick={onGoToDashboard}>
-                            View on Overview
+                            {t('banner.viewDashboard')}
                         </Button>
                     </Stack>
                 </Stack>

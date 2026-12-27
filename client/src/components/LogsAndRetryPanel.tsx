@@ -60,6 +60,8 @@ import VerticalAlignBottomIcon from '@mui/icons-material/VerticalAlignBottom';
 import WrapTextIcon from '@mui/icons-material/WrapText';
 import { getLogDownloadUrl } from '../api';
 import type { StreamHealth } from '../hooks/useWatcherStream';
+import { useI18n } from '../i18n/I18nContext';
+import type { TranslationKey } from '../i18n/translations';
 import { MONO_FONT } from '../theme';
 import { formatShortTime, formatTerminalTime } from '../utils/formatters';
 import type { LogEntry, LogLevel, RetryItem } from '../types';
@@ -168,6 +170,7 @@ export function LogsAndRetryPanel({
     onClearLogs,
     onOpenLogFile,
 }: LogsAndRetryPanelProps) {
+    const { t } = useI18n();
     const [activeTab, setActiveTab] = useState<'activity' | 'errors'>('activity');
     const [logLevel, setLogLevel] = useState<'all' | LogLevel>('all');
     const [logModule, setLogModule] = useState<string>('all');
@@ -477,12 +480,12 @@ export function LogsAndRetryPanel({
                     value={activeTab}
                     onChange={(_e, val: 'activity' | 'errors') => setActiveTab(val)}
                 >
-                    <Tab value="activity" label="Activity Log" />
+                    <Tab value="activity" label={t('logs.tab.activity')} />
                     <Tab
                         value="errors"
                         label={
                             <Badge badgeContent={retryQueue.length} color="error" max={99} sx={{ pr: 1.5 }}>
-                                <span>Errors &amp; Retry Queue</span>
+                                <span>{t('logs.tab.errors')}</span>
                             </Badge>
                         }
                     />
@@ -499,7 +502,7 @@ export function LogsAndRetryPanel({
                     >
                         <TextField
                             size="small"
-                            placeholder="Search logs…"
+                            placeholder={t('logs.searchPlaceholder')}
                             value={logSearch}
                             onChange={(e) => setLogSearch(e.target.value)}
                             slotProps={{
@@ -515,14 +518,14 @@ export function LogsAndRetryPanel({
                         />
 
                         <FormControl size="small" sx={{ minWidth: 120 }}>
-                            <InputLabel id="log-module-filter">Module</InputLabel>
+                            <InputLabel id="log-module-filter">{t('logs.moduleLabel')}</InputLabel>
                             <Select
                                 labelId="log-module-filter"
-                                label="Module"
+                                label={t('logs.moduleLabel')}
                                 value={logModule}
                                 onChange={(e) => setLogModule(e.target.value)}
                             >
-                                <MenuItem value="all">All modules</MenuItem>
+                                <MenuItem value="all">{t('logs.allModules')}</MenuItem>
                                 {availableModules.map((mod) => (
                                     <MenuItem key={mod} value={mod}>
                                         {mod}
@@ -540,7 +543,7 @@ export function LogsAndRetryPanel({
                                     onChange={(e) => setAutoScroll(e.target.checked)}
                                 />
                             }
-                            label={<Typography variant="body2">Auto-scroll</Typography>}
+                            label={<Typography variant="body2">{t('logs.autoScroll')}</Typography>}
                         />
 
                         <Tooltip title="Download structured JSONL log for today">
@@ -579,7 +582,7 @@ export function LogsAndRetryPanel({
                                 onClick={onOpenLogFile}
                                 sx={{ whiteSpace: 'nowrap' }}
                             >
-                                Open
+                                {t('logs.openFile')}
                             </Button>
                         </Tooltip>
 
@@ -594,7 +597,7 @@ export function LogsAndRetryPanel({
                                     onClick={onClearLogs}
                                     sx={{ whiteSpace: 'nowrap' }}
                                 >
-                                    Clear
+                                    {t('logs.clear')}
                                 </Button>
                             </span>
                         </Tooltip>
@@ -668,7 +671,7 @@ export function LogsAndRetryPanel({
                                 clickable
                                 color={chip.color}
                                 variant={selected ? 'filled' : 'outlined'}
-                                label={`${chip.label} (${count})`}
+                                label={`${t(`logs.level.${chip.value}` as TranslationKey)} (${count})`}
                                 onClick={() => setLogLevel(chip.value)}
                                 sx={{
                                     fontWeight: selected ? 700 : 500,
@@ -779,8 +782,8 @@ export function LogsAndRetryPanel({
                                 }}
                             >
                                 {filteredLogs.length === logs.length
-                                    ? `${logs.length} lines`
-                                    : `${filteredLogs.length} / ${logs.length} lines`}
+                                    ? t('logs.term.lines', { count: logs.length })
+                                    : t('logs.term.filteredLines', { shown: filteredLogs.length, total: logs.length })}
                             </Typography>
 
                             <Tooltip title={wrapLines ? 'Switch to single-line horizontal scroll' : 'Wrap long lines'}>
@@ -801,7 +804,7 @@ export function LogsAndRetryPanel({
                                         '&:hover': { bgcolor: 'rgba(110, 118, 129, 0.2)' },
                                     }}
                                 >
-                                    Wrap
+                                    {t('logs.term.wrap')}
                                 </Button>
                             </Tooltip>
 
@@ -831,7 +834,7 @@ export function LogsAndRetryPanel({
                                             '&.Mui-disabled': { color: TERM.gutterText, borderColor: TERM.gutterBorder },
                                         }}
                                     >
-                                        {copiedAll ? 'Copied' : 'Copy All'}
+                                        {copiedAll ? t('logs.term.copied') : t('logs.term.copyAll')}
                                     </Button>
                                 </span>
                             </Tooltip>
@@ -854,7 +857,7 @@ export function LogsAndRetryPanel({
                                         '&:hover': { bgcolor: '#79c0ff' },
                                     }}
                                 >
-                                    Bottom
+                                    {t('logs.term.bottom')}
                                 </Button>
                             )}
                         </Stack>
@@ -1122,10 +1125,10 @@ export function LogsAndRetryPanel({
                             </Box>
                             <Box component="span" sx={{ color: TERM.gutterText }}>
                                 {isStreamLive
-                                    ? 'listening for live events'
+                                    ? t('logs.term.listening')
                                     : isStreamOffline
-                                      ? 'server disconnected — waiting for reconnect...'
-                                      : 'connecting to event stream...'}
+                                      ? t('logs.term.offline')
+                                      : t('logs.term.connecting')}
                             </Box>
                             <Box
                                 component="span"

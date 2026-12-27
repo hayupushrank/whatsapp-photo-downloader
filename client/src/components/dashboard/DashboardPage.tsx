@@ -18,6 +18,7 @@ import {
 import DownloadOutlinedIcon from '@mui/icons-material/DownloadOutlined';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import { fetchDashboardStats, getDashboardCoverageCsvUrl } from '../../api';
+import { useI18n } from '../../i18n/I18nContext';
 import type { DashboardRange, DashboardStats, WatcherSnapshot } from '../../types';
 import { StatusProgressCard } from '../StatusProgressCard';
 import { ActivityTrendChart } from './ActivityTrendChart';
@@ -47,6 +48,7 @@ export function DashboardPage({
     onDrillToValidated,
     onOpenSheetsExport,
 }: DashboardPageProps) {
+    const { t } = useI18n();
     const [range, setRange] = useState<DashboardRange>('all');
     const [group, setGroup] = useState<string>('');
     const [stats, setStats] = useState<DashboardStats | null>(null);
@@ -119,10 +121,10 @@ export function DashboardPage({
                 >
                     <Box>
                         <Typography variant="h6" fontWeight={700} fontSize="1.05rem">
-                            Analytics Overview
+                            {t('dashboard.title')}
                         </Typography>
                         <Typography variant="caption" color="text.secondary">
-                            Live SQLite aggregations &middot; Click any KPI card, chart bar, or map pin to drill down
+                            {t('dashboard.subtitle')}
                         </Typography>
                     </Box>
 
@@ -135,20 +137,20 @@ export function DashboardPage({
                                 if (next) setRange(next);
                             }}
                         >
-                            <ToggleButton value="7d">7 Days</ToggleButton>
-                            <ToggleButton value="30d">30 Days</ToggleButton>
-                            <ToggleButton value="all">All Time</ToggleButton>
+                            <ToggleButton value="7d">{t('dashboard.range.7d')}</ToggleButton>
+                            <ToggleButton value="30d">{t('dashboard.range.30d')}</ToggleButton>
+                            <ToggleButton value="all">{t('dashboard.range.all')}</ToggleButton>
                         </ToggleButtonGroup>
 
                         <FormControl size="small" sx={{ minWidth: 185 }}>
-                            <InputLabel id="dashboard-group-filter">WhatsApp Group</InputLabel>
+                            <InputLabel id="dashboard-group-filter">{t('batches.col.group')}</InputLabel>
                             <Select
                                 labelId="dashboard-group-filter"
-                                label="WhatsApp Group"
+                                label={t('batches.col.group')}
                                 value={group}
                                 onChange={(e) => setGroup(e.target.value)}
                             >
-                                <MenuItem value="">All Groups</MenuItem>
+                                <MenuItem value="">{t('dashboard.allGroups')}</MenuItem>
                                 {(stats?.availableGroups || []).map((g) => (
                                     <MenuItem key={g} value={g}>
                                         {g}
@@ -165,7 +167,7 @@ export function DashboardPage({
                             onClick={() => void loadStats(true)}
                             sx={{ height: 38 }}
                         >
-                            Refresh
+                            {t('common.refresh')}
                         </Button>
 
                         <Button
@@ -178,7 +180,7 @@ export function DashboardPage({
                             startIcon={<DownloadOutlinedIcon fontSize="small" />}
                             sx={{ height: 38, whiteSpace: 'nowrap' }}
                         >
-                            Export Coverage CSV
+                            {t('dashboard.exportCsv')}
                         </Button>
                     </Stack>
                 </Stack>
@@ -190,7 +192,7 @@ export function DashboardPage({
                 <Paper sx={{ p: 6, textAlign: 'center' }}>
                     <CircularProgress size={28} />
                     <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
-                        Loading analytics dashboard…
+                        {t('dashboard.loading')}
                     </Typography>
                 </Paper>
             ) : (

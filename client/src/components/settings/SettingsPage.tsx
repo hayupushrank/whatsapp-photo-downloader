@@ -21,6 +21,7 @@ import TuneOutlinedIcon from '@mui/icons-material/TuneOutlined';
 import UndoIcon from '@mui/icons-material/Undo';
 import VerifiedOutlinedIcon from '@mui/icons-material/VerifiedOutlined';
 import { browseFolderNative } from '../../api';
+import { useI18n } from '../../i18n/I18nContext';
 import {
     DEFAULT_GOOGLE_SHEETS,
     DEFAULT_MEDIA_FILTERS,
@@ -90,6 +91,7 @@ export function SettingsPage({
     onOpenGroupPicker,
     onNotify,
 }: SettingsPageProps) {
+    const { t } = useI18n();
     const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
     const [form, setForm] = useState<Settings | null>(() => (settings ? hydrateSettingsForm(settings) : null));
     const [dirty, setDirty] = useState(false);
@@ -316,13 +318,12 @@ export function SettingsPage({
                             <Box>
                                 <Stack direction="row" spacing={1} alignItems="center">
                                     <Typography variant="h6" fontWeight={700} lineHeight={1.2}>
-                                        Settings
+                                        {t('settings.title')}
                                     </Typography>
-                                    {dirty && <Chip label="Unsaved changes" size="small" color="warning" />}
+                                    {dirty && <Chip label={t('settings.unsavedNotice')} size="small" color="warning" />}
                                 </Stack>
                                 <Typography variant="caption" color="text.secondary">
-                                    Configure WhatsApp groups, folder rules, SOP AI criteria, OCR geocoding, Google
-                                    Sheets, and system recovery.
+                                    {t('settings.subtitle')}
                                 </Typography>
                             </Box>
                         </Stack>
@@ -339,35 +340,35 @@ export function SettingsPage({
                             value="groups"
                             icon={<GroupsOutlinedIcon fontSize="small" />}
                             iconPosition="start"
-                            label="Groups & Capture"
+                            label={t('settings.tab.groups')}
                             sx={{ minHeight: 46, textTransform: 'none', fontWeight: 600 }}
                         />
                         <Tab
                             value="naming"
                             icon={<FilterAltOutlinedIcon fontSize="small" />}
                             iconPosition="start"
-                            label="Naming & Filters"
+                            label={t('settings.tab.naming')}
                             sx={{ minHeight: 46, textTransform: 'none', fontWeight: 600 }}
                         />
                         <Tab
                             value="sop"
                             icon={<AutoAwesomeOutlinedIcon fontSize="small" />}
                             iconPosition="start"
-                            label="SOP & AI Model"
+                            label={t('settings.tab.sop')}
                             sx={{ minHeight: 46, textTransform: 'none', fontWeight: 600 }}
                         />
                         <Tab
                             value="validation"
                             icon={<VerifiedOutlinedIcon fontSize="small" />}
                             iconPosition="start"
-                            label="Validation & Maps"
+                            label={t('settings.tab.validation')}
                             sx={{ minHeight: 46, textTransform: 'none', fontWeight: 600 }}
                         />
                         <Tab
                             value="system"
                             icon={<TuneOutlinedIcon fontSize="small" />}
                             iconPosition="start"
-                            label="Sheets & System"
+                            label={t('settings.tab.system')}
                             sx={{ minHeight: 46, textTransform: 'none', fontWeight: 600 }}
                         />
                     </Tabs>

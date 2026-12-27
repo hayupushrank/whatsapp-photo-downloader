@@ -12,6 +12,7 @@ import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
+import { useI18n } from '../i18n/I18nContext';
 import type { SopChecklistSummary } from '../types';
 
 interface SopChecklistBannerProps {
@@ -19,6 +20,7 @@ interface SopChecklistBannerProps {
 }
 
 export function SopChecklistBanner({ checklist }: SopChecklistBannerProps) {
+    const { t } = useI18n();
     const [open, setOpen] = useState(false);
 
     if (!checklist) return null;
@@ -37,10 +39,13 @@ export function SopChecklistBanner({ checklist }: SopChecklistBannerProps) {
             : (checklist.completedRequiredPhotos ?? checklist.completedRequired) > 0
               ? 'info'
               : 'default';
-    const photoProgressLabel =
-        checklist.totalRequiredPhotos !== undefined
-            ? `SOP Progress: ${checklist.completedRequiredPhotos ?? 0}/${checklist.totalRequiredPhotos} photos (${checklist.photoCompletenessPct ?? 0}%) · ${checklist.completedRequired}/${checklist.totalRequiredCategories} items`
-            : `SOP Checklist: ${checklist.completedRequired}/${checklist.totalRequiredCategories} required (${checklist.completenessPct}%)`;
+    const photoProgressLabel = t('sop.banner.summary', {
+        done: checklist.completedRequiredPhotos ?? checklist.completedRequired,
+        total: checklist.totalRequiredPhotos ?? checklist.totalRequiredCategories,
+        pct: checklist.photoCompletenessPct ?? checklist.completenessPct,
+        cats: checklist.completedRequired,
+        totalCats: checklist.totalRequiredCategories,
+    });
 
     return (
         <Box
@@ -76,7 +81,7 @@ export function SopChecklistBanner({ checklist }: SopChecklistBannerProps) {
                             size="small"
                             color="warning"
                             icon={<WarningAmberIcon sx={{ fontSize: '0.9rem !important' }} />}
-                            label={`${checklist.docAuditWarnings.length} Doc-1 Warning(s)`}
+                            label={t('sop.banner.warnings', { count: checklist.docAuditWarnings.length })}
                             sx={{ fontWeight: 700, fontSize: '0.72rem' }}
                         />
                     )}

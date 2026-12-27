@@ -35,6 +35,7 @@ import {
     SOP_CATEGORY_OPTIONS,
     SOP_TOTAL_REQUIRED_PHOTOS,
 } from '../../constants/defaults';
+import { useI18n } from '../../i18n/I18nContext';
 import { MONO_FONT } from '../../theme';
 import type { DocAuditResult, InspectorPhotoItem } from '../../types';
 import { MiniGpsMap } from './MiniGpsMap';
@@ -121,6 +122,7 @@ export function InspectorDetailPane({
     onReanalyze,
     draftRef,
 }: InspectorDetailPaneProps) {
+    const { t, sopLabel } = useI18n();
     const [activeTab, setActiveTab] = useState<number>(0);
     const [draft, setDraft] = useState<InspectorDraftValues>(() => buildInitialDraft(photo));
 
@@ -224,7 +226,7 @@ export function InspectorDetailPane({
                             disabled={busy || reanalyzing}
                             onClick={() => onDecision('approve', draft)}
                         >
-                            Approve (A)
+                            {t('inspector.action.approve')} (A)
                         </Button>
                         <Button
                             fullWidth
@@ -235,7 +237,7 @@ export function InspectorDetailPane({
                             disabled={busy || reanalyzing}
                             onClick={() => onDecision('reject', draft)}
                         >
-                            Reject (R)
+                            {t('inspector.action.reject')} (R)
                         </Button>
                     </Stack>
                     <Stack direction="row" spacing={0.75}>
@@ -250,7 +252,7 @@ export function InspectorDetailPane({
                             onClick={onReanalyze}
                             sx={{ fontSize: '0.73rem' }}
                         >
-                            {reanalyzing ? 'Analyzing…' : 'Re-Analyze'}
+                            {reanalyzing ? t('common.loading') : t('inspector.action.reanalyze')}
                         </Button>
                         <Button
                             fullWidth
@@ -262,7 +264,7 @@ export function InspectorDetailPane({
                             onClick={() => onDecision('needs_review', draft)}
                             sx={{ fontSize: '0.73rem' }}
                         >
-                            Needs Review
+                            {t('inspector.action.needsReview')}
                         </Button>
                     </Stack>
                     {photo.validationError && (
@@ -286,19 +288,22 @@ export function InspectorDetailPane({
                 <Tab
                     icon={<FactCheckOutlinedIcon sx={{ fontSize: '0.95rem' }} />}
                     iconPosition="start"
-                    label={`SOP (${folderChecklist.completedPhotos}/${SOP_TOTAL_REQUIRED_PHOTOS})`}
+                    label={t('inspector.tab.sop', {
+                        done: folderChecklist.completedPhotos,
+                        total: SOP_TOTAL_REQUIRED_PHOTOS,
+                    })}
                     sx={{ minHeight: 38, py: 0.5, fontSize: '0.72rem', textTransform: 'none', fontWeight: 700 }}
                 />
                 <Tab
                     icon={<PlaceOutlinedIcon sx={{ fontSize: '0.95rem' }} />}
                     iconPosition="start"
-                    label="Location"
+                    label={t('inspector.tab.location')}
                     sx={{ minHeight: 38, py: 0.5, fontSize: '0.72rem', textTransform: 'none', fontWeight: 700 }}
                 />
                 <Tab
                     icon={<DescriptionOutlinedIcon sx={{ fontSize: '0.95rem' }} />}
                     iconPosition="start"
-                    label="OCR & Info"
+                    label={t('inspector.tab.ocr')}
                     sx={{ minHeight: 38, py: 0.5, fontSize: '0.72rem', textTransform: 'none', fontWeight: 700 }}
                 />
             </Tabs>
@@ -310,7 +315,7 @@ export function InspectorDetailPane({
                     <Stack spacing={1.25}>
                         <Stack direction="row" alignItems="center" justifyContent="space-between">
                             <Typography variant="caption" fontWeight={700} color="text.secondary">
-                                SOP CATEGORY (15 ITEMS · 34 REQ PHOTOS)
+                                {t('inspector.sopCategory')}
                             </Typography>
                             {photo.sopConfidence !== null && photo.sopConfidence !== undefined && (
                                 <Chip
@@ -323,26 +328,22 @@ export function InspectorDetailPane({
                         </Stack>
 
                         <FormControl size="small" fullWidth>
-                            <InputLabel id="inspector-sop-cat-label">Select SOP Category</InputLabel>
+                            <InputLabel id="inspector-sop-cat-label">{t('inspector.sopCategory')}</InputLabel>
                             <Select
                                 labelId="inspector-sop-cat-label"
-                                label="Select SOP Category"
+                                label={t('inspector.sopCategory')}
                                 value={draft.sopCategory}
                                 onChange={(e) =>
                                     updateDraft((prev) => ({ ...prev, sopCategory: String(e.target.value) }))
                                 }
                             >
                                 <MenuItem value="">
-                                    <em>Unclassified</em>
+                                    <em>{t('inspector.unclassified')}</em>
                                 </MenuItem>
                                 {SOP_CATEGORY_OPTIONS.map((opt) => (
                                     <MenuItem key={opt.id} value={opt.id}>
-                                        {opt.shortLabel}
-                                        {opt.minExpectedCount > 0
-                                            ? ` (${opt.minExpectedCount} req)`
-                                            : opt.id === '15_rangkap_dokumen_3_ply'
-                                              ? ''
-                                              : ''}
+                                        {sopLabel(opt.id)}
+                                        {opt.minExpectedCount > 0 ? ` (${opt.minExpectedCount})` : ''}
                                     </MenuItem>
                                 ))}
                             </Select>

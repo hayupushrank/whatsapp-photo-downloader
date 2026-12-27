@@ -22,6 +22,7 @@ import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 import ReceiptLongOutlinedIcon from '@mui/icons-material/ReceiptLongOutlined';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import VerifiedOutlinedIcon from '@mui/icons-material/VerifiedOutlined';
+import { useI18n } from '../i18n/I18nContext';
 
 export type NavSection = 'dashboard' | 'batches' | 'inspector' | 'validated' | 'logs' | 'settings';
 
@@ -69,44 +70,45 @@ export function SidebarNav({
     onCloseMobile,
 }: SidebarNavProps) {
     const theme = useTheme();
+    const { t } = useI18n();
     const isDesktop = useMediaQuery(theme.breakpoints.up('md'));
     const effectiveCollapsed = isDesktop && collapsed;
     const width = effectiveCollapsed ? SIDEBAR_WIDTH_COLLAPSED : SIDEBAR_WIDTH_EXPANDED;
 
     const groups: Array<{ heading: string; items: NavItemDef[] }> = [
         {
-            heading: 'OVERVIEW',
+            heading: t('nav.group.overview'),
             items: [
                 {
                     id: 'dashboard',
-                    label: 'Overview',
-                    helper: 'Pipeline, KPIs & village coverage map',
+                    label: t('nav.dashboard'),
+                    helper: t('nav.dashboard.helper'),
                     icon: <DashboardOutlinedIcon />,
                 },
             ],
         },
         {
-            heading: 'WORKFLOW',
+            heading: t('nav.group.workflow'),
             items: [
                 {
                     id: 'batches',
-                    label: '1. Downloads',
-                    helper: 'Raw WhatsApp batch folders',
+                    label: t('nav.batches'),
+                    helper: t('nav.batches.helper'),
                     icon: <CloudDownloadOutlinedIcon />,
                     countLabel: batchesCount > 0 ? `${batchesCount}` : undefined,
                 },
                 {
                     id: 'inspector',
-                    label: '2. Inspect & Validate',
-                    helper: 'Review photos, GPS, SOP & Doc-1 rules',
+                    label: t('nav.inspector'),
+                    helper: t('nav.inspector.helper'),
                     icon: <FactCheckOutlinedIcon />,
                     badgeContent: inspectorBadgeCount,
                     badgeColor: 'warning',
                 },
                 {
                     id: 'validated',
-                    label: '3. Validated Villages',
-                    helper: 'Organized KDKMP village folders & manifests',
+                    label: t('nav.validated'),
+                    helper: t('nav.validated.helper'),
                     icon: <VerifiedOutlinedIcon />,
                     badgeContent: needsReviewCount,
                     badgeColor: 'warning',
@@ -115,20 +117,20 @@ export function SidebarNav({
             ],
         },
         {
-            heading: 'SYSTEM',
+            heading: t('nav.group.system'),
             items: [
                 {
                     id: 'logs',
-                    label: 'Activity & Retries',
-                    helper: 'Live logs and failed download queue',
+                    label: t('nav.logs'),
+                    helper: t('nav.logs.helper'),
                     icon: <ReceiptLongOutlinedIcon />,
                     badgeContent: retryCount,
                     badgeColor: 'error',
                 },
                 {
                     id: 'settings',
-                    label: 'Settings',
-                    helper: 'Groups, SOP AI, maps, Sheets & reset',
+                    label: t('nav.settings'),
+                    helper: t('nav.settings.helper'),
                     icon: <SettingsOutlinedIcon />,
                     badgeDot: needsGroupConfig,
                     badgeColor: 'warning',
@@ -167,11 +169,11 @@ export function SidebarNav({
                         sx={{ letterSpacing: '0.08em' }}
                         noWrap
                     >
-                        WORKSPACE
+                        {t('nav.workspace')}
                     </Typography>
                 )}
                 {isDesktop && (
-                    <Tooltip title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} placement="right">
+                    <Tooltip title={collapsed ? t('nav.expandSidebar') : t('nav.collapseSidebar')} placement="right">
                         <IconButton size="small" onClick={onToggleCollapse} aria-label="Toggle sidebar">
                             {collapsed ? <ChevronRightIcon fontSize="small" /> : <ChevronLeftIcon fontSize="small" />}
                         </IconButton>
@@ -224,6 +226,7 @@ export function SidebarNav({
                                 const button = (
                                     <ListItemButton
                                         key={item.id}
+                                        data-tour={`nav-${item.id}`}
                                         selected={selected}
                                         onClick={() => {
                                             onSelectSection(item.id);

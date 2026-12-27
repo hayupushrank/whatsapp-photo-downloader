@@ -4,6 +4,7 @@ import CloudDownloadOutlinedIcon from '@mui/icons-material/CloudDownloadOutlined
 import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 import TableViewOutlinedIcon from '@mui/icons-material/TableViewOutlined';
 import VerifiedOutlinedIcon from '@mui/icons-material/VerifiedOutlined';
+import { useI18n } from '../../i18n/I18nContext';
 import type { DashboardSummary, WatcherSnapshot } from '../../types';
 
 interface WorkflowPipelineBarProps {
@@ -25,6 +26,7 @@ export function WorkflowPipelineBar({
     onOpenSheetsExport,
     onStartWatcher,
 }: WorkflowPipelineBarProps) {
+    const { t } = useI18n();
     const batchesCount = snapshot?.batches.length ?? summary?.totalBatches ?? 0;
     const totalPhotos = summary?.totalPhotos ?? snapshot?.stats.totalSaved ?? 0;
     const pendingCount = summary?.pendingCount ?? 0;
@@ -53,59 +55,59 @@ export function WorkflowPipelineBar({
     const steps = [
         {
             num: 1,
-            title: '1. Capture',
+            title: t('pipeline.step1.title'),
             icon: <CloudDownloadOutlinedIcon fontSize="small" />,
-            metric: `${totalPhotos.toLocaleString()} photo(s)`,
-            subtext: `${batchesCount} batch folder(s)`,
-            badge: watcherRunning ? { label: 'Live', color: 'success' as const } : null,
-            ctaLabel: totalPhotos === 0 ? 'Start Watcher' : 'Open Downloads',
+            metric: `${totalPhotos.toLocaleString()} ${t('common.photos')}`,
+            subtext: `${batchesCount} ${t('common.folders')}`,
+            badge: watcherRunning ? { label: t('pipeline.liveBadge'), color: 'success' as const } : null,
+            ctaLabel: totalPhotos === 0 ? t('pipeline.step1.ctaStart') : t('pipeline.step1.ctaOpen'),
             onClick: totalPhotos === 0 ? onStartWatcher : onGoToDownloads,
         },
         {
             num: 2,
-            title: '2. Inspect & Validate',
+            title: t('pipeline.step2.title'),
             icon: <FactCheckOutlinedIcon fontSize="small" />,
-            metric: `${attentionCount.toLocaleString()} to review`,
+            metric: t('pipeline.step2.toReview', { count: attentionCount.toLocaleString() }),
             subtext:
                 rejectedCount > 0
-                    ? `${needsReviewCount} flagged · ${rejectedCount} rejected`
-                    : `${pendingCount} pending · ${needsReviewCount} flagged`,
+                    ? `${needsReviewCount} ${t('inspector.filter.needs_review').toLowerCase()} · ${rejectedCount} ${t('inspector.filter.rejected').toLowerCase()}`
+                    : `${pendingCount} ${t('inspector.filter.pending').toLowerCase()} · ${needsReviewCount} ${t('inspector.filter.needs_review').toLowerCase()}`,
             badge:
                 attentionCount > 0
-                    ? { label: 'Action Needed', color: 'warning' as const }
+                    ? { label: t('pipeline.step2.actionNeeded'), color: 'warning' as const }
                     : totalPhotos > 0
-                      ? { label: 'All Clear', color: 'success' as const }
+                      ? { label: t('pipeline.step2.allClear'), color: 'success' as const }
                       : null,
-            ctaLabel: attentionCount > 0 ? 'Inspect Queue' : 'Open Inspector',
+            ctaLabel: attentionCount > 0 ? t('pipeline.step2.ctaInspect') : t('pipeline.step2.ctaOpen'),
             onClick: onGoToInspector,
         },
         {
             num: 3,
-            title: '3. Validated Villages',
+            title: t('pipeline.step3.title'),
             icon: <VerifiedOutlinedIcon fontSize="small" />,
-            metric: `${villagesCount.toLocaleString()} village(s)`,
-            subtext: `${validatedCount.toLocaleString()} validated photo(s)`,
+            metric: `${villagesCount.toLocaleString()} ${t('common.villages')}`,
+            subtext: `${validatedCount.toLocaleString()} ${t('inspector.filter.validated').toLowerCase()}`,
             badge: null,
-            ctaLabel: 'Browse Villages',
+            ctaLabel: t('pipeline.step3.cta'),
             onClick: onGoToValidated,
         },
         {
             num: 4,
-            title: '4. Export to Sheets',
+            title: t('pipeline.step4.title'),
             icon: <TableViewOutlinedIcon fontSize="small" />,
-            metric: `${sheetsRatePct}% exported`,
-            subtext: `${exportedCount.toLocaleString()} synced row(s)`,
+            metric: t('pipeline.step4.exported', { pct: sheetsRatePct }),
+            subtext: t('pipeline.step4.syncedRows', { count: exportedCount.toLocaleString() }),
             badge:
                 validatedCount > 0 && exportedCount < validatedCount
-                    ? { label: 'Ready', color: 'info' as const }
+                    ? { label: t('pipeline.step4.ready'), color: 'info' as const }
                     : null,
-            ctaLabel: 'Export Sheets',
+            ctaLabel: t('pipeline.step4.cta'),
             onClick: onOpenSheetsExport,
         },
     ];
 
     return (
-        <Paper variant="outlined" sx={{ p: 1.75, borderRadius: 2 }}>
+        <Paper variant="outlined" data-tour="workflow-pipeline" sx={{ p: 1.75, borderRadius: 2 }}>
             <Stack
                 direction="row"
                 alignItems="center"
@@ -113,10 +115,10 @@ export function WorkflowPipelineBar({
                 sx={{ mb: 1.25 }}
             >
                 <Typography variant="caption" fontWeight={700} color="text.secondary" sx={{ letterSpacing: '0.06em' }}>
-                    WORKFLOW PIPELINE
+                    {t('pipeline.heading')}
                 </Typography>
                 <Typography variant="caption" color="text.secondary">
-                    Follow left to right — highlighted step is recommended next
+                    {t('pipeline.hint')}
                 </Typography>
             </Stack>
             <Grid container spacing={1.5}>

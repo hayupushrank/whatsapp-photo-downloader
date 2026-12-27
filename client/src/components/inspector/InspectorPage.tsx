@@ -35,6 +35,8 @@ import {
     submitInspectorDecision,
 } from '../../api';
 import { getSopCategoryShortLabel, SOP_CATEGORY_OPTIONS } from '../../constants/defaults';
+import { useI18n } from '../../i18n/I18nContext';
+import type { TranslationKey } from '../../i18n/translations';
 import { MONO_FONT } from '../../theme';
 import type {
     InspectorPhotoItem,
@@ -86,6 +88,7 @@ function photoKey(p: { batchId: string; filename: string }): string {
 }
 
 export function InspectorPage({ snapshot, target, onNotify }: InspectorPageProps) {
+    const { t, sopLabel } = useI18n();
     const [statusFilter, setStatusFilter] = useState<InspectorStatusFilter>('all');
     const [groupFilter, setGroupFilter] = useState<string>('');
     const [sopFilter, setSopFilter] = useState<string>('');
@@ -403,7 +406,7 @@ export function InspectorPage({ snapshot, target, onNotify }: InspectorPageProps
                                         clickable
                                         color={active ? chip.color || 'primary' : 'default'}
                                         variant={active ? 'filled' : 'outlined'}
-                                        label={`${chip.label} (${count})`}
+                                        label={`${t(`inspector.filter.${chip.id}` as TranslationKey)} (${count})`}
                                         onClick={() => setStatusFilter(chip.id)}
                                         sx={{ height: 24, fontSize: '0.72rem', fontWeight: active ? 700 : 500 }}
                                     />
@@ -414,14 +417,14 @@ export function InspectorPage({ snapshot, target, onNotify }: InspectorPageProps
                         {/* Compact Secondary Filters + Controls */}
                         <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
                             <FormControl size="small" sx={{ minWidth: 130 }}>
-                                <InputLabel sx={{ fontSize: '0.78rem' }}>Group</InputLabel>
+                                <InputLabel sx={{ fontSize: '0.78rem' }}>{t('batches.col.group')}</InputLabel>
                                 <Select
-                                    label="Group"
+                                    label={t('batches.col.group')}
                                     value={groupFilter}
                                     onChange={(e) => setGroupFilter(String(e.target.value))}
                                     sx={{ height: 30, fontSize: '0.76rem' }}
                                 >
-                                    <MenuItem value="">All Groups</MenuItem>
+                                    <MenuItem value="">{t('inspector.allGroups')}</MenuItem>
                                     {availableGroups.map((g) => (
                                         <MenuItem key={g} value={g}>
                                             {g}
@@ -438,11 +441,11 @@ export function InspectorPage({ snapshot, target, onNotify }: InspectorPageProps
                                     onChange={(e) => setSopFilter(String(e.target.value))}
                                     sx={{ height: 30, fontSize: '0.76rem' }}
                                 >
-                                    <MenuItem value="">All SOP Items</MenuItem>
-                                    <MenuItem value="unclassified">Unclassified</MenuItem>
+                                    <MenuItem value="">{t('inspector.allCategories')}</MenuItem>
+                                    <MenuItem value="unclassified">{t('inspector.unclassified')}</MenuItem>
                                     {SOP_CATEGORY_OPTIONS.map((opt) => (
                                         <MenuItem key={opt.id} value={opt.id}>
-                                            {opt.shortLabel}
+                                            {sopLabel(opt.id)}
                                             {opt.minExpectedCount > 0 ? ` (${opt.minExpectedCount})` : ''}
                                         </MenuItem>
                                     ))}
@@ -451,7 +454,7 @@ export function InspectorPage({ snapshot, target, onNotify }: InspectorPageProps
 
                             <TextField
                                 size="small"
-                                placeholder="Search…"
+                                placeholder={t('inspector.searchPlaceholder')}
                                 value={searchText}
                                 onChange={(e) => setSearchText(e.target.value)}
                                 sx={{ width: 165, '& .MuiInputBase-root': { height: 30, fontSize: '0.76rem' } }}
@@ -483,7 +486,7 @@ export function InspectorPage({ snapshot, target, onNotify }: InspectorPageProps
                                 onClick={() => setTesterOpen(true)}
                                 sx={{ height: 30, fontSize: '0.72rem', whiteSpace: 'nowrap' }}
                             >
-                                Test Local
+                                {t('inspector.testLocal')}
                             </Button>
 
                             <Tooltip title={queueOpen ? 'Hide queue strip' : 'Show queue strip'}>

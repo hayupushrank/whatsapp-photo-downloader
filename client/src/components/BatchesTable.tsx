@@ -63,6 +63,7 @@ import VerifiedOutlinedIcon from '@mui/icons-material/VerifiedOutlined';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import { fetchBatchDetail, getBatchPhotoUrl } from '../api';
 import { getSopCategoryShortLabel } from '../constants/defaults';
+import { useI18n } from '../i18n/I18nContext';
 import { MONO_FONT } from '../theme';
 import { formatDateRange } from '../utils/formatters';
 import { getBatchStatusChip, getValidationStatusChip } from '../utils/statusBadges';
@@ -317,6 +318,7 @@ export function BatchesTable({
     initialSearch,
     filterNonce = 0,
 }: BatchesTableProps) {
+    const { t } = useI18n();
     const [sorting, setSorting] = useState<SortingState>([
         { id: 'lastTimestamp', desc: true },
     ]);
@@ -386,7 +388,7 @@ export function BatchesTable({
                 ),
             }),
             columnHelper.accessor('folderName', {
-                header: 'Folder Name',
+                header: t('batches.col.folder'),
                 cell: (info) => (
                     <Typography
                         variant="body2"
@@ -398,7 +400,7 @@ export function BatchesTable({
             }),
             columnHelper.accessor((row) => row.groupName || '—', {
                 id: 'groupName',
-                header: 'Group',
+                header: t('batches.col.group'),
                 cell: (info) =>
                     info.getValue() === '—' ? (
                         <Typography variant="body2" color="text.secondary">
@@ -414,11 +416,11 @@ export function BatchesTable({
                     ),
             }),
             columnHelper.accessor('sender', {
-                header: 'Sender',
+                header: t('batches.col.sender'),
                 cell: (info) => <Typography variant="body2">{info.getValue()}</Typography>,
             }),
             columnHelper.accessor('photoCount', {
-                header: 'Photos',
+                header: t('batches.col.photos'),
                 cell: ({ row }) => {
                     const total = row.original.photoCount;
                     const val = row.original.validatedCount || 0;
@@ -443,7 +445,7 @@ export function BatchesTable({
                 },
             }),
             columnHelper.accessor('lastTimestamp', {
-                header: 'Date Range',
+                header: t('batches.col.dateRange'),
                 cell: ({ row }) => (
                     <Typography
                         variant="body2"
@@ -455,7 +457,7 @@ export function BatchesTable({
                 ),
             }),
             columnHelper.accessor('status', {
-                header: 'Status',
+                header: t('batches.col.status'),
                 cell: (info) => (
                     <Chip
                         label={info.getValue()}
@@ -467,7 +469,7 @@ export function BatchesTable({
             }),
             columnHelper.display({
                 id: 'actions',
-                header: 'Actions',
+                header: t('batches.col.actions'),
                 cell: ({ row }) => (
                     <Stack direction="row" spacing={0.25} justifyContent="flex-end" alignItems="center">
                         <Tooltip title={`Open ${row.original.folderName}`}>
@@ -530,7 +532,7 @@ export function BatchesTable({
                 ),
             }),
         ],
-        [onOpenBatchFolder, onOpenSheetsExport, onValidateBatch, validating]
+        [onOpenBatchFolder, onOpenSheetsExport, onValidateBatch, t, validating]
     );
 
     const table = useReactTable({
@@ -576,17 +578,17 @@ export function BatchesTable({
             >
                 <Box>
                     <Typography variant="h6" fontWeight={700} fontSize="1.05rem">
-                        1. Downloads (Raw Batch Folders)
+                        {t('batches.title')}
                     </Typography>
                     <Typography variant="caption" color="text.secondary">
-                        Expand any folder to preview photos, or click any photo to open Inspect &amp; Validate
+                        {t('batches.subtitle')}
                     </Typography>
                 </Box>
 
                 <Stack direction="row" spacing={1.25} alignItems="center" flexWrap="wrap" useFlexGap>
                     <TextField
                         size="small"
-                        placeholder="Search folder or sender…"
+                        placeholder={t('batches.searchPlaceholder')}
                         value={globalFilter}
                         onChange={(e) => {
                             setGlobalFilter(e.target.value);
@@ -605,17 +607,17 @@ export function BatchesTable({
                     />
 
                     <FormControl size="small" sx={{ minWidth: 165 }}>
-                        <InputLabel id="batch-group-filter-label">Group</InputLabel>
+                        <InputLabel id="batch-group-filter-label">{t('batches.col.group')}</InputLabel>
                         <Select
                             labelId="batch-group-filter-label"
-                            label="Group"
+                            label={t('batches.col.group')}
                             value={groupFilter}
                             onChange={(e) => {
                                 setGroupFilter(e.target.value);
                                 setPagination((p) => ({ ...p, pageIndex: 0 }));
                             }}
                         >
-                            <MenuItem value="all">All groups</MenuItem>
+                            <MenuItem value="all">{t('batches.allGroups')}</MenuItem>
                             {availableGroups.map((g) => (
                                 <MenuItem key={g} value={g}>
                                     {g}
@@ -661,7 +663,7 @@ export function BatchesTable({
                                 }
                                 sx={{ whiteSpace: 'nowrap', height: 40 }}
                             >
-                                Export to Sheets
+                                {t('batches.exportSheets')}
                             </Button>
                         </span>
                     </Tooltip>
@@ -682,7 +684,7 @@ export function BatchesTable({
                                 onClick={() => void onSyncDisk()}
                                 sx={{ whiteSpace: 'nowrap', height: 40 }}
                             >
-                                {syncingDisk ? 'Syncing…' : 'Sync with Disk'}
+                                {syncingDisk ? t('batches.syncing') : t('batches.syncDisk')}
                             </Button>
                         </span>
                     </Tooltip>
