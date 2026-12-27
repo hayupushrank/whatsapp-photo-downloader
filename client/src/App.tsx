@@ -37,16 +37,18 @@ import { CompactLiveBanner } from './components/CompactLiveBanner';
 import { GroupPickerDialog } from './components/GroupPickerDialog';
 import { LoginGate } from './components/LoginGate';
 import { LogsAndRetryPanel } from './components/LogsAndRetryPanel';
-import { SettingsDrawer } from './components/SettingsDrawer';
 import { SheetsExportDialog } from './components/SheetsExportDialog';
 import { SidebarNav, type NavSection } from './components/SidebarNav';
+import type { SettingsTabId } from './components/settings/SettingsPage';
 import { TopAppBar } from './components/TopAppBar';
 import { ValidatedFoldersPanel } from './components/ValidatedFoldersPanel';
 import { useWatcherStream } from './hooks/useWatcherStream';
 import { buildAppTheme } from './theme';
-import type { BatchSummary, Settings } from './types';
+import type { BatchSummary, InspectorStatusFilter, InspectorTarget, Settings } from './types';
 
 const DashboardPage = lazy(() => import('./components/dashboard/DashboardPage'));
+const InspectorPage = lazy(() => import('./components/inspector/InspectorPage'));
+const SettingsPage = lazy(() => import('./components/settings/SettingsPage'));
 
 const THEME_STORAGE_KEY = 'wa-drive-batcher-theme-mode';
 const SIDEBAR_COLLAPSED_KEY = 'wa-drive-batcher-sidebar-collapsed';
@@ -84,13 +86,19 @@ export function App() {
         search: '',
         nonce: 0,
     });
+    const [inspectorTarget, setInspectorTarget] = useState<InspectorTarget>({
+        nonce: 0,
+    });
+    const [settingsNav, setSettingsNav] = useState<{ tab: SettingsTabId; nonce: number }>({
+        tab: 'groups',
+        nonce: 0,
+    });
 
     const [authState, setAuthState] = useState<{
         checked: boolean;
         authRequired: boolean;
         authenticated: boolean;
     }>({ checked: false, authRequired: false, authenticated: false });
-    const [settingsOpen, setSettingsOpen] = useState(false);
     const [groupPickerOpen, setGroupPickerOpen] = useState(false);
     const [syncingDisk, setSyncingDisk] = useState(false);
     const prevStateRef = useRef<string | null>(null);
@@ -191,6 +199,24 @@ export function App() {
         setActiveSection('validated');
     }, []);
 
+    const handleInspectPhoto = useCallback(
+        (options: { batchId?: string; filename?: string; statusFilter?: InspectorStatusFilter }) => {
+            setInspectorTarget((prev) => ({
+                batchId: options.batchId,
+                filename: options.filename,
+                statusFilter: options.statusFilter,
+                nonce: prev.nonce + 1,
+            }));
+            setActiveSection('inspector');
+        },
+        []
+    );
+
+    const handleOpenSettings = useCallback((tab: SettingsTabId = 'groups') => {
+        setSettingsNav((prev) => ({ tab, nonce: prev.nonce + 1 }));
+        setActiveSection('settings');
+    }, []);
+
     const runAction = useCallback(
         async (
             fn: () => Promise<{ ok?: boolean; message?: string; path?: string; retried?: number; succeeded?: number }>,
@@ -211,7 +237,6 @@ export function App() {
             try {
                 await updateSettings(patch);
                 showToast('Settings saved cleanly.', 'success');
-                setSettingsOpen(false);
             } catch (err: unknown) {
                 showToast(err instanceof Error ? err.message : 'Failed to save settings', 'error');
                 throw err;
@@ -350,7 +375,7 @@ export function App() {
     const pendingValidationCount = useMemo(() => {
         const list = snapshot?.batches ?? [];
         return list.reduce((sum, b) => {
-            const done = (b.validatedCount || 0) + (b.needsReviewCount || 0);
+            const done = (b.validatedCount || 0) + (b.needsReviewCount || 0) + (b.rejectedCount || 0);
             return sum + Math.max(0, (b.photoCount || 0) - done);
         }, 0);
     }, [snapshot?.batches]);
@@ -363,9 +388,32 @@ export function App() {
                 .reduce((sum, f) => sum + f.photoCount, 0),
         [validatedFolders]
     );
+    const rejectedTotal = useMemo(
+        () =>
+            validatedFolders
+                .filter((f) => f.status === 'rejected')
+                .reduce((sum, f) => sum + f.photoCount, 0),
+        [validatedFolders]
+    );
+    const inspectorBadgeCount = needsReviewTotal + rejectedTotal;
 
     const enabledGroupCount = (snapshot?.settings.groups || []).filter((g) => g.enabled).length;
     const needsGroupConfig = Boolean(snapshot && enabledGroupCount === 0 && !snapshot.settings.groupName?.trim());
+
+    const isBackendStale = useMemo(() => {
+        if (!snapshot) return false;
+        const caps = snapshot.runtime.apiCapabilities;
+        if (!Array.isArray(caps) || !caps.includes('factoryReset') || !caps.includes('inspector')) {
+            return true;
+        }
+        const serverBootMs = snapshot.runtime.startedAt ? Date.parse(snapshot.runtime.startedAt) : NaN;
+        const clientBuildMs = typeof __CLIENT_BUILD_TIME__ === 'string' ? Date.parse(__CLIENT_BUILD_TIME__) : NaN;
+        if (Number.isFinite(serverBootMs) && Number.isFinite(clientBuildMs)) {
+            // Allow 10s grace for dev builds/clock skew
+            return serverBootMs + 10000 < clientBuildMs;
+        }
+        return false;
+    }, [snapshot]);
 
     return (
         <ThemeProvider theme={theme}>
@@ -384,7 +432,6 @@ export function App() {
                         mode={mode}
                         onToggleTheme={handleToggleTheme}
                         onToggleMobileNav={() => setMobileNavOpen((prev) => !prev)}
-                        onOpenSettings={() => setSettingsOpen(true)}
                         onOpenGroupPicker={() => setGroupPickerOpen(true)}
                         onStart={handleStart}
                         onPause={() => void runAction(pauseWatcher, 'Pause requested.')}
@@ -395,7 +442,6 @@ export function App() {
                             )
                         }
                         onRescan={() => void runAction(rescanHistory, 'Full history rescan started.')}
-                        onRetryAll={() => void runAction(() => retryFailed(), 'Retry started.')}
                         onOpenFolder={() => void runAction(() => openOutputFolder(), 'Opened output folder.')}
                         authRequired={authState.authRequired}
                         onLogout={handleLogout}
@@ -409,17 +455,79 @@ export function App() {
                             batchesCount={snapshot?.batches.length ?? 0}
                             validatedFoldersCount={validatedFolders.length}
                             needsReviewCount={needsReviewTotal}
+                            inspectorBadgeCount={inspectorBadgeCount}
                             retryCount={snapshot?.retryQueue.length ?? 0}
                             needsGroupConfig={needsGroupConfig}
                             onSelectSection={setActiveSection}
                             onToggleCollapse={handleToggleSidebar}
                             onCloseMobile={() => setMobileNavOpen(false)}
-                            onOpenSettings={() => setSettingsOpen(true)}
                         />
 
-                        <Box component="main" sx={{ flex: 1, minWidth: 0 }}>
-                            <Container maxWidth={false} sx={{ maxWidth: 1600, py: 2.5 }}>
-                                <Stack spacing={2.25}>
+                        <Box
+                            component="main"
+                            sx={{
+                                flex: 1,
+                                minWidth: 0,
+                                ...(activeSection === 'inspector' || activeSection === 'logs'
+                                    ? {
+                                          height: { md: 'calc(100vh - 64px)' },
+                                          overflow: { md: 'hidden' },
+                                          display: 'flex',
+                                          flexDirection: 'column',
+                                      }
+                                    : {}),
+                            }}
+                        >
+                            <Container
+                                maxWidth={false}
+                                sx={{
+                                    maxWidth:
+                                        activeSection === 'logs'
+                                            ? '100%'
+                                            : activeSection === 'inspector'
+                                              ? 1720
+                                              : 1600,
+                                    px: activeSection === 'logs' ? { xs: 1, sm: 1.5 } : undefined,
+                                    py:
+                                        activeSection === 'logs'
+                                            ? 1
+                                            : activeSection === 'inspector'
+                                              ? 1.25
+                                              : 2.5,
+                                    ...(activeSection === 'inspector' || activeSection === 'logs'
+                                        ? {
+                                              flex: 1,
+                                              minHeight: 0,
+                                              display: 'flex',
+                                              flexDirection: 'column',
+                                              overflow: { md: 'hidden' },
+                                          }
+                                        : {}),
+                                }}
+                            >
+                                <Stack
+                                    spacing={
+                                        activeSection === 'logs'
+                                            ? 1
+                                            : activeSection === 'inspector'
+                                              ? 1.25
+                                              : 2.25
+                                    }
+                                    sx={
+                                        activeSection === 'inspector' || activeSection === 'logs'
+                                            ? { flex: 1, minHeight: 0, overflow: { md: 'hidden' } }
+                                            : undefined
+                                    }
+                                >
+                                    {isBackendStale && (
+                                        <Alert severity="warning">
+                                            <strong>Backend Server Needs Restart:</strong> The running{' '}
+                                            <code>node server.js</code> process is older than this UI build. Restart{' '}
+                                            <code>npm start</code> (or run <code>npm run dev:server</code>) so new
+                                            API endpoints like Factory Reset and Inspector work properly.
+                                        </Alert>
+                                    )}
+
                                     {activeSection !== 'dashboard' && (
                                         <CompactLiveBanner
                                             snapshot={snapshot}
@@ -434,7 +542,7 @@ export function App() {
                                                 <Paper sx={{ p: 6, textAlign: 'center' }}>
                                                     <CircularProgress size={28} />
                                                     <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
-                                                        Loading analytics dashboard…
+                                                        Loading analytics overview…
                                                     </Typography>
                                                 </Paper>
                                             }
@@ -442,8 +550,13 @@ export function App() {
                                             <DashboardPage
                                                 snapshot={snapshot}
                                                 onOpenGroupPicker={() => setGroupPickerOpen(true)}
+                                                onStartWatcher={handleStart}
                                                 onDrillToBatches={handleDrillToBatches}
+                                                onDrillToInspector={() => setActiveSection('inspector')}
                                                 onDrillToValidated={handleDrillToValidated}
+                                                onOpenSheetsExport={() =>
+                                                    handleOpenSheetsExport({ batch: null, filteredBatchIds: [] })
+                                                }
                                             />
                                         </Suspense>
                                     )}
@@ -458,6 +571,9 @@ export function App() {
                                             onValidateBatch={(batch) =>
                                                 handleValidatePhotos({ batchIds: [batch.batchId] })
                                             }
+                                            onInspectPhoto={(photo) => handleInspectPhoto(photo)}
+                                            onStartWatcher={handleStart}
+                                            onOpenSettings={() => handleOpenSettings('groups')}
                                             validating={Boolean(snapshot?.runtime.validation?.running)}
                                             syncingDisk={syncingDisk}
                                             initialGroupFilter={batchDrill.group}
@@ -477,10 +593,29 @@ export function App() {
                                             }
                                             onStopValidation={handleStopValidation}
                                             onOpenValidatedFolder={handleOpenValidatedFolder}
-                                            onNotify={showToast}
+                                            onInspectPhoto={(photo) => handleInspectPhoto(photo)}
                                             initialSearch={validatedDrill.search}
                                             filterNonce={validatedDrill.nonce}
                                         />
+                                    )}
+
+                                    {activeSection === 'inspector' && (
+                                        <Suspense
+                                            fallback={
+                                                <Paper sx={{ p: 6, textAlign: 'center' }}>
+                                                    <CircularProgress size={28} />
+                                                    <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
+                                                        Loading Photo Inspector…
+                                                    </Typography>
+                                                </Paper>
+                                            }
+                                        >
+                                            <InspectorPage
+                                                snapshot={snapshot}
+                                                target={inspectorTarget}
+                                                onNotify={showToast}
+                                            />
+                                        </Suspense>
                                     )}
 
                                     {activeSection === 'logs' && (
@@ -488,12 +623,35 @@ export function App() {
                                             logs={logs}
                                             retryQueue={snapshot?.retryQueue ?? []}
                                             isRetrying={snapshot?.runtime.isRetrying ?? false}
+                                            streamHealth={streamHealth}
                                             onRetryOne={handleRetryOne}
                                             onDismissOne={handleDismissOne}
                                             onClearRetryQueue={handleClearRetryQueue}
                                             onClearLogs={handleClearLogs}
                                             onOpenLogFile={handleOpenLogFile}
                                         />
+                                    )}
+
+                                    {activeSection === 'settings' && (
+                                        <Suspense
+                                            fallback={
+                                                <Paper sx={{ p: 6, textAlign: 'center' }}>
+                                                    <CircularProgress size={28} />
+                                                    <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
+                                                        Loading Settings…
+                                                    </Typography>
+                                                </Paper>
+                                            }
+                                        >
+                                            <SettingsPage
+                                                settings={snapshot?.settings ?? null}
+                                                initialTab={settingsNav.tab}
+                                                tabNonce={settingsNav.nonce}
+                                                onSave={handleSaveSettings}
+                                                onOpenGroupPicker={() => setGroupPickerOpen(true)}
+                                                onNotify={showToast}
+                                            />
+                                        </Suspense>
                                     )}
                                 </Stack>
                             </Container>
@@ -507,7 +665,7 @@ export function App() {
                         allBatches={snapshot?.batches ?? []}
                         sheetsSettings={snapshot?.settings.googleSheets ?? null}
                         onClose={() => setSheetsExportDialog((prev) => ({ ...prev, open: false }))}
-                        onOpenSettings={() => setSettingsOpen(true)}
+                        onOpenSettings={() => handleOpenSettings('system')}
                         onNotify={showToast}
                     />
 
@@ -518,15 +676,6 @@ export function App() {
                         discoveredChats={snapshot?.runtime.discoveredChats}
                         existingGroups={snapshot?.settings.groups ?? []}
                         onClose={() => setGroupPickerOpen(false)}
-                        onNotify={showToast}
-                    />
-
-                    <SettingsDrawer
-                        open={settingsOpen}
-                        settings={snapshot?.settings ?? null}
-                        onClose={() => setSettingsOpen(false)}
-                        onSave={handleSaveSettings}
-                        onOpenGroupPicker={() => setGroupPickerOpen(true)}
                         onNotify={showToast}
                     />
 

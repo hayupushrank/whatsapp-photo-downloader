@@ -26,19 +26,26 @@ import { GeographicBarCard } from './GeographicBarCard';
 import { GroupAndSenderCard } from './GroupAndSenderCard';
 import { KpiCardsRow } from './KpiCardsRow';
 import { PipelineDonutsCard } from './PipelineDonutsCard';
+import { WorkflowPipelineBar } from './WorkflowPipelineBar';
 
 interface DashboardPageProps {
     snapshot: WatcherSnapshot | null;
     onOpenGroupPicker: () => void;
+    onStartWatcher: () => void;
     onDrillToBatches: (options?: { group?: string; search?: string }) => void;
+    onDrillToInspector: () => void;
     onDrillToValidated: (search?: string) => void;
+    onOpenSheetsExport: () => void;
 }
 
 export function DashboardPage({
     snapshot,
     onOpenGroupPicker,
+    onStartWatcher,
     onDrillToBatches,
+    onDrillToInspector,
     onDrillToValidated,
+    onOpenSheetsExport,
 }: DashboardPageProps) {
     const [range, setRange] = useState<DashboardRange>('all');
     const [group, setGroup] = useState<string>('');
@@ -88,6 +95,17 @@ export function DashboardPage({
 
     return (
         <Stack spacing={2.25}>
+            {/* 4-Step Operational Workflow Pipeline Bar */}
+            <WorkflowPipelineBar
+                snapshot={snapshot}
+                summary={stats?.summary}
+                onGoToDownloads={() => onDrillToBatches(group ? { group } : undefined)}
+                onGoToInspector={onDrillToInspector}
+                onGoToValidated={() => onDrillToValidated()}
+                onOpenSheetsExport={onOpenSheetsExport}
+                onStartWatcher={onStartWatcher}
+            />
+
             {/* Full Watcher Status, Live Progress Bar & Live QR Card */}
             <StatusProgressCard snapshot={snapshot} onOpenGroupPicker={onOpenGroupPicker} />
 

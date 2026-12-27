@@ -1,15 +1,12 @@
+const fs = require('fs');
+const fsp = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
 
 const { StateStorage } = require('../storage/StateStorage');
 const {
     BatchManager,
-    computeSha256,
-    extractAnchorCode,
-    evaluatePhotoException,
     resolveGroupOutputFolder,
-    resolveExtension,
-    formatPhotoFilename,
 } = require('../services/batcher');
 const { createDriveUploader } = require('../services/driveUploader');
 const {
@@ -17,17 +14,48 @@ const {
     exportPhotosToGoogleSheet,
 } = require('../services/sheetsExporter');
 const {
+    REJECTED_FOLDER_KEY,
     LocalOcrEngine,
     reverseGeocode,
+    copyPhotoToValidatedFolder,
+    movePhotoToRejectedFolder,
 } = require('../services/photoValidator');
+const {
+    NON_SOP_CATEGORY_ID,
+    getSopCategoryById,
+} = require('../services/sopCriteria');
+const { SopPhotoClassifier } = require('../services/sopVisionClassifier');
 const { WhatsAppExtractor } = require('../whatsapp/WhatsAppExtractor');
-const { randomBetween, interruptibleSleep } = require('../whatsapp/parsers');
 const {
     createInitialValidationProgress,
+    rewriteValidatedFolders,
     validatePhotos,
     cancelValidation,
     manualValidatePhoto,
 } = require('./validationRunner');
+const {
+    rescueRejectedPhotoIfNeeded,
+    reanalyzeSinglePhoto,
+    applyPhotoInspectionDecision,
+    bulkInspectPhotos,
+    testLocalPhotoBuffer,
+} = require('./inspectorRunner');
+const {
+    getFactoryResetPreview,
+    executeFactoryReset,
+} = require('./factoryResetRunner');
+const {
+    createInitialProgress,
+    downloadPhotoQueue,
+    runHistoryScanAndDownload,
+    runWatcherLoop,
+} = require('./historyScanner');
+const {
+    getMessageKey,
+    saveExtractedPhoto,
+    processSinglePhotoMessage,
+} = require('./mediaProcessor');
+const { retryFailed } = require('./retryRunner');
 const {
     getDefaultPaths,
     isHeadlessMode,
@@ -38,38 +66,27 @@ const {
 const HOST = resolveBindHost();
 const PORT = Number(process.env.PORT) || 3000;
 
-function createInitialProgress() {
-    return {
-        phase: 'idle', // 'idle' | 'scanning' | 'downloading' | 'monitoring'
-        currentGroup: null,
-        groupIndex: 0,
-        totalGroups: 0,
-        scannedTotal: 0,
-        alreadyDownloaded: 0,
-        totalToDownload: 0,
-        completed: 0,
-        savedCount: 0,
-        duplicateCount: 0,
-        failedCount: 0,
-        percent: 0,
-        scrollSteps: 0,
-        currentLabel: '',
-    };
-}
-
 /**
  * Coordinates the WhatsApp Web watcher loop, slow-pacing delays,
  * batch clustering, dup_ duplicate tagging, full-history scanning,
  * progress reporting, validation pipeline, retry queue, and SSE live updates.
  */
 class WatcherController {
-    constructor({ storage, extractorFactory, uploaderFactory, ocrEngine, geocodeFn } = {}) {
+    constructor({ storage, extractorFactory, uploaderFactory, ocrEngine, geocodeFn, sopClassifier } = {}) {
         this.storage = storage || new StateStorage();
         this.batcher = new BatchManager(this.storage);
         this.uploaderFactory = uploaderFactory || createDriveUploader;
         this.ocrEngine = ocrEngine || new LocalOcrEngine();
         this.geocodeFn = geocodeFn || reverseGeocode;
+        this.sopClassifier =
+            sopClassifier ||
+            new SopPhotoClassifier({
+                storage: this.storage,
+                ocrEngine: this.ocrEngine,
+                logFn: (lvl, msg) => this.emitLog(lvl, msg, null, { module: 'ocr' }),
+            });
 
+        this.startedAt = new Date().toISOString();
         this.state = 'Idle'; // Idle | Starting | Waiting for QR | Selecting Groups | Running | Pausing | Paused | Stopping | Error
         this.statusDetail = 'Ready to start';
         this.qrDataUrl = null;
@@ -101,6 +118,7 @@ class WatcherController {
         this._sseClients = new Set();
         this._diskSyncTimer = null;
         this._isReconcilingDisk = false;
+        this._onShutdownRequest = null;
 
         const makeExtractor =
             extractorFactory ||
@@ -138,6 +156,9 @@ class WatcherController {
 
     async init() {
         await this.storage.init();
+        if (this.sopClassifier) {
+            this.sopClassifier.syncTrainedSamplesFromStorage();
+        }
         // Recover any stale 'Saving' batches left over from a previous interrupted run before reconciling
         for (const batch of this.storage.getBatches()) {
             if (batch.status === 'Saving') {
@@ -351,6 +372,262 @@ class WatcherController {
         return manualValidatePhoto(this, options);
     }
 
+    getInspectorPhotos(filters = {}) {
+        return this.storage.getInspectorPhotos(filters);
+    }
+
+    reanalyzeSinglePhoto(options) {
+        return reanalyzeSinglePhoto(this, options);
+    }
+
+    applyPhotoInspectionDecision(options) {
+        return applyPhotoInspectionDecision(this, options);
+    }
+
+    bulkInspectPhotos(options) {
+        return bulkInspectPhotos(this, options);
+    }
+
+    testLocalPhotoBuffer(options) {
+        return testLocalPhotoBuffer(this, options);
+    }
+
+    getFactoryResetPreview() {
+        return getFactoryResetPreview(this);
+    }
+
+    factoryReset() {
+        return executeFactoryReset(this);
+    }
+
+    async openAppBrowserTab(appUrl, { onBrowserClosed = null } = {}) {
+        if (!this.extractor || typeof this.extractor.openAppTab !== 'function') {
+            return { opened: false };
+        }
+        const settings = this.storage.getSettings();
+        return this.extractor.openAppTab(appUrl, {
+            browserChannel: settings.browserChannel,
+            onBrowserClosed,
+        });
+    }
+
+    async closeBrowserCompletely() {
+        if (this.extractor && typeof this.extractor.close === 'function') {
+            await this.extractor.close({ closeContext: true }).catch(() => {});
+        }
+    }
+
+    requestAppShutdown() {
+        if (typeof this._onShutdownRequest === 'function') {
+            this._onShutdownRequest();
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Label or correct a photo's SOP category (01..14 or non_sop), rescue from rejected/
+     * or quarantine to rejected/ as needed, and retrain local CLIP prototypes immediately.
+     */
+    async labelPhotoSop({ batchId, filename, categoryId, trainModel = true }) {
+        const batch = this.storage.getBatchById(batchId);
+        if (!batch) {
+            throw new Error('Batch not found.');
+        }
+        const photo = Array.isArray(batch.photos)
+            ? batch.photos.find((p) => p.filename === filename)
+            : null;
+        if (!photo) {
+            throw new Error('Photo not found in batch.');
+        }
+
+        const loc = this.storage.resolveBatchDirectory(batch);
+        const currentFilePath =
+            photo.filePath && fs.existsSync(photo.filePath)
+                ? photo.filePath
+                : loc
+                  ? path.join(loc.batchDir, photo.filename)
+                  : null;
+        if (!currentFilePath || !fs.existsSync(currentFilePath)) {
+            throw new Error(`Photo file not found on disk: ${photo.filename}`);
+        }
+
+        const rejectedRootDir = this.storage.resolveRejectedRootDir();
+        let nextFilePath = currentFilePath;
+        let rescued = false;
+        let quarantined = false;
+
+        if (categoryId !== NON_SOP_CATEGORY_ID && photo.validationStatus === 'rejected' && loc) {
+            const rescue = await rescueRejectedPhotoIfNeeded(this.storage, batch, photo, currentFilePath);
+            nextFilePath = rescue.filePath;
+            rescued = rescue.rescued;
+            await this.storage.updatePhotoSopLabel({
+                batchId,
+                filename,
+                sopCategory: categoryId,
+                sopConfidence: 1,
+                sopSource: 'manual',
+                sopReason: `Manually rescued and labeled as ${categoryId}`,
+                newValidationStatus: 'pending',
+                newFilePath: nextFilePath,
+                clearRejectedFolder: true,
+            });
+            await rewriteValidatedFolders(
+                this.storage,
+                this.storage.resolveValidatedRootDir(),
+                new Set([REJECTED_FOLDER_KEY]),
+                rejectedRootDir
+            );
+        } else if (categoryId === NON_SOP_CATEGORY_ID && photo.validationStatus !== 'rejected') {
+            const moveRes = await movePhotoToRejectedFolder({
+                sourcePath: currentFilePath,
+                rejectedRootDir,
+                batchFolderName: batch.folderName,
+                preferredFilename: photo.filename,
+                sha256: photo.sha256,
+            });
+            nextFilePath = moveRes.rejectedFilePath;
+            quarantined = true;
+            await this.storage.savePhotoValidationResult({
+                batchId,
+                filename,
+                validationStatus: 'rejected',
+                validatedAt: new Date().toISOString(),
+                validatedFolder: REJECTED_FOLDER_KEY,
+                validatedFilePath: moveRes.rejectedFilePath,
+                newFilePath: moveRes.rejectedFilePath,
+                validationSource: 'manual-sop-reject',
+                validationError: 'Manually marked as non-SOP photo.',
+                sopCategory: NON_SOP_CATEGORY_ID,
+                sopConfidence: 1,
+                sopSource: 'manual',
+                sopReason: 'Manually rejected as non-SOP',
+            });
+            await rewriteValidatedFolders(
+                this.storage,
+                this.storage.resolveValidatedRootDir(),
+                new Set([REJECTED_FOLDER_KEY]),
+                rejectedRootDir
+            );
+        } else {
+            await this.storage.updatePhotoSopLabel({
+                batchId,
+                filename,
+                sopCategory: categoryId,
+                sopConfidence: 1,
+                sopSource: 'manual',
+                sopReason: `Manually labeled as ${categoryId}`,
+            });
+
+            // If this photo is already validated, auto-rename its file inside validated/<folder>/ to match the new SOP category
+            if (
+                photo.validationStatus === 'validated' &&
+                photo.validatedFolder &&
+                photo.validatedFolder !== REJECTED_FOLDER_KEY
+            ) {
+                const validatedRootDir = this.storage.resolveValidatedRootDir();
+                const copyRes = await copyPhotoToValidatedFolder({
+                    sourcePath: nextFilePath,
+                    validatedRootDir,
+                    folderName: photo.validatedFolder,
+                    preferredFilename: photo.filename,
+                    sha256: photo.sha256,
+                    sopCategory: categoryId,
+                    isDuplicate: Boolean(photo.isDuplicate),
+                    existingValidatedFilePath: photo.validatedFilePath || null,
+                });
+                await this.storage.savePhotoValidationResult({
+                    batchId,
+                    filename,
+                    validationStatus: 'validated',
+                    validatedAt: photo.validatedAt || new Date().toISOString(),
+                    validatedFolder: photo.validatedFolder,
+                    validatedFilePath: copyRes.validatedFilePath,
+                    photoLat: photo.photoLat,
+                    photoLng: photo.photoLng,
+                    photoAccuracyM: photo.photoAccuracyM,
+                    photoCapturedAt: photo.photoCapturedAt,
+                    district: photo.district || '',
+                    village: photo.village || '',
+                    regency: photo.regency || '',
+                    province: photo.province || '',
+                    validationSource: photo.validationSource || 'manual',
+                    validationError: null,
+                });
+                await rewriteValidatedFolders(
+                    this.storage,
+                    validatedRootDir,
+                    new Set([photo.validatedFolder]),
+                    rejectedRootDir
+                );
+            }
+        }
+
+        let trainingResult = null;
+        if (trainModel && this.sopClassifier) {
+            try {
+                const imgBuf = await fsp.readFile(nextFilePath);
+                trainingResult = await this.sopClassifier.addTrainingSampleFromBuffer({
+                    imageBuffer: imgBuf,
+                    categoryId,
+                    source: 'manual',
+                    sampleRef: `${batch.folderName}/${filename}`,
+                });
+            } catch (trainErr) {
+                this.emitLog(
+                    'warn',
+                    `Saved label for ${filename}, but local model training skipped: ${trainErr.message}`,
+                    null,
+                    { module: 'ocr' }
+                );
+            }
+        }
+
+        const catSpec = getSopCategoryById(categoryId);
+        const labelDisplay = catSpec ? catSpec.shortLabel : 'Non-SOP';
+        this.emitLog(
+            'success',
+            rescued
+                ? `Rescued ${filename} from rejected/ -> ${labelDisplay}${trainingResult ? ' & updated local vision model' : ''}.`
+                : quarantined
+                  ? `Moved ${filename} to rejected/ (Non-SOP)${trainingResult ? ' & updated local vision model' : ''}.`
+                  : `Labeled ${filename} as ${labelDisplay}${trainingResult ? ' & updated local vision model' : ''}.`,
+            null,
+            { module: 'ocr' }
+        );
+        this.broadcastState();
+
+        return {
+            ok: true,
+            batchId,
+            filename,
+            categoryId,
+            rescued,
+            quarantined,
+            trained: Boolean(trainingResult),
+            modelStatus: this.sopClassifier ? this.sopClassifier.getModelStatus() : null,
+            message: rescued
+                ? `Rescued ${filename} and labeled as ${labelDisplay}.`
+                : `Labeled ${filename} as ${labelDisplay}.`,
+        };
+    }
+
+    async trainSopFromFolder(folderPath) {
+        const res = await this.sopClassifier.trainFromDirectory(folderPath);
+        this.emitLog(
+            'success',
+            `Trained local SOP vision model from folder: imported ${res.importedCount} sample(s) across ${res.trainedCategories} category(ies).`,
+            null,
+            { module: 'ocr' }
+        );
+        this.broadcastState();
+        return {
+            ...res,
+            modelStatus: this.sopClassifier.getModelStatus(),
+            message: `Imported ${res.importedCount} training photo(s) across ${res.trainedCategories} category(ies).`,
+        };
+    }
+
     _ensureDiskSyncTimer() {
         if (this._diskSyncTimer || this._sseClients.size === 0) return;
         this._diskSyncTimer = setInterval(() => {
@@ -397,6 +674,8 @@ class WatcherController {
                 host: HOST,
                 port: PORT,
                 platform: process.platform,
+                startedAt: this.startedAt,
+                apiCapabilities: ['inspector', 'factoryReset', 'sop'],
             },
             ...snapshot,
         };
@@ -413,6 +692,18 @@ class WatcherController {
         if (this._sseClients.size === 0) {
             this._stopDiskSyncTimer();
         }
+    }
+
+    closeAllSseClients() {
+        this._stopDiskSyncTimer();
+        for (const client of this._sseClients) {
+            try {
+                client.end();
+            } catch {
+                // Ignore already-closed stream
+            }
+        }
+        this._sseClients.clear();
     }
 
     _sendSseEvent(res, eventName, data) {
@@ -900,10 +1191,7 @@ class WatcherController {
     }
 
     _getMessageKey(msg) {
-        if (msg && msg.messageId) return String(msg.messageId);
-        return `fallback:${msg?.sender || 'UnknownSender'}|${msg?.timestamp || ''}|${String(
-            msg?.caption || ''
-        ).slice(0, 40)}`;
+        return getMessageKey(msg);
     }
 
     async _waitIfPaused() {
@@ -924,977 +1212,28 @@ class WatcherController {
         return false;
     }
 
-    async _runWatcherLoop(runToken = this._activeRunToken) {
-        const isStale = () => runToken !== this._activeRunToken;
-        const shouldInterrupt = () => this.stopRequested || this.pauseRequested || isStale();
-
-        try {
-            const initialSettings = this.storage.getSettings();
-            await this.extractor.launch({
-                shouldInterrupt: () => this.stopRequested || isStale(),
-                browserChannel: initialSettings.browserChannel,
-            });
-            if (this.stopRequested || isStale()) return;
-
-            const loggedIn = await this.extractor.waitForLogin(() => this.stopRequested || isStale());
-            if (!loggedIn || this.stopRequested || isStale()) return;
-
-            this.state = 'Running';
-            this.statusDetail = 'WhatsApp Web connected — starting group rotation...';
-            this.broadcastState();
-
-            while (!this.stopRequested) {
-                if (await this._waitIfPaused()) break;
-
-                await this.reconcileWithDisk({ silent: false });
-                const currentSettings = this.storage.getSettings();
-                const enabledGroups = this.storage.getEnabledGroups();
-                if (enabledGroups.length === 0) {
-                    this.statusDetail = 'No enabled WhatsApp groups configured in Settings.';
-                    this.broadcastState();
-                    await interruptibleSleep(currentSettings.pollIntervalMs, shouldInterrupt);
-                    continue;
-                }
-
-                if (this.rescanRequested) {
-                    this._historyDoneGroups.clear();
-                    this.rescanRequested = false;
-                }
-
-                for (let gIdx = 0; gIdx < enabledGroups.length; gIdx += 1) {
-                    if (this.stopRequested) break;
-                    if (await this._waitIfPaused()) break;
-
-                    const group = enabledGroups[gIdx];
-                    const groupKey = group.name.trim().toLowerCase();
-                    const groupOutputRoot = resolveGroupOutputFolder(group, currentSettings.driveSyncFolder);
-                    const uploader = this.uploaderFactory({
-                        ...currentSettings,
-                        driveSyncFolder: groupOutputRoot,
-                    });
-
-                    this.progress.currentGroup = group.name;
-                    this.progress.groupIndex = gIdx + 1;
-                    this.progress.totalGroups = enabledGroups.length;
-
-                    await this.extractor.openGroup(group.name, shouldInterrupt);
-                    if (this.stopRequested || this.pauseRequested) break;
-
-                    // PASS 1 (per group): Full History Scan -> Count -> Download All
-                    if (!this._historyDoneGroups.has(groupKey)) {
-                        const completed = await this._runHistoryScanAndDownload(
-                            uploader,
-                            currentSettings,
-                            shouldInterrupt,
-                            {
-                                groupName: group.name,
-                                outputRoot: groupOutputRoot,
-                                groupIndex: gIdx + 1,
-                                totalGroups: enabledGroups.length,
-                            }
-                        );
-                        if (this.stopRequested || this.pauseRequested) break;
-
-                        if (completed) {
-                            this._historyDoneGroups.add(groupKey);
-                            await this.extractor.scrollToBottom();
-                        }
-                    } else {
-                        // PASS 2+: Gentle monitoring at the bottom for newly arrived photos & albums
-                        const visible = await this.extractor.scanVisiblePhotoMessages(currentSettings.mediaFilters);
-                        const pendingNew = [];
-                        for (const msg of visible) {
-                            if (msg.kind === 'album') {
-                                const albumKey = msg.albumId || msg.messageId;
-                                if (!this.storage.isAlbumCompleted(albumKey)) {
-                                    const est = Math.max(1, Number(msg.estimatedCount) || 1);
-                                    const doneSoFar = Math.min(est, this.storage.countProcessedForAlbum(albumKey));
-                                    pendingNew.push({
-                                        ...msg,
-                                        estimatedRemaining: Math.max(1, est - doneSoFar),
-                                    });
-                                }
-                            } else if (!this.storage.hasProcessedMessage(this._getMessageKey(msg))) {
-                                pendingNew.push({ ...msg, estimatedRemaining: 1 });
-                            }
-                        }
-
-                        if (pendingNew.length > 0) {
-                            const estNewPhotos = pendingNew.reduce(
-                                (sum, item) => sum + Math.max(1, Number(item.estimatedRemaining || 1)),
-                                0
-                            );
-                            this.emitLog(
-                                'info',
-                                `[${group.name}] Found ~${estNewPhotos} new undownloaded photo(s). Starting download...`
-                            );
-                            await this._downloadPhotoQueue(pendingNew, uploader, currentSettings, {
-                                groupName: group.name,
-                                outputRoot: groupOutputRoot,
-                                groupIndex: gIdx + 1,
-                                totalGroups: enabledGroups.length,
-                                scannedTotal: visible.reduce(
-                                    (sum, m) =>
-                                        sum + (m.kind === 'album' ? Math.max(1, Number(m.estimatedCount) || 1) : 1),
-                                    0
-                                ),
-                                alreadyDownloaded: 0,
-                                preferredDirection: 'down',
-                            });
-                            if (this.stopRequested) break;
-
-                            this.progress = {
-                                ...this.progress,
-                                phase: 'monitoring',
-                                currentGroup: group.name,
-                                groupIndex: gIdx + 1,
-                                totalGroups: enabledGroups.length,
-                                percent: 100,
-                                currentLabel: `[${group.name}] Synced ${this.progress.completed}/${this.progress.totalToDownload} new photo(s) · Monitoring`,
-                            };
-                        }
-                    }
-
-                    // Brief human-like delay before switching to the next group
-                    if (gIdx < enabledGroups.length - 1 && !this.stopRequested && !this.pauseRequested) {
-                        const switchWait = randomBetween(
-                            currentSettings.scrollDelayMinMs,
-                            currentSettings.scrollDelayMaxMs
-                        );
-                        this.statusDetail = `Finished pass on "${group.name}" — switching to next group in ${switchWait} ms...`;
-                        this.broadcastState();
-                        await interruptibleSleep(switchWait, shouldInterrupt);
-                    }
-                }
-
-                if (this.stopRequested || this.pauseRequested) continue;
-
-                this.currentBatch = null;
-                const groupSummary =
-                    enabledGroups.length === 1
-                        ? `"${enabledGroups[0].name}"`
-                        : `${enabledGroups.length} groups`;
-                this.statusDetail = `Monitoring ${groupSummary} — next check in ${Math.round(
-                    currentSettings.pollIntervalMs / 1000
-                )}s`;
-                this.broadcastState();
-                await this.storage.flush();
-
-                await interruptibleSleep(
-                    currentSettings.pollIntervalMs,
-                    () => this.stopRequested || this.pauseRequested || this.rescanRequested
-                );
-            }
-        } catch (err) {
-            if (isStale()) return;
-            this.state = 'Error';
-            this.statusDetail = err.message;
-            this.emitLog('error', `Watcher stopped due to error: ${err.message}`);
-            await this.storage.flush();
-            this.broadcastState();
-        } finally {
-            if (isStale()) return;
-            this.currentBatch = null;
-            if (this.stopRequested) {
-                await this.storage.flush();
-                await this.extractor.close();
-                this.qrDataUrl = null;
-                this.qrUpdatedAt = null;
-                this.progress = createInitialProgress();
-                this.state = 'Idle';
-                this.statusDetail = 'Stopped cleanly';
-                this.broadcastState();
-            }
-        }
+    _runWatcherLoop(runToken = this._activeRunToken) {
+        return runWatcherLoop(this, runToken);
     }
 
-    /**
-     * Phase 1: Scan all photos from previous history to the latest and count undownloaded items.
-     * Phase 2: Download all undownloaded photos chronologically (oldest -> latest) with live progress.
-     */
-    async _runHistoryScanAndDownload(uploader, settings, shouldInterrupt, groupCtx = {}) {
-        const groupName = groupCtx.groupName || settings.groupName || '';
-        const outputRoot =
-            groupCtx.outputRoot ||
-            (uploader && typeof uploader.getOutputPath === 'function'
-                ? uploader.getOutputPath()
-                : settings.driveSyncFolder);
-        const groupIndex = groupCtx.groupIndex || 1;
-        const totalGroups = groupCtx.totalGroups || 1;
-        const maxSteps =
-            settings.scanFullHistory !== false
-                ? 5000
-                : Math.max(1, Number(settings.maxScrollStepsPerPass) || 8);
-
-        this.progress = {
-            ...createInitialProgress(),
-            phase: 'scanning',
-            currentGroup: groupName,
-            groupIndex,
-            totalGroups,
-            currentLabel: `Scanning chat history of "${groupName}" to count undownloaded photos...`,
-        };
-        this.statusDetail = this.progress.currentLabel;
-        this.emitLog(
-            'info',
-            `Scanning group "${groupName}" from previous history to latest to count undownloaded photos...`
-        );
-        this.broadcastState();
-
-        const scanResult = await this.extractor.scanFullGroupHistory({
-            isAlreadyDownloaded: (id) => this.storage.hasProcessedMessage(id),
-            isAlbumCompleted: (albumId) => this.storage.isAlbumCompleted(albumId),
-            getAlbumDownloadedCount: (albumId) => this.storage.countProcessedForAlbum(albumId),
-            mediaFilters: settings.mediaFilters,
-            onProgress: ({ scannedTotal, alreadyDownloaded, pendingCount, scrollSteps }) => {
-                this.progress = {
-                    ...this.progress,
-                    phase: 'scanning',
-                    currentGroup: groupName,
-                    groupIndex,
-                    totalGroups,
-                    scannedTotal,
-                    alreadyDownloaded,
-                    totalToDownload: pendingCount,
-                    scrollSteps,
-                    percent: 0,
-                    currentLabel: `Scanning "${groupName}" (step ${scrollSteps}) — found ${scannedTotal} photo(s): ${pendingCount} not downloaded yet, ${alreadyDownloaded} already saved`,
-                };
-                this.statusDetail = this.progress.currentLabel;
-                this.broadcastState();
-            },
-            shouldInterrupt,
-            scrollDelayMinMs: settings.scrollDelayMinMs,
-            scrollDelayMaxMs: settings.scrollDelayMaxMs,
-            maxSteps,
-        });
-
-        if (scanResult.interrupted || this.stopRequested || this.pauseRequested) {
-            return false;
-        }
-
-        const pendingPhotos = scanResult.pendingPhotos || [];
-        const estimatedPendingTotal =
-            scanResult.estimatedPendingPhotos ??
-            pendingPhotos.reduce(
-                (sum, item) => sum + Math.max(1, Number(item.estimatedRemaining || item.estimatedCount || 1)),
-                0
-            );
-
-        this.emitLog(
-            'info',
-            `History scan complete (${scanResult.scrollSteps} scroll step(s)): ${scanResult.scannedTotal} total photo(s) found — ${estimatedPendingTotal} to download, ${scanResult.alreadyDownloadedCount} already downloaded.`
-        );
-
-        if (pendingPhotos.length === 0) {
-            this.progress = {
-                ...createInitialProgress(),
-                phase: 'monitoring',
-                currentGroup: groupName,
-                groupIndex,
-                totalGroups,
-                scannedTotal: scanResult.scannedTotal,
-                alreadyDownloaded: scanResult.alreadyDownloadedCount,
-                totalToDownload: 0,
-                completed: 0,
-                percent: 100,
-                scrollSteps: scanResult.scrollSteps,
-                currentLabel: `All ${scanResult.scannedTotal} photo(s) in "${groupName}" are already downloaded.`,
-            };
-            this.statusDetail = this.progress.currentLabel;
-            this.broadcastState();
-            return true;
-        }
-
-        await this._downloadPhotoQueue(pendingPhotos, uploader, settings, {
-            groupName,
-            outputRoot,
-            groupIndex,
-            totalGroups,
-            scannedTotal: scanResult.scannedTotal,
-            alreadyDownloaded: scanResult.alreadyDownloadedCount,
-            scrollSteps: scanResult.scrollSteps,
-            preferredDirection: 'down',
-        });
-
-        if (this.stopRequested) return false;
-
-        this.progress = {
-            ...this.progress,
-            phase: 'monitoring',
-            currentGroup: groupName,
-            groupIndex,
-            totalGroups,
-            percent: 100,
-            currentLabel: `History sync complete: ${this.progress.completed}/${this.progress.totalToDownload} processed (${this.progress.savedCount} saved, ${this.progress.duplicateCount} dup_, ${this.progress.failedCount} failed)`,
-        };
-        this.emitLog(
-            'success',
-            `${this.progress.currentLabel}. Now monitoring bottom of chat for new photos.`
-        );
-        this.broadcastState();
-        return true;
+    _runHistoryScanAndDownload(uploader, settings, shouldInterrupt, groupCtx = {}) {
+        return runHistoryScanAndDownload(this, uploader, settings, shouldInterrupt, groupCtx);
     }
 
-    /**
-     * Download a counted queue of photo & album items in chronological order (oldest -> latest),
-     * reconciling hidden +N album totals as albums open, updating `this.progress` after every photo,
-     * and supporting in-place Pause/Resume.
-     */
-    async _downloadPhotoQueue(pendingItems, uploader, settings, meta = {}) {
-        const groupName = meta.groupName || settings.groupName || '';
-        const outputRoot =
-            meta.outputRoot ||
-            (uploader && typeof uploader.getOutputPath === 'function'
-                ? uploader.getOutputPath()
-                : settings.driveSyncFolder);
-        const groupIndex = meta.groupIndex || 1;
-        const totalGroups = meta.totalGroups || 1;
-        const initialTotal = pendingItems.reduce(
-            (sum, item) => sum + Math.max(1, Number(item.estimatedRemaining || item.estimatedCount || 1)),
-            0
-        );
-        const preferredDirection = meta.preferredDirection || 'down';
-        const touchedBatchIds = new Set();
-
-        const recomputePercent = () => {
-            const denom = Math.max(1, this.progress.totalToDownload);
-            this.progress.percent = Math.min(100, Math.round((this.progress.completed / denom) * 100));
-        };
-
-        this.progress = {
-            phase: 'downloading',
-            currentGroup: groupName,
-            groupIndex,
-            totalGroups,
-            scannedTotal: meta.scannedTotal ?? initialTotal,
-            alreadyDownloaded: meta.alreadyDownloaded ?? 0,
-            totalToDownload: initialTotal,
-            completed: 0,
-            savedCount: 0,
-            duplicateCount: 0,
-            failedCount: 0,
-            percent: 0,
-            scrollSteps: meta.scrollSteps ?? 0,
-            currentLabel: `Preparing to download ${initialTotal} photo(s) from "${groupName}" (oldest → latest)...`,
-        };
-        this.statusDetail = this.progress.currentLabel;
-        this.broadcastState();
-
-        for (let idx = 0; idx < pendingItems.length; idx += 1) {
-            if (this.stopRequested) break;
-            if (await this._waitIfPaused()) break;
-
-            const item = pendingItems[idx];
-
-            // Hidden +N Album Extraction
-            if (item.kind === 'album' && typeof this.extractor.extractAlbumPhotos === 'function') {
-                const albumId = item.albumId || item.messageId;
-                const estimatedForAlbum = Math.max(1, Number(item.estimatedRemaining || item.estimatedCount || 1));
-                let albumReconciled = false;
-
-                this.progress.currentLabel = `Opening album from ${item.senderNumber || item.sender || 'UnknownSender'} (~${estimatedForAlbum} photo(s))...`;
-                this.statusDetail = this.progress.currentLabel;
-                this.broadcastState();
-
-                try {
-                    const albumRes = await this.extractor.extractAlbumPhotos(item, {
-                        isItemDownloaded: (itemKey) => this.storage.hasProcessedMessage(itemKey),
-                        preferredDirection,
-                        shouldInterrupt: () => this.stopRequested || this.pauseRequested,
-                        onAlbumOpened: ({ totalPhotos, remainingPhotos, skippedVideos }) => {
-                            if (!albumReconciled) {
-                                albumReconciled = true;
-                                const delta = remainingPhotos - estimatedForAlbum;
-                                this.progress.totalToDownload = Math.max(
-                                    this.progress.completed,
-                                    this.progress.totalToDownload + delta
-                                );
-                                this.progress.scannedTotal = Math.max(
-                                    this.progress.totalToDownload + this.progress.alreadyDownloaded,
-                                    this.progress.scannedTotal + delta
-                                );
-                                recomputePercent();
-                                const videoNote = skippedVideos > 0 ? `, skipped ${skippedVideos} video(s)` : '';
-                                this.emitLog(
-                                    'info',
-                                    `Album opened: ${totalPhotos} photo(s) total (${remainingPhotos} remaining${videoNote}).`
-                                );
-                                this.broadcastState();
-                            }
-                        },
-                        onItemExtracted: async (photoPayload) => {
-                            if (this.stopRequested) return;
-                            if (await this._waitIfPaused()) return;
-
-                            const perPhotoCaption = photoPayload.caption || '';
-                            const perPhotoHasMatch = Boolean(
-                                perPhotoCaption && extractAnchorCode(perPhotoCaption, settings.captionRegex)
-                            );
-                            const effectiveCaption = perPhotoHasMatch
-                                ? perPhotoCaption
-                                : item.caption || perPhotoCaption;
-
-                            const result = await this._saveExtractedPhoto({
-                                msg: {
-                                    messageId: photoPayload.itemKey,
-                                    sender: photoPayload.sender || item.sender,
-                                    senderNumber: photoPayload.senderNumber || item.senderNumber,
-                                    timestamp: photoPayload.timestamp || item.timestamp,
-                                    caption: effectiveCaption,
-                                },
-                                extracted: photoPayload,
-                                uploader,
-                                settings,
-                                groupName,
-                                outputRoot,
-                                albumId,
-                            });
-
-                            if (result.batchId) {
-                                touchedBatchIds.add(result.batchId);
-                            }
-
-                            this.progress.completed += 1;
-                            if (result.ok && result.duplicate) {
-                                this.progress.duplicateCount += 1;
-                            } else if (result.ok && result.saved) {
-                                this.progress.savedCount += 1;
-                            } else if (!result.ok) {
-                                this.progress.failedCount += 1;
-                            }
-                            if (this.progress.completed > this.progress.totalToDownload) {
-                                this.progress.totalToDownload = this.progress.completed;
-                            }
-                            recomputePercent();
-                            this.progress.currentLabel = `Downloading ${this.progress.completed} of ${this.progress.totalToDownload} · ${item.senderNumber || item.sender || 'UnknownSender'} (album)`;
-                            this.statusDetail = this.progress.currentLabel;
-                            this.broadcastState();
-
-                            await this.storage.upsertAlbumProgress(albumId, {
-                                totalPhotos: photoPayload.total || item.estimatedCount,
-                                downloadedCount: this.storage.countProcessedForAlbum(albumId),
-                                completed: false,
-                            });
-
-                            if (result.saved && !this.stopRequested && !this.pauseRequested) {
-                                const saveWait = randomBetween(settings.saveDelayMinMs, settings.saveDelayMaxMs);
-                                await interruptibleSleep(saveWait, () => this.stopRequested || this.pauseRequested);
-                            }
-                        },
-                        onItemError: async (errPayload) => {
-                            await this.storage.enqueueRetry({
-                                messageId: errPayload.itemKey,
-                                groupName,
-                                sender: errPayload.sender || item.sender,
-                                senderNumber: errPayload.senderNumber || item.senderNumber,
-                                timestamp: errPayload.timestamp || item.timestamp,
-                                caption: errPayload.caption || item.caption || '',
-                                error: errPayload.error ? errPayload.error.message : 'Album item extraction failed',
-                            });
-                            this.progress.completed += 1;
-                            this.progress.failedCount += 1;
-                            recomputePercent();
-                            this.emitLog(
-                                'error',
-                                `Failed album item (${errPayload.itemKey}): ${errPayload.error?.message || 'Unknown error'} — added to Retry Queue.`
-                            );
-                            this.broadcastState();
-                        },
-                    });
-
-                    if (!albumRes.interrupted && albumRes.totalPhotos <= 0) {
-                        // Never silently mark a 0-photo album as completed; queue it for retry
-                        // and advance progress so the bar doesn't stall below 100%.
-                        await this.storage.enqueueRetry({
-                            kind: 'album',
-                            messageId: albumId,
-                            albumId,
-                            groupName,
-                            sender: item.sender,
-                            senderNumber: item.senderNumber,
-                            timestamp: item.timestamp,
-                            caption: item.caption || '',
-                            estimatedCount: item.estimatedCount || estimatedForAlbum,
-                            plusOverlayCount: item.plusOverlayCount || 0,
-                            error: 'Album opened with 0 photos detected (skipped marking completed).',
-                        });
-                        this.progress.failedCount += 1;
-                        if (!albumReconciled) {
-                            this.progress.totalToDownload = Math.max(
-                                this.progress.completed + 1,
-                                this.progress.totalToDownload - (estimatedForAlbum - 1)
-                            );
-                        }
-                        this.progress.completed = Math.min(
-                            this.progress.totalToDownload,
-                            this.progress.completed + 1
-                        );
-                        recomputePercent();
-                        this.emitLog(
-                            'error',
-                            `Album from ${item.senderNumber || item.sender} (${albumId}) yielded 0 photos — added to Retry Queue (not marked completed).`
-                        );
-                        this.broadcastState();
-                    } else if (!albumRes.interrupted && !albumRes.hadErrors && albumRes.totalPhotos > 0) {
-                        await this.storage.upsertAlbumProgress(albumId, {
-                            totalPhotos: albumRes.totalPhotos,
-                            downloadedCount: this.storage.countProcessedForAlbum(albumId),
-                            completed: true,
-                        });
-                    }
-                } catch (err) {
-                    await this.storage.enqueueRetry({
-                        kind: 'album',
-                        messageId: albumId,
-                        albumId,
-                        groupName,
-                        sender: item.sender,
-                        senderNumber: item.senderNumber,
-                        timestamp: item.timestamp,
-                        caption: item.caption || '',
-                        estimatedCount: item.estimatedCount || estimatedForAlbum,
-                        plusOverlayCount: item.plusOverlayCount || 0,
-                        error: err.message,
-                    });
-                    this.progress.failedCount += 1;
-                    this.progress.completed = Math.min(
-                        this.progress.totalToDownload,
-                        this.progress.completed + 1
-                    );
-                    recomputePercent();
-                    this.emitLog(
-                        'error',
-                        `Failed to open album from ${item.senderNumber || item.sender} (${albumId}): ${err.message} — added to Retry Queue.`
-                    );
-                    this.broadcastState();
-                }
-
-                continue;
-            }
-
-            // Regular Single Photo Extraction
-            this.progress.currentLabel = `Downloading ${this.progress.completed + 1} of ${this.progress.totalToDownload} · ${item.senderNumber || item.sender || 'UnknownSender'}`;
-            this.statusDetail = this.progress.currentLabel;
-            this.broadcastState();
-
-            const result = await this._processSinglePhotoMessage(
-                item,
-                uploader,
-                settings,
-                () => this.stopRequested,
-                { preferredDirection, groupName, outputRoot }
-            );
-
-            if (result.batchId) {
-                touchedBatchIds.add(result.batchId);
-            }
-
-            this.progress.completed += 1;
-            if (result.ok && result.duplicate) {
-                this.progress.duplicateCount += 1;
-            } else if (result.ok && result.saved) {
-                this.progress.savedCount += 1;
-            } else if (!result.ok) {
-                this.progress.failedCount += 1;
-            }
-            recomputePercent();
-            this.broadcastState();
-
-            if (result.saved && idx < pendingItems.length - 1 && !this.stopRequested && !this.pauseRequested) {
-                const saveWait = randomBetween(settings.saveDelayMinMs, settings.saveDelayMaxMs);
-                this.statusDetail = `Saved ${result.filename} (${this.progress.completed}/${this.progress.totalToDownload}) — pacing ${saveWait} ms...`;
-                this.broadcastState();
-                await interruptibleSleep(saveWait, () => this.stopRequested || this.pauseRequested);
-            }
-        }
-
-        // Finalize batch status from 'Saving' -> 'Done' (unless already 'Partial/Error')
-        for (const batchId of touchedBatchIds) {
-            const batch = this.storage.getBatchById(batchId);
-            if (batch && batch.status === 'Saving') {
-                await this.storage.setBatchStatus(batchId, 'Done');
-            }
-        }
-        await this.storage.flush();
-        this.broadcastState();
-
-        // Optional auto-validate after download if enabled in Settings
-        if (
-            settings.validation?.autoValidateOnDownload &&
-            touchedBatchIds.size > 0 &&
-            !this.stopRequested &&
-            !this.validationProgress.running
-        ) {
-            this.validatePhotos({ batchIds: Array.from(touchedBatchIds) }).catch((err) => {
-                this.emitLog('error', `Auto-validation error: ${err.message}`);
-            });
-        }
+    _downloadPhotoQueue(pendingItems, uploader, settings, meta = {}) {
+        return downloadPhotoQueue(this, pendingItems, uploader, settings, meta);
     }
 
-    /**
-     * Save already-extracted image bytes into the resolved batch folder, applying
-     * per-group `dup_` prefix on duplicate SHA-256 hashes and persisting state + manifest.json.
-     */
-    async _saveExtractedPhoto({ msg, extracted, uploader, settings, groupName = null, outputRoot = null, albumId = null }) {
-        let resolvedBatch = null;
-        const effectiveGroup = String(groupName || msg.groupName || settings.groupName || '').trim();
-        const effectiveOutputRoot =
-            outputRoot ||
-            (uploader && typeof uploader.getOutputPath === 'function'
-                ? uploader.getOutputPath()
-                : settings.driveSyncFolder);
-
-        try {
-            const messageKey = this._getMessageKey(msg);
-            if (this.storage.hasProcessedMessage(messageKey)) {
-                return { ok: true, saved: false, alreadyDownloaded: true };
-            }
-
-            const filterCheck = evaluatePhotoException(extracted, settings.mediaFilters);
-            if (filterCheck.skip) {
-                await this.storage.recordFilteredSkipped({
-                    messageId: messageKey,
-                    reason: filterCheck.reason,
-                    groupName: effectiveGroup,
-                });
-                this.emitLog(
-                    'info',
-                    `Skipped filtered item from ${msg.senderNumber || msg.sender}: ${filterCheck.reason}`
-                );
-                this.broadcastState();
-                return { ok: true, saved: false, skippedFiltered: true, reason: filterCheck.reason };
-            }
-
-            const sha256 = computeSha256(extracted.buffer);
-
-            const existingHash = this.storage.getHashRecord(sha256, effectiveGroup);
-            const isDuplicate = Boolean(existingHash);
-            const duplicateOf = isDuplicate ? `${existingHash.folderName}/${existingHash.filename}` : null;
-
-            if (isDuplicate && settings.duplicateMode === 'skip') {
-                await this.storage.recordDuplicateSkipped({
-                    messageId: messageKey,
-                    sha256,
-                    groupName: effectiveGroup,
-                    albumId,
-                    duplicateOf,
-                });
-                this.emitLog(
-                    'info',
-                    `Skipped duplicate photo from ${msg.senderNumber || msg.sender} (matches ${duplicateOf})`,
-                    null,
-                    { module: 'watcher' }
-                );
-                this.broadcastState();
-                return { ok: true, saved: false, skippedDuplicate: true, duplicate: true, duplicateOf };
-            }
-
-            const { batch, isNew } = this.batcher.resolveBatch({
-                sender: msg.sender,
-                senderNumber: msg.senderNumber,
-                timestamp: msg.timestamp,
-                caption: msg.caption,
-                groupName: effectiveGroup,
-                outputRoot: effectiveOutputRoot,
-            });
-            resolvedBatch = batch;
-
-            if (isNew) {
-                this.emitLog('info', `Started new batch folder: ${batch.folderName}`);
-            }
-
-            this.currentBatch = batch.folderName;
-            await this.storage.setBatchStatus(batch.batchId, 'Saving');
-            this.broadcastState();
-
-            const nextSequence = (batch.photoCount || 0) + 1;
-            const ext = resolveExtension(extracted.mimeType, extracted.originalFilename);
-            const filename = formatPhotoFilename(nextSequence, sha256, ext, isDuplicate);
-
-            const saveResult = await uploader.savePhoto({
-                folderName: batch.folderName,
-                filename,
-                buffer: extracted.buffer,
-            });
-
-            await this.storage.recordSavedPhoto({
-                batch,
-                sha256,
-                filename,
-                filePath: saveResult && saveResult.destinationPath ? saveResult.destinationPath : null,
-                sender: msg.senderNumber || msg.sender,
-                senderName: msg.sender || '',
-                senderNumber: msg.senderNumber || '',
-                timestamp: msg.timestamp,
-                caption: msg.caption,
-                groupName: effectiveGroup,
-                messageId: messageKey,
-                albumId,
-                isDuplicate,
-                duplicateOf,
-            });
-
-            const updatedBatch = this.storage.getBatchById(batch.batchId);
-            const manifest = this.batcher.buildManifest(updatedBatch);
-            await uploader.writeManifest(updatedBatch.folderName, manifest);
-
-            const sizeKb = Math.round(extracted.buffer.length / 1024);
-            const fallbackNote = extracted.isThumbnailFallback ? ', thumbnail fallback' : '';
-            if (isDuplicate) {
-                this.emitLog(
-                    'warn',
-                    `Saved duplicate as ${updatedBatch.folderName}/${filename} (matches ${duplicateOf}, ${sizeKb} KB${fallbackNote})`
-                );
-            } else {
-                this.emitLog(
-                    'success',
-                    `Saved ${updatedBatch.folderName}/${filename} (${sizeKb} KB${fallbackNote})`
-                );
-            }
-            this.broadcastState();
-
-            return { ok: true, saved: true, duplicate: isDuplicate, filename, batchId: batch.batchId };
-        } catch (err) {
-            if (resolvedBatch) {
-                await this.storage.setBatchStatus(resolvedBatch.batchId, 'Partial/Error');
-            }
-            await this.storage.enqueueRetry({
-                messageId: msg.messageId,
-                groupName: effectiveGroup,
-                sender: msg.sender,
-                senderNumber: msg.senderNumber,
-                timestamp: msg.timestamp,
-                caption: msg.caption,
-                error: err.message,
-            });
-            this.emitLog(
-                'error',
-                `Failed to save photo from ${msg.senderNumber || msg.sender} (${msg.messageId || 'no-id'}): ${err.message} — added to Retry Queue.`
-            );
-            this.broadcastState();
-            return { ok: false, saved: false, batchId: resolvedBatch ? resolvedBatch.batchId : null };
-        }
+    _saveExtractedPhoto(payload) {
+        return saveExtractedPhoto(this, payload);
     }
 
-    /**
-     * Process a single photo message with full error isolation.
-     */
-    async _processSinglePhotoMessage(msg, uploader, settings, shouldInterrupt, options = {}) {
-        const effectiveGroup = options.groupName || msg.groupName || settings.groupName || '';
-        const effectiveOutputRoot =
-            options.outputRoot ||
-            (uploader && typeof uploader.getOutputPath === 'function'
-                ? uploader.getOutputPath()
-                : settings.driveSyncFolder);
-
-        try {
-            const messageKey = this._getMessageKey(msg);
-
-            if (this.storage.hasProcessedMessage(messageKey)) {
-                return { ok: true, saved: false, alreadyDownloaded: true };
-            }
-
-            const extracted = await this.extractor.extractPhotoByMessageId(
-                msg.messageId,
-                shouldInterrupt,
-                {
-                    preferredDirection: options.preferredDirection || 'down',
-                    requireMediaViewer: Boolean(settings.mediaFilters?.requireMediaViewer),
-                }
-            );
-
-            if (extracted && extracted.skippedFiltered) {
-                await this.storage.recordFilteredSkipped({
-                    messageId: messageKey,
-                    reason: extracted.reason,
-                    groupName: effectiveGroup,
-                });
-                this.emitLog(
-                    'info',
-                    `Skipped filtered item from ${msg.senderNumber || msg.sender}: ${extracted.reason}`
-                );
-                this.broadcastState();
-                return { ok: true, saved: false, skippedFiltered: true, reason: extracted.reason };
-            }
-
-            return await this._saveExtractedPhoto({
-                msg,
-                extracted,
-                uploader,
-                settings,
-                groupName: effectiveGroup,
-                outputRoot: effectiveOutputRoot,
-            });
-        } catch (err) {
-            await this.storage.enqueueRetry({
-                messageId: msg.messageId,
-                groupName: effectiveGroup,
-                sender: msg.sender,
-                senderNumber: msg.senderNumber,
-                timestamp: msg.timestamp,
-                caption: msg.caption,
-                error: err.message,
-            });
-            this.emitLog(
-                'error',
-                `Failed to process photo from ${msg.senderNumber || msg.sender} (${msg.messageId || 'no-id'}): ${err.message} — added to Retry Queue.`
-            );
-            this.broadcastState();
-            return { ok: false, saved: false, batchId: null };
-        }
+    _processSinglePhotoMessage(msg, uploader, settings, shouldInterrupt, options = {}) {
+        return processSinglePhotoMessage(this, msg, uploader, settings, shouldInterrupt, options);
     }
 
-    /**
-     * Retry failed items from the Retry Queue (all items or a specific retry id).
-     */
-    async retryFailed(specificId = null) {
-        if (this.isRetrying) {
-            return { ok: false, message: 'A retry pass is already running.' };
-        }
-
-        const queue = this.storage.getRetryQueue();
-        const targets = specificId
-            ? queue.filter((i) => i.id === specificId)
-            : queue.filter((i) => i.status !== 'Permanent' && i.retryable !== false);
-        const skippedPermanent = specificId ? 0 : queue.length - targets.length;
-        if (targets.length === 0) {
-            return {
-                ok: true,
-                retried: 0,
-                succeeded: 0,
-                skippedPermanent,
-                message:
-                    skippedPermanent > 0
-                        ? `All ${skippedPermanent} item(s) reached max retries (marked Permanent). Retry individually or click Clear Permanent.`
-                        : 'Retry queue is empty.',
-            };
-        }
-
-        const settings = this.storage.getSettings();
-        const allGroups = settings.groups || [];
-        const fallbackGroup = this.storage.getEnabledGroups()[0] || allGroups[0] || null;
-        if (!fallbackGroup && !settings.groupName) {
-            throw new Error('Configure at least one WhatsApp Group in Settings before retrying.');
-        }
-
-        this.isRetrying = true;
-        this.emitLog('info', `Retrying ${targets.length} failed item(s)...`);
-        this.broadcastState();
-
-        let succeeded = 0;
-
-        try {
-            if (!this.extractor.isOpen()) {
-                await this.extractor.launch({
-                    shouldInterrupt: () => this.stopRequested,
-                    browserChannel: settings.browserChannel,
-                });
-                const loggedIn = await this.extractor.waitForLogin(() => this.stopRequested);
-                if (!loggedIn) throw new Error('WhatsApp Web login was interrupted.');
-            }
-
-            for (const item of targets) {
-                if (this.stopRequested) break;
-
-                const targetGroupName = item.groupName || (fallbackGroup ? fallbackGroup.name : settings.groupName);
-                const matchingGroup = allGroups.find(
-                    (g) => g.name.toLowerCase() === String(targetGroupName || '').toLowerCase()
-                );
-                const itemOutputRoot = matchingGroup
-                    ? resolveGroupOutputFolder(matchingGroup, settings.driveSyncFolder)
-                    : path.resolve(settings.driveSyncFolder);
-                const uploader = this.uploaderFactory({
-                    ...settings,
-                    driveSyncFolder: itemOutputRoot,
-                });
-                await uploader.verifyDestination();
-                await this.extractor.openGroup(targetGroupName, () => this.stopRequested);
-
-                if (item.kind === 'album' && typeof this.extractor.extractAlbumPhotos === 'function') {
-                    const albumId = item.albumId || item.messageId;
-                    const beforeFailed = this.storage.getRetryQueue().length;
-                    await this._downloadPhotoQueue(
-                        [
-                            {
-                                kind: 'album',
-                                messageId: albumId,
-                                albumId,
-                                sender: item.sender,
-                                senderNumber: item.senderNumber,
-                                timestamp: item.timestamp,
-                                caption: item.caption,
-                                estimatedCount: item.estimatedCount || 1,
-                                estimatedRemaining: Math.max(
-                                    1,
-                                    (item.estimatedCount || 1) - this.storage.countProcessedForAlbum(albumId)
-                                ),
-                                plusOverlayCount: item.plusOverlayCount || 0,
-                            },
-                        ],
-                        uploader,
-                        settings,
-                        {
-                            preferredDirection: 'up',
-                            groupName: targetGroupName,
-                            outputRoot: itemOutputRoot,
-                        }
-                    );
-
-                    if (this.storage.isAlbumCompleted(albumId)) {
-                        await this.storage.removeRetryItem(item.id);
-                        succeeded += 1;
-                    } else if (
-                        this.storage.getRetryQueue().length === beforeFailed &&
-                        this.progress.savedCount + this.progress.duplicateCount > 0 &&
-                        this.progress.failedCount === 0
-                    ) {
-                        await this.storage.removeRetryItem(item.id);
-                        succeeded += 1;
-                    }
-                } else {
-                    const result = await this._processSinglePhotoMessage(
-                        {
-                            messageId: item.messageId,
-                            groupName: targetGroupName,
-                            sender: item.sender,
-                            senderNumber: item.senderNumber,
-                            timestamp: item.timestamp,
-                            caption: item.caption,
-                        },
-                        uploader,
-                        settings,
-                        () => this.stopRequested,
-                        {
-                            preferredDirection: 'up',
-                            groupName: targetGroupName,
-                            outputRoot: itemOutputRoot,
-                        }
-                    );
-
-                    if (result.ok) {
-                        await this.storage.removeRetryItem(item.id);
-                        if (result.batchId) {
-                            await this.storage.setBatchStatus(result.batchId, 'Done');
-                        }
-                        succeeded += 1;
-                    }
-                }
-
-                const waitMs = randomBetween(settings.saveDelayMinMs, settings.saveDelayMaxMs);
-                await interruptibleSleep(waitMs, () => this.stopRequested);
-            }
-
-            this.emitLog(
-                succeeded === targets.length ? 'success' : 'warn',
-                `Retry finished: ${succeeded}/${targets.length} item(s) recovered.`
-            );
-            return { ok: true, retried: targets.length, succeeded };
-        } finally {
-            this.isRetrying = false;
-            await this.storage.flush();
-            this.broadcastState();
-        }
+    retryFailed(specificId = null) {
+        return retryFailed(this, specificId);
     }
 }
 

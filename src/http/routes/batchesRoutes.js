@@ -3,8 +3,14 @@ const path = require('path');
 const express = require('express');
 
 const { isRunningInDocker } = require('../../utils/appPaths');
-const { isSafePathSegment, resolveContainedPath, isAllowedImageFilename } = require('../../utils/pathSafety');
+const {
+    isSafePathSegment,
+    resolveContainedPath,
+    resolveContainedRelativeFile,
+    isAllowedImageFilename,
+} = require('../../utils/pathSafety');
 const { openLocalFolder } = require('../../utils/osDialogs');
+const { computeFolderSopChecklist } = require('../../services/sopCriteria');
 
 function createBatchesRouter(controller) {
     const router = express.Router();
@@ -69,6 +75,7 @@ function createBatchesRouter(controller) {
         if (!batch) {
             return res.status(404).json({ ok: false, error: 'Batch not found.' });
         }
+        const photos = Array.isArray(batch.photos) ? batch.photos : [];
         return res.json({
             ok: true,
             batch: {
@@ -80,7 +87,8 @@ function createBatchesRouter(controller) {
                 firstTimestamp: batch.firstTimestamp,
                 lastTimestamp: batch.lastTimestamp,
                 status: batch.status,
-                photos: Array.isArray(batch.photos) ? batch.photos : [],
+                photos,
+                sopChecklist: computeFolderSopChecklist(photos),
             },
         });
     });
@@ -117,8 +125,7 @@ function createBatchesRouter(controller) {
                 : null;
             if (photoRec && photoRec.validationStatus === 'rejected' && photoRec.filePath) {
                 const rejectedRoot = controller.storage.resolveRejectedRootDir();
-                const relParts = path.relative(rejectedRoot, photoRec.filePath).split(path.sep).filter(Boolean);
-                const safeRejected = resolveContainedPath(rejectedRoot, ...relParts);
+                const safeRejected = resolveContainedRelativeFile(rejectedRoot, photoRec.filePath);
                 if (safeRejected && fs.existsSync(safeRejected)) {
                     filePath = safeRejected;
                 }

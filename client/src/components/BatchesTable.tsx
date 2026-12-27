@@ -48,22 +48,26 @@ import {
     Tooltip,
     Typography,
 } from '@mui/material';
-import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
-import ChevronRightIcon from '@mui/icons-material/ChevronRight';
-import CloseIcon from '@mui/icons-material/Close';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
+import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import KeyboardArrowRightIcon from '@mui/icons-material/KeyboardArrowRight';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
+import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import SearchIcon from '@mui/icons-material/Search';
+import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import SyncIcon from '@mui/icons-material/Sync';
 import TableViewIcon from '@mui/icons-material/TableView';
 import VerifiedOutlinedIcon from '@mui/icons-material/VerifiedOutlined';
+import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import { fetchBatchDetail, getBatchPhotoUrl } from '../api';
+import { getSopCategoryShortLabel } from '../constants/defaults';
 import { MONO_FONT } from '../theme';
 import { formatDateRange } from '../utils/formatters';
-import type { BatchDetail, BatchStatus, BatchSummary, PhotoEntry } from '../types';
+import { getBatchStatusChip, getValidationStatusChip } from '../utils/statusBadges';
+import type { BatchDetail, BatchSummary, PhotoEntry } from '../types';
+import { SopChecklistBanner } from './SopChecklistBanner';
 
 interface BatchesTableProps {
     batches: BatchSummary[];
@@ -72,6 +76,9 @@ interface BatchesTableProps {
     onDeleteBatch: (batch: BatchSummary, deleteFiles: boolean) => Promise<void> | void;
     onOpenSheetsExport: (options: { batch: BatchSummary | null; filteredBatchIds: string[] }) => void;
     onValidateBatch: (batch: BatchSummary) => void;
+    onInspectPhoto?: (target: { batchId: string; filename: string }) => void;
+    onStartWatcher?: () => void;
+    onOpenSettings?: () => void;
     validating?: boolean;
     syncingDisk?: boolean;
     initialGroupFilter?: string;
@@ -79,27 +86,12 @@ interface BatchesTableProps {
     filterNonce?: number;
 }
 
-function getBatchStatusColor(
-    status: BatchStatus
-): 'default' | 'info' | 'success' | 'error' {
-    switch (status) {
-        case 'Saving':
-            return 'info';
-        case 'Done':
-            return 'success';
-        case 'Partial/Error':
-            return 'error';
-        default:
-            return 'default';
-    }
-}
-
 interface BatchPhotosExpandPanelProps {
     batch: BatchSummary;
-    onOpenLightbox: (batch: BatchDetail, index: number) => void;
+    onInspectPhoto?: (target: { batchId: string; filename: string }) => void;
 }
 
-function BatchPhotosExpandPanel({ batch, onOpenLightbox }: BatchPhotosExpandPanelProps) {
+function BatchPhotosExpandPanel({ batch, onInspectPhoto }: BatchPhotosExpandPanelProps) {
     const [detail, setDetail] = useState<BatchDetail | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -155,17 +147,23 @@ function BatchPhotosExpandPanel({ batch, onOpenLightbox }: BatchPhotosExpandPane
 
     return (
         <Box sx={{ p: 2, bgcolor: 'action.hover' }}>
+            <SopChecklistBanner checklist={detail?.sopChecklist} />
             <Typography variant="subtitle2" sx={{ mb: 1.5 }} color="text.secondary">
-                Saved Photos ({photos.length}) &middot; Click any thumbnail to inspect full-resolution
+                Saved Photos ({photos.length}) &middot; Click any photo to open in Inspect &amp; Validate
             </Typography>
             <Grid container spacing={1.5}>
                 {photos.map((photo: PhotoEntry, idx: number) => {
                     const imgUrl = getBatchPhotoUrl(batch.batchId, photo.filename);
+                    const valChip = getValidationStatusChip(photo.validationStatus);
+                    const sopLabel = getSopCategoryShortLabel(photo.sopCategory);
+                    const hasDocWarn = Boolean(photo.docAudit?.issues && photo.docAudit.issues.length > 0);
                     return (
                         <Grid key={`${photo.filename}-${idx}`} size={{ xs: 6, sm: 4, md: 3, lg: 2 }}>
                             <Card variant="outlined" sx={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
                                 <CardActionArea
-                                    onClick={() => detail && onOpenLightbox(detail, idx)}
+                                    onClick={() =>
+                                        onInspectPhoto?.({ batchId: batch.batchId, filename: photo.filename })
+                                    }
                                     sx={{ flexGrow: 1, display: 'flex', flexDirection: 'column', alignItems: 'stretch' }}
                                 >
                                     <CardMedia
@@ -186,6 +184,14 @@ function BatchPhotosExpandPanel({ batch, onOpenLightbox }: BatchPhotosExpandPane
                                             >
                                                 {photo.filename}
                                             </Typography>
+                                            {photo.validationStatus && photo.validationStatus !== 'pending' && (
+                                                <Chip
+                                                    label={valChip.label}
+                                                    size="small"
+                                                    color={valChip.color}
+                                                    sx={{ height: 18, fontSize: '0.62rem', fontWeight: 700 }}
+                                                />
+                                            )}
                                             {photo.isDuplicate && (
                                                 <Tooltip
                                                     title={
@@ -198,7 +204,27 @@ function BatchPhotosExpandPanel({ batch, onOpenLightbox }: BatchPhotosExpandPane
                                                         label="dup_"
                                                         size="small"
                                                         color="warning"
-                                                        sx={{ height: 18, fontSize: '0.65rem', fontWeight: 700 }}
+                                                        sx={{ height: 18, fontSize: '0.62rem', fontWeight: 700 }}
+                                                    />
+                                                </Tooltip>
+                                            )}
+                                            {sopLabel && (
+                                                <Chip
+                                                    label={sopLabel}
+                                                    size="small"
+                                                    color={photo.sopCategory === 'non_sop' ? 'error' : 'info'}
+                                                    variant="outlined"
+                                                    sx={{ height: 18, fontSize: '0.62rem', fontWeight: 600 }}
+                                                />
+                                            )}
+                                            {hasDocWarn && (
+                                                <Tooltip title={photo.docAudit?.issues.join(' • ') || 'Document 1 warning'}>
+                                                    <Chip
+                                                        icon={<WarningAmberIcon sx={{ fontSize: '0.72rem !important' }} />}
+                                                        label="Doc-1"
+                                                        size="small"
+                                                        color="warning"
+                                                        sx={{ height: 18, fontSize: '0.62rem', fontWeight: 700 }}
                                                     />
                                                 </Tooltip>
                                             )}
@@ -209,7 +235,7 @@ function BatchPhotosExpandPanel({ batch, onOpenLightbox }: BatchPhotosExpandPane
                                                         size="small"
                                                         color="success"
                                                         variant="outlined"
-                                                        sx={{ height: 18, fontSize: '0.65rem', fontWeight: 600 }}
+                                                        sx={{ height: 18, fontSize: '0.62rem', fontWeight: 600 }}
                                                     />
                                                 </Tooltip>
                                             )}
@@ -232,24 +258,37 @@ function BatchPhotosExpandPanel({ batch, onOpenLightbox }: BatchPhotosExpandPane
                                         )}
                                     </CardContent>
                                 </CardActionArea>
-                                {photo.driveUrl && (
-                                    <Box sx={{ px: 1, pb: 0.75, pt: 0.25 }}>
-                                        <Tooltip title="Open in Google Drive">
-                                            <Chip
-                                                label="Drive"
+                                {(onInspectPhoto || photo.driveUrl) && (
+                                    <Stack direction="row" spacing={0.5} sx={{ px: 1, pb: 0.75, pt: 0.25 }} alignItems="center">
+                                        {onInspectPhoto && (
+                                            <Button
                                                 size="small"
-                                                color="info"
+                                                fullWidth
                                                 variant="outlined"
-                                                component="a"
-                                                href={photo.driveUrl}
-                                                target="_blank"
-                                                rel="noopener noreferrer"
-                                                clickable
-                                                icon={<OpenInNewIcon sx={{ fontSize: '0.7rem !important' }} />}
-                                                sx={{ height: 18, fontSize: '0.65rem', fontWeight: 600 }}
-                                            />
-                                        </Tooltip>
-                                    </Box>
+                                                startIcon={<FactCheckOutlinedIcon sx={{ fontSize: '0.88rem !important' }} />}
+                                                onClick={() =>
+                                                    onInspectPhoto({ batchId: batch.batchId, filename: photo.filename })
+                                                }
+                                                sx={{ fontSize: '0.68rem', py: 0.2 }}
+                                            >
+                                                Inspect
+                                            </Button>
+                                        )}
+                                        {photo.driveUrl && (
+                                            <Tooltip title="Open in Google Drive">
+                                                <IconButton
+                                                    size="small"
+                                                    color="info"
+                                                    component="a"
+                                                    href={photo.driveUrl}
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                >
+                                                    <OpenInNewIcon sx={{ fontSize: '0.9rem' }} />
+                                                </IconButton>
+                                            </Tooltip>
+                                        )}
+                                    </Stack>
                                 )}
                             </Card>
                         </Grid>
@@ -269,6 +308,9 @@ export function BatchesTable({
     onDeleteBatch,
     onOpenSheetsExport,
     onValidateBatch,
+    onInspectPhoto,
+    onStartWatcher,
+    onOpenSettings,
     validating = false,
     syncingDisk = false,
     initialGroupFilter,
@@ -292,7 +334,6 @@ export function BatchesTable({
         }
     }, [filterNonce, initialGroupFilter, initialSearch]);
 
-    const [lightbox, setLightbox] = useState<{ batch: BatchDetail; index: number } | null>(null);
     const [deleteTarget, setDeleteTarget] = useState<BatchSummary | null>(null);
     const [deleting, setDeleting] = useState(false);
 
@@ -301,9 +342,6 @@ export function BatchesTable({
         setDeleting(true);
         try {
             await onDeleteBatch(deleteTarget, deleteFiles);
-            if (lightbox && lightbox.batch.batchId === deleteTarget.batchId) {
-                setLightbox(null);
-            }
             setDeleteTarget(null);
         } finally {
             setDeleting(false);
@@ -421,7 +459,7 @@ export function BatchesTable({
                 cell: (info) => (
                     <Chip
                         label={info.getValue()}
-                        color={getBatchStatusColor(info.getValue())}
+                        color={getBatchStatusChip(info.getValue()).color}
                         size="small"
                         sx={{ fontWeight: 700, fontSize: '0.72rem' }}
                     />
@@ -526,9 +564,6 @@ export function BatchesTable({
         getExpandedRowModel: getExpandedRowModel(),
     });
 
-    const activePhoto = lightbox ? lightbox.batch.photos[lightbox.index] : null;
-    const totalLightbox = lightbox ? lightbox.batch.photos.length : 0;
-
     return (
         <Paper sx={{ overflow: 'hidden' }}>
             {/* Table Toolbar */}
@@ -541,10 +576,10 @@ export function BatchesTable({
             >
                 <Box>
                     <Typography variant="h6" fontWeight={700} fontSize="1.05rem">
-                        Batch Folders
+                        1. Downloads (Raw Batch Folders)
                     </Typography>
                     <Typography variant="caption" color="text.secondary">
-                        Expand any row to preview saved photos &middot; Sorted &amp; paginated via TanStack Table
+                        Expand any folder to preview photos, or click any photo to open Inspect &amp; Validate
                     </Typography>
                 </Box>
 
@@ -692,11 +727,37 @@ export function BatchesTable({
                         {table.getRowModel().rows.length === 0 ? (
                             <TableRow>
                                 <TableCell colSpan={columns.length} align="center" sx={{ py: 5 }}>
-                                    <Typography variant="body2" color="text.secondary">
-                                        {batches.length === 0
-                                            ? 'No batch folders yet. Configure your WhatsApp group in Settings and click Start Watcher.'
-                                            : 'No batch folders match your search or status filter.'}
-                                    </Typography>
+                                    <Stack spacing={1.25} alignItems="center">
+                                        <Typography variant="body2" color="text.secondary">
+                                            {batches.length === 0
+                                                ? 'No downloaded batch folders yet. Start the watcher to scan and save photos from your WhatsApp groups.'
+                                                : 'No batch folders match your search or status filter.'}
+                                        </Typography>
+                                        {batches.length === 0 && (onStartWatcher || onOpenSettings) && (
+                                            <Stack direction="row" spacing={1}>
+                                                {onStartWatcher && (
+                                                    <Button
+                                                        size="small"
+                                                        variant="contained"
+                                                        startIcon={<PlayArrowIcon />}
+                                                        onClick={onStartWatcher}
+                                                    >
+                                                        Start Watcher
+                                                    </Button>
+                                                )}
+                                                {onOpenSettings && (
+                                                    <Button
+                                                        size="small"
+                                                        variant="outlined"
+                                                        startIcon={<SettingsOutlinedIcon />}
+                                                        onClick={onOpenSettings}
+                                                    >
+                                                        Configure Groups
+                                                    </Button>
+                                                )}
+                                            </Stack>
+                                        )}
+                                    </Stack>
                                 </TableCell>
                             </TableRow>
                         ) : (
@@ -722,9 +783,7 @@ export function BatchesTable({
                                             <Collapse in={row.getIsExpanded()} timeout="auto" unmountOnExit>
                                                 <BatchPhotosExpandPanel
                                                     batch={row.original}
-                                                    onOpenLightbox={(batchDetail, index) =>
-                                                        setLightbox({ batch: batchDetail, index })
-                                                    }
+                                                    onInspectPhoto={onInspectPhoto}
                                                 />
                                             </Collapse>
                                         </TableCell>
@@ -748,134 +807,6 @@ export function BatchesTable({
                 }
             />
 
-            {/* Full-Resolution Photo Lightbox Dialog */}
-            <Dialog
-                open={Boolean(lightbox && activePhoto)}
-                onClose={() => setLightbox(null)}
-                maxWidth="md"
-                fullWidth
-            >
-                {lightbox && activePhoto && (
-                    <>
-                        <DialogTitle sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
-                            <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-                                <Typography variant="subtitle1" fontWeight={700} sx={{ fontFamily: MONO_FONT }}>
-                                    {activePhoto.filename}
-                                </Typography>
-                                <Chip
-                                    size="small"
-                                    label={`${lightbox.index + 1} / ${totalLightbox}`}
-                                    variant="outlined"
-                                />
-                                {activePhoto.isDuplicate && (
-                                    <Chip size="small" label="Duplicate (dup_)" color="warning" />
-                                )}
-                            </Stack>
-                            <IconButton onClick={() => setLightbox(null)} size="small">
-                                <CloseIcon />
-                            </IconButton>
-                        </DialogTitle>
-                        <DialogContent dividers>
-                            <Box
-                                sx={{
-                                    position: 'relative',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    bgcolor: 'background.default',
-                                    borderRadius: 1,
-                                    p: 1,
-                                    minHeight: 360,
-                                }}
-                            >
-                                <IconButton
-                                    onClick={() =>
-                                        setLightbox((prev) =>
-                                            prev
-                                                ? {
-                                                      ...prev,
-                                                      index:
-                                                          (prev.index - 1 + prev.batch.photos.length) %
-                                                          prev.batch.photos.length,
-                                                  }
-                                                : null
-                                        )
-                                    }
-                                    disabled={totalLightbox <= 1}
-                                    sx={{ position: 'absolute', left: 8, bgcolor: 'background.paper' }}
-                                >
-                                    <ChevronLeftIcon />
-                                </IconButton>
-
-                                <Box
-                                    component="img"
-                                    src={getBatchPhotoUrl(lightbox.batch.batchId, activePhoto.filename)}
-                                    alt={activePhoto.filename}
-                                    sx={{ maxWidth: '100%', maxHeight: '62vh', objectFit: 'contain', borderRadius: 1 }}
-                                />
-
-                                <IconButton
-                                    onClick={() =>
-                                        setLightbox((prev) =>
-                                            prev
-                                                ? {
-                                                      ...prev,
-                                                      index: (prev.index + 1) % prev.batch.photos.length,
-                                                  }
-                                                : null
-                                        )
-                                    }
-                                    disabled={totalLightbox <= 1}
-                                    sx={{ position: 'absolute', right: 8, bgcolor: 'background.paper' }}
-                                >
-                                    <ChevronRightIcon />
-                                </IconButton>
-                            </Box>
-
-                            <Stack spacing={0.75} sx={{ mt: 2 }}>
-                                <Typography variant="caption" color="text.secondary">
-                                    Folder: <code style={{ fontFamily: MONO_FONT }}>{lightbox.batch.folderName}</code>{' '}
-                                    &middot; SHA-256:{' '}
-                                    <code style={{ fontFamily: MONO_FONT }}>{activePhoto.sha256.slice(0, 16)}…</code>
-                                </Typography>
-                                {activePhoto.filePath && (
-                                    <Typography
-                                        variant="caption"
-                                        color="text.secondary"
-                                        sx={{ wordBreak: 'break-all' }}
-                                    >
-                                        Local Path:{' '}
-                                        <code style={{ fontFamily: MONO_FONT }}>{activePhoto.filePath}</code>
-                                    </Typography>
-                                )}
-                                {activePhoto.driveUrl && (
-                                    <Typography variant="caption" color="info.main">
-                                        Google Drive:{' '}
-                                        <a
-                                            href={activePhoto.driveUrl}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            style={{ color: 'inherit', wordBreak: 'break-all' }}
-                                        >
-                                            {activePhoto.driveUrl}
-                                        </a>
-                                    </Typography>
-                                )}
-                                {activePhoto.duplicateOf && (
-                                    <Typography variant="caption" color="warning.main">
-                                        Matches original: <code style={{ fontFamily: MONO_FONT }}>{activePhoto.duplicateOf}</code>
-                                    </Typography>
-                                )}
-                                {activePhoto.caption && (
-                                    <Paper variant="outlined" sx={{ p: 1.25, bgcolor: 'action.hover', whiteSpace: 'pre-wrap' }}>
-                                        <Typography variant="body2">{activePhoto.caption}</Typography>
-                                    </Paper>
-                                )}
-                            </Stack>
-                        </DialogContent>
-                    </>
-                )}
-            </Dialog>
             {/* Delete Batch Confirmation Dialog */}
             <Dialog
                 open={Boolean(deleteTarget)}

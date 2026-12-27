@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const express = require('express');
 
-const { isRunningInDocker } = require('../utils/appPaths');
+const { isRunningInDocker, resolveAppInstallDir } = require('../utils/appPaths');
 const { NotFoundError } = require('../utils/errors');
 const { createAuthHandler } = require('./authMiddleware');
 const {
@@ -16,15 +16,19 @@ const { createSheetsRouter } = require('./routes/sheetsRoutes');
 const { createLogsRouter } = require('./routes/logsRoutes');
 const { createFsRouter } = require('./routes/fsRoutes');
 const { createDashboardRouter } = require('./routes/dashboardRoutes');
+const { createSopRouter } = require('./routes/sopRoutes');
+const { createInspectorRouter } = require('./routes/inspectorRoutes');
 
 function createApp(controller, options = {}) {
     const app = express();
+    // Allow up to 15 MB base64 JSON payloads specifically for the in-memory local photo tester
+    app.use('/api/inspector/test-local', express.json({ limit: '15mb' }));
     app.use(express.json({ limit: '1mb' }));
 
     const getLogger = () => controller && controller.storage && controller.storage.logger;
     app.use(createRequestContextMiddleware(getLogger));
 
-    const clientDistDir = path.resolve(__dirname, '..', '..', 'client', 'dist');
+    const clientDistDir = path.join(resolveAppInstallDir(), 'client', 'dist');
 
     // Unauthenticated Docker/load-balancer health probe
     app.get('/api/health', (_req, res) => {
@@ -33,6 +37,8 @@ function createApp(controller, options = {}) {
             state: controller.state,
             inDocker: isRunningInDocker(),
             uptimeSec: Math.round(process.uptime()),
+            startedAt: controller.startedAt || null,
+            apiCapabilities: ['inspector', 'factoryReset', 'sop'],
         });
     });
 
@@ -52,6 +58,8 @@ function createApp(controller, options = {}) {
     app.use(createLogsRouter(controller));
     app.use(createFsRouter());
     app.use(createDashboardRouter(controller));
+    app.use(createSopRouter(controller));
+    app.use(createInspectorRouter(controller));
 
     // SPA fallback for non-API routes
     app.get('*', (req, res, next) => {

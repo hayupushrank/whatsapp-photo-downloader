@@ -125,6 +125,7 @@ test('google sheets export: exports local photo paths & Drive URLs, prevents dup
         groupName: 'Delivery KSM cirebon',
         driveSyncFolder: syncDir,
         mediaFilters: { minFileSizeKb: 0, minImageDimensionPx: 0 },
+        sopFilter: { enabled: false },
         googleSheets: {
             webAppUrl: mockWebAppUrl,
             sheetName: 'WA Photos',

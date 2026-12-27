@@ -38,6 +38,7 @@ test('dashboard API: aggregates KPIs, daily series, donuts, districts/villages, 
             { id: 'g2', name: 'Delivery KSM kuningan', enabled: true, outputFolder: '' },
         ],
         mediaFilters: { minFileSizeKb: 0, minImageDimensionPx: 0 },
+        sopFilter: { enabled: false },
         saveDelayMinMs: 300,
         saveDelayMaxMs: 300,
     });

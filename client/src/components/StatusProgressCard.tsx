@@ -11,31 +11,12 @@ import {
 import GroupsIcon from '@mui/icons-material/Groups';
 import { MONO_FONT } from '../theme';
 import type { ProgressState, WatcherSnapshot, WatcherState } from '../types';
+import { getWatcherStateChip } from '../utils/statusBadges';
 import { QrCodeCard } from './QrCodeCard';
 
 interface StatusProgressCardProps {
     snapshot: WatcherSnapshot | null;
     onOpenGroupPicker?: () => void;
-}
-
-function getStateChipColor(
-    state: WatcherState
-): 'default' | 'primary' | 'info' | 'success' | 'warning' | 'error' {
-    switch (state) {
-        case 'Running':
-        case 'Starting':
-            return 'success';
-        case 'Selecting Groups':
-            return 'info';
-        case 'Paused':
-        case 'Pausing':
-        case 'Waiting for QR':
-            return 'warning';
-        case 'Error':
-            return 'error';
-        default:
-            return 'default';
-    }
 }
 
 function getPhaseDisplay(progress: ProgressState, watcherState: WatcherState) {
@@ -136,7 +117,7 @@ export function StatusProgressCard({ snapshot, onOpenGroupPicker }: StatusProgre
                         <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
                             <Chip
                                 label={state}
-                                color={getStateChipColor(state)}
+                                color={getWatcherStateChip(state).color}
                                 size="small"
                                 sx={{ fontWeight: 700 }}
                             />

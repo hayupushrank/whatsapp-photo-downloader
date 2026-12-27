@@ -41,6 +41,86 @@ export interface ValidationSettings {
     geminiApiKey: string;
 }
 
+export interface SopFilterSettings {
+    enabled: boolean;
+    useLocalModel: boolean;
+    useGeminiFallback: boolean;
+    auditDocumentCompliance: boolean;
+    autoDistillFromGemini: boolean;
+    confidenceThreshold: number;
+    customInstruction: string;
+}
+
+export interface DocAuditResult {
+    docType: string;
+    hasSignatures: boolean;
+    stampCount: number | null;
+    stampOverlapsSignature: boolean;
+    dateFilled: boolean;
+    hasScribbles: boolean;
+    compliant: boolean;
+    issues: string[];
+}
+
+export interface SopChecklistCategory {
+    id: string;
+    code: string;
+    shortLabel: string;
+    label: string;
+    count: number;
+    minExpectedCount: number;
+    conditional: boolean;
+    met: boolean;
+    partial: boolean;
+}
+
+export interface SopChecklistSummary {
+    totalRequiredCategories: number;
+    completedRequired: number;
+    presentRequired: number;
+    completenessPct: number;
+    totalRequiredPhotos?: number;
+    completedRequiredPhotos?: number;
+    photoCompletenessPct?: number;
+    classifiedCount: number;
+    unclassifiedCount: number;
+    rejectedCount: number;
+    categories: SopChecklistCategory[];
+    missingCategories: Array<{
+        id: string;
+        code: string;
+        shortLabel: string;
+        count: number;
+        minExpectedCount: number;
+    }>;
+    docAuditWarnings: Array<{
+        filename: string;
+        docType: string;
+        issues: string[];
+    }>;
+}
+
+export interface SopModelStatus {
+    modelId: string;
+    modelsDir?: string;
+    ready: boolean;
+    loading: boolean;
+    zeroShotReady: boolean;
+    lastError: string | null;
+    totalTrainedSamples: number;
+    trainedCountsByCategory: Record<string, number>;
+}
+
+export interface SopCategorySpec {
+    id: string;
+    code: string;
+    label: string;
+    shortLabel: string;
+    minExpectedCount: number;
+    conditional: boolean;
+    description: string;
+}
+
 export interface ValidationProgress {
     running: boolean;
     total: number;
@@ -67,6 +147,11 @@ export interface ValidatedFolderSummary {
     groups: string[];
     senders: string[];
     lastValidatedAt: string;
+    sopCompletedRequired?: number;
+    sopTotalRequired?: number;
+    sopCompletedPhotos?: number;
+    sopTotalRequiredPhotos?: number;
+    sopDocWarningsCount?: number;
 }
 
 export interface ValidatedPhotoEntry {
@@ -99,6 +184,14 @@ export interface ValidatedPhotoEntry {
     province: string;
     validationSource: string;
     validationError: string;
+    sopCategory?: string;
+    sopConfidence?: number | null;
+    sopSource?: string;
+    sopReason?: string;
+    docAudit?: DocAuditResult | null;
+    ocrText?: string;
+    reviewedAt?: string | null;
+    reviewNote?: string;
 }
 
 export interface ProgressState {
@@ -170,6 +263,8 @@ export interface RuntimeStatus {
     host: string;
     port: number;
     platform: string;
+    startedAt?: string;
+    apiCapabilities?: string[];
 }
 
 export type BrowserChannel = 'auto' | 'chromium' | 'chrome' | 'msedge';
@@ -187,6 +282,7 @@ export interface Settings {
     mediaFilters?: MediaFilters;
     googleSheets?: GoogleSheetsSettings;
     validation?: ValidationSettings;
+    sopFilter?: SopFilterSettings;
     scrollDelayMinMs: number;
     scrollDelayMaxMs: number;
     saveDelayMinMs: number;
@@ -213,6 +309,12 @@ export interface BatchSummary {
     driveUrlCount?: number;
     validatedCount?: number;
     needsReviewCount?: number;
+    rejectedCount?: number;
+    sopCompletedRequired?: number;
+    sopTotalRequired?: number;
+    sopCompletedPhotos?: number;
+    sopTotalRequiredPhotos?: number;
+    sopDocWarningsCount?: number;
     firstTimestamp: string;
     lastTimestamp: string;
     status: BatchStatus;
@@ -233,10 +335,19 @@ export interface PhotoEntry {
     driveFileId?: string | null;
     sheetExportedAt?: string | null;
     sheetRowKey?: string;
+    validationStatus?: 'pending' | 'validated' | 'needs_review' | 'rejected' | 'error';
+    sopCategory?: string;
+    sopConfidence?: number | null;
+    sopSource?: string;
+    sopReason?: string;
+    docAudit?: DocAuditResult | null;
+    reviewedAt?: string | null;
+    reviewNote?: string;
 }
 
 export interface BatchDetail extends BatchSummary {
     photos: PhotoEntry[];
+    sopChecklist?: SopChecklistSummary;
 }
 
 export interface RetryItem {
@@ -340,6 +451,9 @@ export interface VillageStat {
     groups: string[];
     senders: string[];
     lastValidatedAt: string;
+    sopCompletedRequired?: number;
+    sopTotalRequired?: number;
+    sopDocWarningsCount?: number;
 }
 
 export interface GroupStat {
@@ -408,4 +522,135 @@ export interface DashboardStats {
     byGroup: GroupStat[];
     topSenders: SenderStat[];
     mapClusters: MapCluster[];
+}
+
+export type InspectorStatusFilter =
+    | 'all'
+    | 'needs_review'
+    | 'rejected'
+    | 'pending'
+    | 'doc_warnings'
+    | 'validated'
+    | 'unreviewed';
+
+export interface InspectorPhotoItem extends ValidatedPhotoEntry {
+    imageUrl: string;
+    ocrText: string;
+    reviewedAt: string | null;
+    reviewNote: string;
+}
+
+export interface InspectorPhotosCounts {
+    all: number;
+    pending: number;
+    needs_review: number;
+    rejected: number;
+    validated: number;
+    doc_warnings: number;
+    unreviewed: number;
+}
+
+export interface InspectorPhotosResponse {
+    ok: boolean;
+    total: number;
+    counts: InspectorPhotosCounts;
+    photos: InspectorPhotoItem[];
+}
+
+export interface InspectorTarget {
+    batchId?: string;
+    filename?: string;
+    statusFilter?: InspectorStatusFilter;
+    nonce: number;
+}
+
+export interface LocalPhotoTestResult {
+    ok: boolean;
+    dryRun: boolean;
+    filename: string;
+    sizeBytes: number;
+    overallVerdict: 'validated' | 'needs_review' | 'rejected';
+    verdictReason: string;
+    hasTimestampWatermark: boolean;
+    captureTimestamp: string | null;
+    ocrSource: string;
+    ocrText: string;
+    location: {
+        lat: number | null;
+        lng: number | null;
+        accuracyMeters: number | null;
+        district: string;
+        village: string;
+        regency: string;
+        province: string;
+        geocodeProvider: string | null;
+        predictedFolder: string;
+        matchedBy: string;
+        distanceMeters: number | null;
+    };
+    sop: {
+        decision: string;
+        categoryId: string | null;
+        categoryLabel: string | null;
+        shortLabel: string | null;
+        confidence: number;
+        source: string;
+        reason: string;
+        docAudit: DocAuditResult | null;
+    } | null;
+}
+
+export interface FactoryResetFolderPreview {
+    path: string;
+    safe: boolean;
+    reason: string | null;
+    exists: boolean;
+}
+
+export interface FactoryResetPreview {
+    ok?: boolean;
+    willDelete: {
+        batchesCount: number;
+        photosCount: number;
+        validatedCount: number;
+        needsReviewCount: number;
+        rejectedCount: number;
+        retryCount: number;
+        hashesCount: number;
+        processedMessagesCount: number;
+        geocodeCacheCount: number;
+        folders: FactoryResetFolderPreview[];
+        profileDir: string;
+        profileExists: boolean;
+        logFilePath: string;
+        logsDir: string | null;
+        authCookie: boolean;
+        browserLocalStorage: boolean;
+    };
+    willPreserve: {
+        trainedSamplesCount: number;
+        trainedCategoriesCount: number;
+        modelsDir: string;
+        tessdataDir: string;
+    };
+}
+
+export interface FactoryResetResult {
+    ok: boolean;
+    wiped: {
+        folders: string[];
+        removedFolderEntries: number;
+        profileCleared: boolean;
+        removedLogFiles: number;
+        sqliteReset: boolean;
+        authCookieCleared: boolean;
+    };
+    preserved: {
+        trainedSamplesCount: number;
+        trainedCategoriesCount: number;
+        modelsDir: string;
+        tessdataDir: string;
+    };
+    warnings: string[];
+    message: string;
 }

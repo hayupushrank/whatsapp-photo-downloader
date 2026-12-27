@@ -62,17 +62,6 @@ function createLogsRouter(controller) {
                 downloadName = path.basename(targetPath);
             }
 
-            if (!fs.existsSync(targetPath)) {
-                res.setHeader(
-                    'Content-Type',
-                    downloadName.endsWith('.jsonl')
-                        ? 'application/x-ndjson; charset=utf-8'
-                        : 'text/plain; charset=utf-8'
-                );
-                res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
-                return res.send('');
-            }
-
             res.setHeader(
                 'Content-Type',
                 downloadName.endsWith('.jsonl')
@@ -80,6 +69,10 @@ function createLogsRouter(controller) {
                     : 'text/plain; charset=utf-8'
             );
             res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+
+            if (!fs.existsSync(targetPath)) {
+                return res.send('');
+            }
             return res.sendFile(targetPath);
         } catch (err) {
             return res.status(500).json({ ok: false, error: err.message });

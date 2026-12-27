@@ -2,9 +2,19 @@ import type {
     BatchDetail,
     DashboardRange,
     DashboardStats,
+    DocAuditResult,
+    FactoryResetPreview,
+    FactoryResetResult,
     GoogleSheetsSettings,
+    InspectorPhotoItem,
+    InspectorPhotosResponse,
+    InspectorStatusFilter,
+    LocalPhotoTestResult,
     Settings,
     SheetLinkMode,
+    SopCategorySpec,
+    SopChecklistSummary,
+    SopModelStatus,
     ValidatedPhotoEntry,
     WatcherSnapshot,
     WhatsAppCategory,
@@ -17,7 +27,13 @@ async function apiRequest<T>(url: string, options: RequestInit = {}): Promise<T>
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-        throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+        const rawErr = (data as { error?: string }).error || `Request failed (${res.status})`;
+        if (res.status === 404 && /API endpoint not found:/i.test(rawErr)) {
+            throw new Error(
+                `${rawErr} (Backend server may be outdated — restart "npm start" or run "npm run dev:server".)`
+            );
+        }
+        throw new Error(rawErr);
     }
     return data as T;
 }
@@ -313,11 +329,17 @@ export function stopPhotoValidation(): Promise<{ ok: boolean; stopped: boolean; 
     return apiRequest('/api/validation/stop', { method: 'POST' });
 }
 
-export async function fetchValidatedFolderDetail(folderName: string): Promise<ValidatedPhotoEntry[]> {
-    const res = await apiRequest<{ ok: boolean; folderName: string; photos: ValidatedPhotoEntry[] }>(
-        `/api/validation/folders/${encodeURIComponent(folderName)}`
-    );
-    return res.photos || [];
+export async function fetchValidatedFolderDetail(folderName: string): Promise<{
+    photos: ValidatedPhotoEntry[];
+    sopChecklist?: SopChecklistSummary;
+}> {
+    const res = await apiRequest<{
+        ok: boolean;
+        folderName: string;
+        photos: ValidatedPhotoEntry[];
+        sopChecklist?: SopChecklistSummary;
+    }>(`/api/validation/folders/${encodeURIComponent(folderName)}`);
+    return { photos: res.photos || [], sopChecklist: res.sopChecklist };
 }
 
 export function getValidatedPhotoUrl(folderName: string, filename: string): string {
@@ -371,4 +393,176 @@ export function getDashboardCoverageCsvUrl(options?: {
     if (options?.group) params.set('group', options.group);
     const qs = params.toString();
     return `/api/dashboard/coverage.csv${qs ? `?${qs}` : ''}`;
+}
+
+export function fetchSopSpec(): Promise<{
+    ok: boolean;
+    categories: SopCategorySpec[];
+    nonSopCategoryId: string;
+    document1Rules: string[];
+    defaultInstruction: string;
+    modelStatus: SopModelStatus | null;
+}> {
+    return apiRequest('/api/sop/spec');
+}
+
+export function labelPhotoSop(payload: {
+    batchId: string;
+    filename: string;
+    categoryId: string;
+    trainModel?: boolean;
+}): Promise<{
+    ok: boolean;
+    categoryId: string;
+    rescued?: boolean;
+    quarantined?: boolean;
+    trained?: boolean;
+    modelStatus?: SopModelStatus | null;
+    message: string;
+}> {
+    return apiRequest('/api/sop/label', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+    });
+}
+
+export function trainSopFromFolder(folderPath: string): Promise<{
+    ok: boolean;
+    importedCount: number;
+    trainedCategories: number;
+    modelStatus?: SopModelStatus | null;
+    message: string;
+}> {
+    return apiRequest('/api/sop/train-folder', {
+        method: 'POST',
+        body: JSON.stringify({ folderPath }),
+    });
+}
+
+export function warmupSopModel(): Promise<{
+    ok: boolean;
+    modelStatus: SopModelStatus | null;
+    message: string;
+}> {
+    return apiRequest('/api/sop/model/warmup', { method: 'POST' });
+}
+
+export function clearSopTrainingSamples(): Promise<{
+    ok: boolean;
+    removedCount: number;
+    modelStatus?: SopModelStatus | null;
+    message: string;
+}> {
+    return apiRequest('/api/sop/training-samples', { method: 'DELETE' });
+}
+
+export function fetchInspectorPhotos(options?: {
+    status?: InspectorStatusFilter;
+    group?: string;
+    batchId?: string;
+    validatedFolder?: string;
+    sopCategory?: string;
+    search?: string;
+    limit?: number;
+    offset?: number;
+}): Promise<InspectorPhotosResponse> {
+    const params = new URLSearchParams();
+    if (options?.status && options.status !== 'all') params.set('status', options.status);
+    if (options?.group) params.set('group', options.group);
+    if (options?.batchId) params.set('batchId', options.batchId);
+    if (options?.validatedFolder) params.set('validatedFolder', options.validatedFolder);
+    if (options?.sopCategory) params.set('sopCategory', options.sopCategory);
+    if (options?.search) params.set('search', options.search);
+    if (options?.limit !== undefined) params.set('limit', String(options.limit));
+    if (options?.offset !== undefined) params.set('offset', String(options.offset));
+    const qs = params.toString();
+    return apiRequest(`/api/inspector/photos${qs ? `?${qs}` : ''}`);
+}
+
+export function reanalyzeInspectorPhoto(payload: {
+    batchId: string;
+    filename: string;
+}): Promise<{
+    ok: boolean;
+    photo: InspectorPhotoItem | null;
+    suggestedFolder: string;
+    hasTimestampWatermark: boolean;
+    sopDecision: string | null;
+    message: string;
+}> {
+    return apiRequest('/api/inspector/photos/reanalyze', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+    });
+}
+
+export function submitInspectorDecision(payload: {
+    batchId: string;
+    filename: string;
+    action: 'approve' | 'reject' | 'needs_review';
+    district?: string;
+    village?: string;
+    lat?: number | string | null;
+    lng?: number | string | null;
+    sopCategory?: string;
+    reviewNote?: string;
+    docAuditOverride?: Partial<DocAuditResult> | null;
+    trainModel?: boolean;
+}): Promise<{
+    ok: boolean;
+    action: string;
+    validatedFolder: string | null;
+    trained: boolean;
+    photo: InspectorPhotoItem | null;
+    message: string;
+}> {
+    return apiRequest('/api/inspector/photos/decision', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+    });
+}
+
+export function bulkInspectorAction(payload: {
+    items: Array<{ batchId: string; filename: string }>;
+    action: 'approve' | 'reject' | 'needs_review' | 'revalidate';
+    reviewNote?: string;
+    sopCategory?: string;
+    district?: string;
+    village?: string;
+    trainModel?: boolean;
+}): Promise<{
+    ok: boolean;
+    action: string;
+    processed: number;
+    succeeded: number;
+    failed: number;
+    errors: Array<{ batchId: string; filename: string; error: string }>;
+    message: string;
+}> {
+    return apiRequest('/api/inspector/photos/bulk', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+    });
+}
+
+export function testLocalPhoto(payload: {
+    imageBase64: string;
+    mimeType?: string;
+    filename?: string;
+}): Promise<LocalPhotoTestResult> {
+    return apiRequest('/api/inspector/test-local', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+    });
+}
+
+export function fetchFactoryResetPreview(): Promise<FactoryResetPreview> {
+    return apiRequest('/api/system/factory-reset/preview');
+}
+
+export function executeFactoryReset(confirmText: string): Promise<FactoryResetResult> {
+    return apiRequest('/api/system/factory-reset', {
+        method: 'POST',
+        body: JSON.stringify({ confirmText }),
+    });
 }

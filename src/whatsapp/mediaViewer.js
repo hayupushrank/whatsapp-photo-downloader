@@ -105,18 +105,19 @@ async function getCurrentViewerMediaSignature(page) {
 async function waitForViewerMediaChange(page, prevSrc, timeoutMs = 3500, shouldInterrupt) {
     if (!prevSrc) {
         await interruptibleSleep(450, shouldInterrupt);
-        return;
+        return !(shouldInterrupt && shouldInterrupt());
     }
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
-        if (shouldInterrupt && shouldInterrupt()) return;
+        if (shouldInterrupt && shouldInterrupt()) return false;
         const curSrc = await getCurrentViewerMediaSignature(page);
         if (curSrc && curSrc !== prevSrc) {
             await interruptibleSleep(120, shouldInterrupt);
-            return;
+            return true;
         }
         await interruptibleSleep(120, shouldInterrupt);
     }
+    return false;
 }
 
 async function readMediaViewerHeaderMeta(page) {

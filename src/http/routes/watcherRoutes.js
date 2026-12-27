@@ -1,4 +1,5 @@
 const express = require('express');
+const { SESSION_COOKIE_NAME } = require('../authMiddleware');
 
 function createWatcherRouter(controller) {
     const router = express.Router();
@@ -159,6 +160,52 @@ function createWatcherRouter(controller) {
             controller.emitLog('error', `Profile reset failed: ${err.message}`);
             return res.status(500).json({ ok: false, error: err.message });
         }
+    });
+
+    // Preview exact folders, counts, and preserved trained model samples before Factory Reset
+    router.get('/api/system/factory-reset/preview', (_req, res) => {
+        try {
+            const preview = controller.getFactoryResetPreview();
+            return res.json({ ok: true, ...preview });
+        } catch (err) {
+            return res.status(500).json({ ok: false, error: err.message });
+        }
+    });
+
+    // Execute Factory Reset (wipes photos, SQLite, WA profile/cookies, logs — preserves trained model knowledge base)
+    router.post('/api/system/factory-reset', async (req, res) => {
+        try {
+            const confirmText = String(req.body?.confirmText || '').trim().toUpperCase();
+            if (confirmText !== 'RESET') {
+                return res.status(400).json({
+                    ok: false,
+                    error: 'Confirmation required: send { "confirmText": "RESET" } to perform factory reset.',
+                });
+            }
+            const result = await controller.factoryReset();
+            res.setHeader(
+                'Set-Cookie',
+                `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`
+            );
+            return res.json(result);
+        } catch (err) {
+            controller.emitLog('error', `Factory reset failed: ${err.message}`);
+            return res.status(500).json({ ok: false, error: err.message });
+        }
+    });
+
+    // Loopback-only graceful app shutdown endpoint (used by Stop-App.bat to close Playwright + Node cleanly)
+    router.post('/api/system/shutdown', (req, res) => {
+        const remote = String(req.socket?.remoteAddress || '').trim();
+        const isLoopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+        if (!isLoopback) {
+            return res.status(403).json({ ok: false, error: 'Shutdown endpoint is restricted to localhost.' });
+        }
+        res.json({ ok: true, message: 'Shutting down WA Drive Batcher and closing Playwright browser...' });
+        setTimeout(() => {
+            controller.requestAppShutdown();
+        }, 60).unref();
+        return undefined;
     });
 
     return router;

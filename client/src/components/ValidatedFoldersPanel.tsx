@@ -21,10 +21,6 @@ import {
     Chip,
     CircularProgress,
     Collapse,
-    Dialog,
-    DialogActions,
-    DialogContent,
-    DialogTitle,
     Grid,
     IconButton,
     InputAdornment,
@@ -43,7 +39,7 @@ import {
     Tooltip,
     Typography,
 } from '@mui/material';
-import EditLocationAltIcon from '@mui/icons-material/EditLocationAlt';
+import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import KeyboardArrowRightIcon from '@mui/icons-material/KeyboardArrowRight';
@@ -52,18 +48,21 @@ import RefreshIcon from '@mui/icons-material/Refresh';
 import SearchIcon from '@mui/icons-material/Search';
 import StopIcon from '@mui/icons-material/Stop';
 import VerifiedOutlinedIcon from '@mui/icons-material/VerifiedOutlined';
+import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import {
     fetchValidatedFolderDetail,
     getValidatedPhotoUrl,
-    manualValidatePhoto,
 } from '../api';
+import { getSopCategoryShortLabel } from '../constants/defaults';
 import { MONO_FONT } from '../theme';
 import { formatShortDateTime } from '../utils/formatters';
 import type {
+    SopChecklistSummary,
     ValidatedFolderSummary,
     ValidatedPhotoEntry,
     ValidationProgress,
 } from '../types';
+import { SopChecklistBanner } from './SopChecklistBanner';
 
 interface ValidatedFoldersPanelProps {
     folders: ValidatedFolderSummary[];
@@ -73,18 +72,19 @@ interface ValidatedFoldersPanelProps {
     onRevalidateNeedsReview: () => void;
     onStopValidation: () => void;
     onOpenValidatedFolder: (folderName?: string) => void;
-    onNotify: (message: string, severity?: 'success' | 'error' | 'info') => void;
+    onInspectPhoto?: (target: { batchId: string; filename: string }) => void;
     initialSearch?: string;
     filterNonce?: number;
 }
 
 interface ValidatedPhotosExpandProps {
     folder: ValidatedFolderSummary;
-    onAssignLocation: (photo: ValidatedPhotoEntry) => void;
+    onInspectPhoto?: (target: { batchId: string; filename: string }) => void;
 }
 
-function ValidatedPhotosExpand({ folder, onAssignLocation }: ValidatedPhotosExpandProps) {
+function ValidatedPhotosExpand({ folder, onInspectPhoto }: ValidatedPhotosExpandProps) {
     const [photos, setPhotos] = useState<ValidatedPhotoEntry[]>([]);
+    const [sopChecklist, setSopChecklist] = useState<SopChecklistSummary | undefined>(undefined);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
 
@@ -93,8 +93,11 @@ function ValidatedPhotosExpand({ folder, onAssignLocation }: ValidatedPhotosExpa
         setLoading(true);
         setError(null);
         fetchValidatedFolderDetail(folder.folderName)
-            .then((list) => {
-                if (!cancelled) setPhotos(list);
+            .then((res) => {
+                if (!cancelled) {
+                    setPhotos(res.photos);
+                    setSopChecklist(res.sopChecklist);
+                }
             })
             .catch((err: unknown) => {
                 if (!cancelled) {
@@ -130,9 +133,10 @@ function ValidatedPhotosExpand({ folder, onAssignLocation }: ValidatedPhotosExpa
 
     return (
         <Box sx={{ p: 2, bgcolor: 'action.hover' }}>
+            {folder.status === 'validated' && <SopChecklistBanner checklist={sopChecklist} />}
             <Typography variant="subtitle2" color="text.secondary" sx={{ mb: 1.5 }}>
                 {folder.status === 'rejected'
-                    ? `Rejected Photos (${photos.length}) · Moved to rejected/ (missing timestamp watermark)`
+                    ? `Rejected Photos (${photos.length}) · Moved to rejected/ (missing timestamp watermark or non-SOP)`
                     : `Validated Photos (${photos.length}) · Saved with complete manifest.json`}
             </Typography>
             <Grid container spacing={1.5}>
@@ -148,7 +152,14 @@ function ValidatedPhotosExpand({ folder, onAssignLocation }: ValidatedPhotosExpa
                                     image={imgUrl}
                                     alt={photo.filename}
                                     loading="lazy"
-                                    sx={{ objectFit: 'cover', bgcolor: 'background.default' }}
+                                    onClick={() =>
+                                        onInspectPhoto?.({ batchId: photo.batchId, filename: photo.filename })
+                                    }
+                                    sx={{
+                                        objectFit: 'cover',
+                                        bgcolor: 'background.default',
+                                        cursor: onInspectPhoto ? 'pointer' : 'default',
+                                    }}
                                 />
                                 <CardContent sx={{ p: 1, flexGrow: 1, display: 'flex', flexDirection: 'column', gap: 0.5 }}>
                                     <Typography
@@ -190,19 +201,45 @@ function ValidatedPhotosExpand({ folder, onAssignLocation }: ValidatedPhotosExpa
                                             {photo.validationError}
                                         </Typography>
                                     )}
-                                    <Box sx={{ mt: 'auto', pt: 0.5 }}>
-                                        <Button
-                                            size="small"
-                                            fullWidth
-                                            variant={photo.validationStatus === 'needs_review' ? 'contained' : 'text'}
-                                            color={photo.validationStatus === 'needs_review' ? 'warning' : 'inherit'}
-                                            startIcon={<EditLocationAltIcon fontSize="small" />}
-                                            onClick={() => onAssignLocation(photo)}
-                                            sx={{ fontSize: '0.7rem', py: 0.25 }}
-                                        >
-                                            {photo.validationStatus === 'needs_review' ? 'Assign Location' : 'Edit Location'}
-                                        </Button>
-                                    </Box>
+                                    <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                                        {photo.sopCategory && (
+                                            <Chip
+                                                size="small"
+                                                color={photo.sopCategory === 'non_sop' ? 'error' : 'info'}
+                                                variant="outlined"
+                                                label={getSopCategoryShortLabel(photo.sopCategory)}
+                                                sx={{ height: 18, fontSize: '0.62rem', fontWeight: 600 }}
+                                            />
+                                        )}
+                                        {photo.docAudit?.issues && photo.docAudit.issues.length > 0 && (
+                                            <Tooltip title={photo.docAudit.issues.join(' • ')}>
+                                                <Chip
+                                                    size="small"
+                                                    color="warning"
+                                                    icon={<WarningAmberIcon sx={{ fontSize: '0.72rem !important' }} />}
+                                                    label="Doc-1"
+                                                    sx={{ height: 18, fontSize: '0.62rem', fontWeight: 700 }}
+                                                />
+                                            </Tooltip>
+                                        )}
+                                    </Stack>
+                                    {onInspectPhoto && (
+                                        <Box sx={{ mt: 'auto', pt: 0.5 }}>
+                                            <Button
+                                                size="small"
+                                                fullWidth
+                                                variant={photo.validationStatus === 'needs_review' ? 'contained' : 'outlined'}
+                                                color={photo.validationStatus === 'needs_review' ? 'warning' : 'primary'}
+                                                startIcon={<FactCheckOutlinedIcon sx={{ fontSize: '0.9rem !important' }} />}
+                                                onClick={() =>
+                                                    onInspectPhoto({ batchId: photo.batchId, filename: photo.filename })
+                                                }
+                                                sx={{ fontSize: '0.7rem', py: 0.25 }}
+                                            >
+                                                {photo.validationStatus === 'needs_review' ? 'Review & Fix' : 'Inspect & Edit'}
+                                            </Button>
+                                        </Box>
+                                    )}
                                 </CardContent>
                             </Card>
                         </Grid>
@@ -223,7 +260,7 @@ export function ValidatedFoldersPanel({
     onRevalidateNeedsReview,
     onStopValidation,
     onOpenValidatedFolder,
-    onNotify,
+    onInspectPhoto,
     initialSearch,
     filterNonce = 0,
 }: ValidatedFoldersPanelProps) {
@@ -241,72 +278,8 @@ export function ValidatedFoldersPanel({
         }
     }, [filterNonce, initialSearch]);
 
-    const [manualTarget, setManualTarget] = useState<ValidatedPhotoEntry | null>(null);
-    const [manualDistrict, setManualDistrict] = useState('');
-    const [manualVillage, setManualVillage] = useState('');
-    const [manualLat, setManualLat] = useState('');
-    const [manualLng, setManualLng] = useState('');
-    const [savingManual, setSavingManual] = useState(false);
-
     const isRunning = Boolean(validation?.running);
     const needsReviewFolder = folders.find((f) => f.status === 'needs_review');
-
-    const openManualDialog = (photo: ValidatedPhotoEntry) => {
-        setManualTarget(photo);
-        setManualDistrict(photo.district || '');
-        setManualVillage(photo.village || '');
-        setManualLat(photo.photoLat !== null ? String(photo.photoLat) : '');
-        setManualLng(photo.photoLng !== null ? String(photo.photoLng) : '');
-    };
-
-    const handleSaveManual = async () => {
-        if (!manualTarget || savingManual) return;
-
-        const rawLat = manualLat.trim();
-        const rawLng = manualLng.trim();
-        let parsedLat: number | null = null;
-        let parsedLng: number | null = null;
-
-        if (rawLat || rawLng) {
-            if (!rawLat || !rawLng) {
-                onNotify('Provide both Latitude and Longitude, or leave both blank.', 'error');
-                return;
-            }
-            const latNum = Number(rawLat);
-            const lngNum = Number(rawLng);
-            if (
-                !Number.isFinite(latNum) ||
-                !Number.isFinite(lngNum) ||
-                latNum < -90 ||
-                latNum > 90 ||
-                lngNum < -180 ||
-                lngNum > 180
-            ) {
-                onNotify('Latitude must be between -90..90 and Longitude between -180..180.', 'error');
-                return;
-            }
-            parsedLat = latNum;
-            parsedLng = lngNum;
-        }
-
-        setSavingManual(true);
-        try {
-            const res = await manualValidatePhoto({
-                batchId: manualTarget.batchId,
-                filename: manualTarget.filename,
-                district: manualDistrict.trim(),
-                village: manualVillage.trim(),
-                lat: parsedLat,
-                lng: parsedLng,
-            });
-            onNotify(res.message || `Assigned to ${res.validatedFolder}`, 'success');
-            setManualTarget(null);
-        } catch (err: unknown) {
-            onNotify(err instanceof Error ? err.message : 'Manual validation failed', 'error');
-        } finally {
-            setSavingManual(false);
-        }
-    };
 
     const columns = useMemo(
         () => [
@@ -625,11 +598,23 @@ export function ValidatedFoldersPanel({
                         {table.getRowModel().rows.length === 0 ? (
                             <TableRow>
                                 <TableCell colSpan={columns.length} align="center" sx={{ py: 5 }}>
-                                    <Typography variant="body2" color="text.secondary">
-                                        {folders.length === 0
-                                            ? 'No validated folders yet. Click "Validate Pending" above to OCR watermarks and organize photos by District & Village.'
-                                            : 'No validated folders match your search.'}
-                                    </Typography>
+                                    <Stack spacing={1.25} alignItems="center">
+                                        <Typography variant="body2" color="text.secondary">
+                                            {folders.length === 0
+                                                ? 'No validated village folders yet. Run validation to OCR watermarks and organize photos by District & Village.'
+                                                : 'No validated folders match your search.'}
+                                        </Typography>
+                                        {folders.length === 0 && pendingCount > 0 && !isRunning && (
+                                            <Button
+                                                size="small"
+                                                variant="contained"
+                                                startIcon={<VerifiedOutlinedIcon />}
+                                                onClick={onValidatePending}
+                                            >
+                                                Validate {pendingCount} Pending Photo(s)
+                                            </Button>
+                                        )}
+                                    </Stack>
                                 </TableCell>
                             </TableRow>
                         ) : (
@@ -658,7 +643,7 @@ export function ValidatedFoldersPanel({
                                             <Collapse in={row.getIsExpanded()} timeout="auto" unmountOnExit>
                                                 <ValidatedPhotosExpand
                                                     folder={row.original}
-                                                    onAssignLocation={openManualDialog}
+                                                    onInspectPhoto={onInspectPhoto}
                                                 />
                                             </Collapse>
                                         </TableCell>
@@ -681,86 +666,6 @@ export function ValidatedFoldersPanel({
                     setPagination({ pageIndex: 0, pageSize: parseInt(e.target.value, 10) })
                 }
             />
-
-            {/* Manual Location Assignment Dialog */}
-            <Dialog
-                open={Boolean(manualTarget)}
-                onClose={() => !savingManual && setManualTarget(null)}
-                maxWidth="xs"
-                fullWidth
-            >
-                {manualTarget && (
-                    <>
-                        <DialogTitle>Assign Validated Location</DialogTitle>
-                        <DialogContent dividers>
-                            <Stack spacing={1.75}>
-                                <Typography variant="caption" color="text.secondary">
-                                    Photo: <code style={{ fontFamily: MONO_FONT }}>{manualTarget.filename}</code>
-                                </Typography>
-                                <TextField
-                                    label="District (Kecamatan)"
-                                    size="small"
-                                    fullWidth
-                                    placeholder="e.g. Ciwaringin"
-                                    value={manualDistrict}
-                                    onChange={(e) => setManualDistrict(e.target.value)}
-                                />
-                                <TextField
-                                    label="Village (Desa / Kelurahan)"
-                                    size="small"
-                                    fullWidth
-                                    placeholder="e.g. Gintung Kidul"
-                                    value={manualVillage}
-                                    onChange={(e) => setManualVillage(e.target.value)}
-                                />
-                                <Grid container spacing={1.25}>
-                                    <Grid size={{ xs: 6 }}>
-                                        <TextField
-                                            label="Latitude (optional)"
-                                            size="small"
-                                            fullWidth
-                                            placeholder="-6.668103"
-                                            value={manualLat}
-                                            onChange={(e) => setManualLat(e.target.value)}
-                                        />
-                                    </Grid>
-                                    <Grid size={{ xs: 6 }}>
-                                        <TextField
-                                            label="Longitude (optional)"
-                                            size="small"
-                                            fullWidth
-                                            placeholder="108.379199"
-                                            value={manualLng}
-                                            onChange={(e) => setManualLng(e.target.value)}
-                                        />
-                                    </Grid>
-                                </Grid>
-                                <Typography variant="caption" color="text.secondary">
-                                    Tip: You can enter Latitude &amp; Longitude alone and leave District/Village
-                                    blank to auto-resolve them via the map geocoder.
-                                </Typography>
-                            </Stack>
-                        </DialogContent>
-                        <DialogActions sx={{ px: 2.5, py: 1.5 }}>
-                            <Button onClick={() => setManualTarget(null)} disabled={savingManual} color="inherit">
-                                Cancel
-                            </Button>
-                            <Button
-                                variant="contained"
-                                disabled={
-                                    savingManual ||
-                                    (!manualDistrict.trim() &&
-                                        !manualVillage.trim() &&
-                                        (!manualLat.trim() || !manualLng.trim()))
-                                }
-                                onClick={() => void handleSaveManual()}
-                            >
-                                {savingManual ? 'Saving…' : 'Save & Move to Validated'}
-                            </Button>
-                        </DialogActions>
-                    </>
-                )}
-            </Dialog>
         </Paper>
     );
 }

@@ -217,6 +217,7 @@ test('media exception filters: blocks link/map thumbnails, stickers, GIFs, tiny 
     await storage.updateSettings({
         groupName: 'Delivery KSM cirebon',
         driveSyncFolder: syncDir,
+        sopFilter: { enabled: false },
     });
 
     const settings = storage.getSettings();

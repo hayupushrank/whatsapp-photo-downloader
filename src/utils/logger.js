@@ -328,6 +328,56 @@ class AppLogger {
         return this._writeChain;
     }
 
+    async clearAllLogFiles() {
+        if (this._flushTimer) {
+            clearTimeout(this._flushTimer);
+            this._flushTimer = null;
+        }
+        this._txtQueue.length = 0;
+        this._jsonlQueue.length = 0;
+        try {
+            await this._writeChain;
+        } catch {
+            // Ignore prior write errors
+        }
+
+        let removedFilesCount = 0;
+        const baseDir = path.dirname(this.logFilePath);
+        const baseName = path.basename(this.logFilePath);
+
+        if (fs.existsSync(baseDir)) {
+            const entries = await fsp.readdir(baseDir, { withFileTypes: true }).catch(() => []);
+            for (const entry of entries) {
+                if (!entry.isFile()) continue;
+                if (entry.name === baseName || /^txt(?:-|\.)[\w.-]*\.log$/i.test(entry.name)) {
+                    try {
+                        await fsp.rm(path.join(baseDir, entry.name), { force: true });
+                        removedFilesCount += 1;
+                    } catch {
+                        // Best-effort cleanup
+                    }
+                }
+            }
+        }
+
+        if (fs.existsSync(this.logsDir)) {
+            const entries = await fsp.readdir(this.logsDir, { withFileTypes: true }).catch(() => []);
+            for (const entry of entries) {
+                if (!entry.isFile()) continue;
+                if (/\.(jsonl|log)$/i.test(entry.name)) {
+                    try {
+                        await fsp.rm(path.join(this.logsDir, entry.name), { force: true });
+                        removedFilesCount += 1;
+                    } catch {
+                        // Best-effort cleanup
+                    }
+                }
+            }
+        }
+
+        return { removedFilesCount };
+    }
+
     async close() {
         await this.flush();
         this._closed = true;

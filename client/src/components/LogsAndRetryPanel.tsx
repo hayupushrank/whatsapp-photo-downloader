@@ -22,6 +22,7 @@ import {
     DialogTitle,
     FormControl,
     FormControlLabel,
+    IconButton,
     InputAdornment,
     InputLabel,
     MenuItem,
@@ -43,22 +44,31 @@ import {
     Tooltip,
     Typography,
 } from '@mui/material';
+import CheckIcon from '@mui/icons-material/Check';
 import ClearAllIcon from '@mui/icons-material/ClearAll';
+import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import DeleteSweepOutlinedIcon from '@mui/icons-material/DeleteSweepOutlined';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import DownloadOutlinedIcon from '@mui/icons-material/DownloadOutlined';
+import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
+import KeyboardArrowRightIcon from '@mui/icons-material/KeyboardArrowRight';
 import ReplayIcon from '@mui/icons-material/Replay';
 import SearchIcon from '@mui/icons-material/Search';
+import TerminalIcon from '@mui/icons-material/Terminal';
+import VerticalAlignBottomIcon from '@mui/icons-material/VerticalAlignBottom';
+import WrapTextIcon from '@mui/icons-material/WrapText';
 import { getLogDownloadUrl } from '../api';
+import type { StreamHealth } from '../hooks/useWatcherStream';
 import { MONO_FONT } from '../theme';
-import { formatShortTime } from '../utils/formatters';
+import { formatShortTime, formatTerminalTime } from '../utils/formatters';
 import type { LogEntry, LogLevel, RetryItem } from '../types';
 
 interface LogsAndRetryPanelProps {
     logs: LogEntry[];
     retryQueue: RetryItem[];
     isRetrying: boolean;
+    streamHealth?: StreamHealth;
     onRetryOne: (id: string) => void;
     onDismissOne: (id: string) => void;
     onClearRetryQueue: (mode: 'all' | 'permanent') => void;
@@ -66,19 +76,48 @@ interface LogsAndRetryPanelProps {
     onOpenLogFile: () => void;
 }
 
-function getLogLevelColor(level: LogLevel): string {
+const TERM = {
+    bg: '#0d1117',
+    chromeBg: '#161b22',
+    border: '#30363d',
+    gutterBorder: '#21262d',
+    gutterText: '#484f58',
+    timeText: '#6e7681',
+    moduleText: '#79c0ff',
+    text: '#e6edf3',
+    mutedText: '#8b949e',
+    codeText: '#f0883e',
+    hoverBg: 'rgba(110, 118, 129, 0.14)',
+    warnBg: 'rgba(210, 153, 34, 0.08)',
+    errorBg: 'rgba(248, 81, 73, 0.11)',
+    info: '#58a6ff',
+    success: '#3fb950',
+    warn: '#d29922',
+    error: '#f85149',
+    debug: '#8b949e',
+};
+
+function getTerminalLevelStyle(level: LogLevel): { color: string; label: string; rowBg?: string } {
     switch (level) {
         case 'success':
-            return 'success.main';
+            return { color: TERM.success, label: 'OK' };
         case 'warn':
-            return 'warning.main';
+            return { color: TERM.warn, label: 'WARN', rowBg: TERM.warnBg };
         case 'error':
-            return 'error.main';
+            return { color: TERM.error, label: 'ERROR', rowBg: TERM.errorBg };
         case 'debug':
-            return 'text.secondary';
+            return { color: TERM.debug, label: 'DEBUG' };
         default:
-            return 'info.main';
+            return { color: TERM.info, label: 'INFO' };
     }
+}
+
+function formatTerminalLogLine(entry: LogEntry): string {
+    const ts = formatTerminalTime(entry.timestamp);
+    const lvl = entry.level.toUpperCase().padEnd(7, ' ');
+    const mod = `[${entry.module || 'app'}]`;
+    const codeSuffix = entry.code ? ` (${entry.code})` : '';
+    return `${ts}  ${lvl}  ${mod}  ${entry.message}${codeSuffix}`;
 }
 
 function getCategoryChipProps(category?: string): {
@@ -122,6 +161,7 @@ export function LogsAndRetryPanel({
     logs,
     retryQueue,
     isRetrying,
+    streamHealth = 'live',
     onRetryOne,
     onDismissOne,
     onClearRetryQueue,
@@ -134,6 +174,10 @@ export function LogsAndRetryPanel({
     const [logSearch, setLogSearch] = useState('');
     const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
     const [autoScroll, setAutoScroll] = useState(true);
+    const [wrapLines, setWrapLines] = useState(true);
+    const [isAtBottom, setIsAtBottom] = useState(true);
+    const [copiedAll, setCopiedAll] = useState(false);
+    const [copiedLineId, setCopiedLineId] = useState<string | null>(null);
     const logContainerRef = useRef<HTMLDivElement | null>(null);
 
     const [retrySorting, setRetrySorting] = useState<SortingState>([
@@ -191,8 +235,64 @@ export function LogsAndRetryPanel({
     useEffect(() => {
         if (activeTab === 'activity' && autoScroll && logContainerRef.current) {
             logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
+            setIsAtBottom(true);
         }
     }, [filteredLogs, autoScroll, activeTab]);
+
+    const handleTerminalScroll = () => {
+        const el = logContainerRef.current;
+        if (!el) return;
+        const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+        const nearBottom = distanceFromBottom <= 36;
+        setIsAtBottom(nearBottom);
+        if (!nearBottom && autoScroll) {
+            setAutoScroll(false);
+        }
+    };
+
+    const handleJumpToBottom = () => {
+        const el = logContainerRef.current;
+        if (el) {
+            el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+        }
+        setAutoScroll(true);
+        setIsAtBottom(true);
+    };
+
+    const handleCopyAll = async () => {
+        if (filteredLogs.length === 0) return;
+        const text = filteredLogs.map((entry) => formatTerminalLogLine(entry)).join('\n');
+        try {
+            await navigator.clipboard.writeText(text);
+            setCopiedAll(true);
+            setTimeout(() => setCopiedAll(false), 1500);
+        } catch {
+            // Clipboard permission fallback
+        }
+    };
+
+    const handleCopyLine = async (entry: LogEntry, e: React.MouseEvent) => {
+        e.stopPropagation();
+        let text = formatTerminalLogLine(entry);
+        if (entry.meta || entry.requestId) {
+            text += `\n${JSON.stringify(
+                {
+                    ...(entry.code ? { code: entry.code } : {}),
+                    ...(entry.requestId ? { requestId: entry.requestId } : {}),
+                    ...(entry.meta ? { meta: entry.meta } : {}),
+                },
+                null,
+                2
+            )}`;
+        }
+        try {
+            await navigator.clipboard.writeText(text);
+            setCopiedLineId(entry.id);
+            setTimeout(() => setCopiedLineId((cur) => (cur === entry.id ? null : cur)), 1500);
+        } catch {
+            // Clipboard permission fallback
+        }
+    };
 
     const retryColumns = useMemo(
         () => [
@@ -338,14 +438,40 @@ export function LogsAndRetryPanel({
         getPaginationRowModel: getPaginationRowModel(),
     });
 
+    const lineDigits = Math.max(3, String(filteredLogs.length).length);
+    const gutterWidthPx = Math.max(40, lineDigits * 8 + 18);
+    const isStreamLive = streamHealth === 'live';
+    const isStreamOffline = streamHealth === 'offline';
+    const streamBadgeLabel =
+        streamHealth === 'live'
+            ? 'LIVE'
+            : streamHealth === 'polling'
+              ? 'POLLING'
+              : streamHealth === 'offline'
+                ? 'OFFLINE'
+                : 'CONNECTING';
+    const streamBadgeColor = isStreamLive
+        ? TERM.success
+        : isStreamOffline
+          ? TERM.error
+          : TERM.warn;
+
     return (
-        <Paper sx={{ overflow: 'hidden' }}>
+        <Paper
+            sx={{
+                flex: 1,
+                minHeight: { xs: '70vh', md: 0 },
+                display: 'flex',
+                flexDirection: 'column',
+                overflow: 'hidden',
+            }}
+        >
             <Stack
                 direction={{ xs: 'column', lg: 'row' }}
                 justifyContent="space-between"
                 alignItems={{ xs: 'stretch', lg: 'center' }}
                 spacing={1}
-                sx={{ px: 2, pt: 1, borderBottom: 1, borderColor: 'divider' }}
+                sx={{ px: 2, pt: 0.75, borderBottom: 1, borderColor: 'divider', flexShrink: 0 }}
             >
                 <Tabs
                     value={activeTab}
@@ -530,7 +656,7 @@ export function LogsAndRetryPanel({
                     alignItems="center"
                     flexWrap="wrap"
                     useFlexGap
-                    sx={{ px: 2, py: 1, borderBottom: 1, borderColor: 'divider' }}
+                    sx={{ px: 2, py: 0.75, borderBottom: 1, borderColor: 'divider', flexShrink: 0 }}
                 >
                     {LOG_LEVEL_CHIPS.filter((c) => c.value !== 'debug' || levelCounts.debug > 0).map((chip) => {
                         const selected = logLevel === chip.value;
@@ -556,122 +682,473 @@ export function LogsAndRetryPanel({
 
             {activeTab === 'activity' ? (
                 <Box
-                    ref={logContainerRef}
                     sx={{
-                        height: 360,
-                        overflowY: 'auto',
-                        p: 1.5,
-                        bgcolor: 'background.default',
-                        fontFamily: MONO_FONT,
-                        fontSize: '0.78rem',
+                        flex: 1,
+                        minHeight: 0,
                         display: 'flex',
                         flexDirection: 'column',
-                        gap: 0.5,
+                        bgcolor: TERM.bg,
+                        color: TERM.text,
+                        position: 'relative',
+                        overflow: 'hidden',
                     }}
                 >
-                    {filteredLogs.length === 0 ? (
-                        <Typography variant="body2" color="text.secondary" align="center" sx={{ py: 6 }}>
-                            {logs.length === 0
-                                ? 'No activity log entries yet.'
-                                : 'No log entries match your level, module, or search filter.'}
-                        </Typography>
-                    ) : (
-                        filteredLogs.map((entry) => {
-                            const hasDetails = Boolean(entry.meta || entry.code || entry.requestId);
-                            const expanded = expandedLogId === entry.id;
-                            return (
+                    {/* Authentic Terminal Title / Status Bar */}
+                    <Stack
+                        direction="row"
+                        alignItems="center"
+                        justifyContent="space-between"
+                        spacing={1}
+                        sx={{
+                            px: 1.5,
+                            py: 0.65,
+                            bgcolor: TERM.chromeBg,
+                            borderBottom: `1px solid ${TERM.border}`,
+                            flexShrink: 0,
+                            userSelect: 'none',
+                        }}
+                    >
+                        <Stack direction="row" alignItems="center" spacing={1} sx={{ minWidth: 0 }}>
+                            <Stack direction="row" spacing={0.65} alignItems="center">
+                                <Box sx={{ width: 10, height: 10, borderRadius: '50%', bgcolor: '#ff5f56' }} />
+                                <Box sx={{ width: 10, height: 10, borderRadius: '50%', bgcolor: '#ffbd2e' }} />
+                                <Box sx={{ width: 10, height: 10, borderRadius: '50%', bgcolor: '#27c93f' }} />
+                            </Stack>
+                            <TerminalIcon sx={{ fontSize: 15, color: TERM.mutedText, ml: 0.5 }} />
+                            <Typography
+                                variant="caption"
+                                noWrap
+                                sx={{
+                                    fontFamily: MONO_FONT,
+                                    fontSize: '0.73rem',
+                                    color: TERM.text,
+                                    fontWeight: 600,
+                                }}
+                            >
+                                wa-drive-batcher — live log stream
+                            </Typography>
+                            <Box
+                                component="span"
+                                sx={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 0.5,
+                                    px: 0.75,
+                                    py: 0.15,
+                                    borderRadius: 1,
+                                    fontFamily: MONO_FONT,
+                                    fontSize: '0.65rem',
+                                    fontWeight: 700,
+                                    bgcolor: isStreamLive
+                                        ? 'rgba(63, 185, 80, 0.14)'
+                                        : isStreamOffline
+                                          ? 'rgba(248, 81, 73, 0.16)'
+                                          : 'rgba(210, 153, 34, 0.18)',
+                                    color: streamBadgeColor,
+                                    border: `1px solid ${
+                                        isStreamLive
+                                            ? 'rgba(63, 185, 80, 0.35)'
+                                            : isStreamOffline
+                                              ? 'rgba(248, 81, 73, 0.4)'
+                                              : 'rgba(210, 153, 34, 0.4)'
+                                    }`,
+                                }}
+                            >
                                 <Box
-                                    key={entry.id}
-                                    onClick={() => hasDetails && setExpandedLogId(expanded ? null : entry.id)}
+                                    component="span"
                                     sx={{
-                                        px: 0.75,
-                                        py: 0.4,
-                                        borderRadius: 1,
-                                        cursor: hasDetails ? 'pointer' : 'default',
-                                        '&:hover': { bgcolor: 'action.hover' },
+                                        width: 6,
+                                        height: 6,
+                                        borderRadius: '50%',
+                                        bgcolor: 'currentColor',
+                                    }}
+                                />
+                                {streamBadgeLabel}
+                            </Box>
+                        </Stack>
+
+                        <Stack direction="row" alignItems="center" spacing={0.75} sx={{ flexShrink: 0 }}>
+                            <Typography
+                                variant="caption"
+                                sx={{
+                                    fontFamily: MONO_FONT,
+                                    fontSize: '0.7rem',
+                                    color: TERM.mutedText,
+                                    fontVariantNumeric: 'tabular-nums',
+                                    display: { xs: 'none', sm: 'inline' },
+                                }}
+                            >
+                                {filteredLogs.length === logs.length
+                                    ? `${logs.length} lines`
+                                    : `${filteredLogs.length} / ${logs.length} lines`}
+                            </Typography>
+
+                            <Tooltip title={wrapLines ? 'Switch to single-line horizontal scroll' : 'Wrap long lines'}>
+                                <Button
+                                    size="small"
+                                    onClick={() => setWrapLines((w) => !w)}
+                                    startIcon={<WrapTextIcon sx={{ fontSize: '14px !important' }} />}
+                                    sx={{
+                                        minWidth: 0,
+                                        px: 0.9,
+                                        py: 0.2,
+                                        fontSize: '0.7rem',
+                                        fontFamily: MONO_FONT,
+                                        textTransform: 'none',
+                                        color: wrapLines ? TERM.info : TERM.mutedText,
+                                        bgcolor: wrapLines ? 'rgba(88, 166, 255, 0.12)' : 'transparent',
+                                        border: `1px solid ${wrapLines ? 'rgba(88, 166, 255, 0.35)' : TERM.border}`,
+                                        '&:hover': { bgcolor: 'rgba(110, 118, 129, 0.2)' },
                                     }}
                                 >
-                                    <Box
+                                    Wrap
+                                </Button>
+                            </Tooltip>
+
+                            <Tooltip title="Copy all visible terminal output">
+                                <span>
+                                    <Button
+                                        size="small"
+                                        disabled={filteredLogs.length === 0}
+                                        onClick={() => void handleCopyAll()}
+                                        startIcon={
+                                            copiedAll ? (
+                                                <CheckIcon sx={{ fontSize: '14px !important' }} />
+                                            ) : (
+                                                <ContentCopyIcon sx={{ fontSize: '14px !important' }} />
+                                            )
+                                        }
                                         sx={{
-                                            display: 'grid',
-                                            gridTemplateColumns: '76px 58px 78px minmax(0, 1fr)',
-                                            gap: 1,
-                                            alignItems: 'baseline',
+                                            minWidth: 0,
+                                            px: 0.9,
+                                            py: 0.2,
+                                            fontSize: '0.7rem',
+                                            fontFamily: MONO_FONT,
+                                            textTransform: 'none',
+                                            color: copiedAll ? TERM.success : TERM.text,
+                                            border: `1px solid ${copiedAll ? 'rgba(63, 185, 80, 0.45)' : TERM.border}`,
+                                            '&:hover': { bgcolor: 'rgba(110, 118, 129, 0.2)' },
+                                            '&.Mui-disabled': { color: TERM.gutterText, borderColor: TERM.gutterBorder },
                                         }}
                                     >
-                                        <Box component="span" sx={{ color: 'text.secondary', fontVariantNumeric: 'tabular-nums' }}>
-                                            {formatShortTime(entry.timestamp)}
-                                        </Box>
+                                        {copiedAll ? 'Copied' : 'Copy All'}
+                                    </Button>
+                                </span>
+                            </Tooltip>
+
+                            {!isAtBottom && filteredLogs.length > 0 && (
+                                <Button
+                                    size="small"
+                                    onClick={handleJumpToBottom}
+                                    startIcon={<VerticalAlignBottomIcon sx={{ fontSize: '14px !important' }} />}
+                                    sx={{
+                                        minWidth: 0,
+                                        px: 0.9,
+                                        py: 0.2,
+                                        fontSize: '0.7rem',
+                                        fontFamily: MONO_FONT,
+                                        textTransform: 'none',
+                                        color: TERM.bg,
+                                        bgcolor: TERM.info,
+                                        fontWeight: 700,
+                                        '&:hover': { bgcolor: '#79c0ff' },
+                                    }}
+                                >
+                                    Bottom
+                                </Button>
+                            )}
+                        </Stack>
+                    </Stack>
+
+                    {/* Scrollable Terminal Body */}
+                    <Box
+                        ref={logContainerRef}
+                        onScroll={handleTerminalScroll}
+                        sx={{
+                            flex: 1,
+                            minHeight: 0,
+                            overflowY: 'auto',
+                            overflowX: wrapLines ? 'hidden' : 'auto',
+                            py: 1,
+                            fontFamily: MONO_FONT,
+                            fontSize: '0.8rem',
+                            lineHeight: 1.55,
+                            '&::-webkit-scrollbar': { width: 10, height: 10 },
+                            '&::-webkit-scrollbar-track': { bgcolor: TERM.bg },
+                            '&::-webkit-scrollbar-thumb': {
+                                bgcolor: TERM.border,
+                                borderRadius: 5,
+                                border: `2px solid ${TERM.bg}`,
+                                '&:hover': { bgcolor: '#484f58' },
+                            },
+                        }}
+                    >
+                        {filteredLogs.length === 0 ? (
+                            <Box sx={{ px: 2.5, py: 4, color: TERM.mutedText }}>
+                                <Box component="span" sx={{ color: TERM.success, mr: 1 }}>
+                                    $
+                                </Box>
+                                {logs.length === 0
+                                    ? 'Waiting for activity log output...'
+                                    : 'No log entries match your active level, module, or search filter.'}
+                            </Box>
+                        ) : (
+                            filteredLogs.map((entry, idx) => {
+                                const hasDetails = Boolean(entry.meta || entry.code || entry.requestId);
+                                const expanded = expandedLogId === entry.id;
+                                const lvl = getTerminalLevelStyle(entry.level);
+                                const lineNum = String(idx + 1).padStart(lineDigits, '0');
+                                const isCopied = copiedLineId === entry.id;
+
+                                return (
+                                    <Box
+                                        key={entry.id}
+                                        sx={{
+                                            bgcolor: lvl.rowBg || 'transparent',
+                                            '&:hover': { bgcolor: TERM.hoverBg },
+                                            '&:hover .term-copy-btn': { opacity: 1 },
+                                        }}
+                                    >
                                         <Box
-                                            component="span"
+                                            onClick={() => hasDetails && setExpandedLogId(expanded ? null : entry.id)}
                                             sx={{
-                                                color: getLogLevelColor(entry.level),
-                                                fontWeight: 700,
-                                                textTransform: 'uppercase',
-                                                fontSize: '0.7rem',
+                                                display: 'flex',
+                                                alignItems: 'flex-start',
+                                                pr: 1.5,
+                                                py: 0.25,
+                                                cursor: hasDetails ? 'pointer' : 'text',
+                                                minWidth: wrapLines ? 0 : 'max-content',
                                             }}
                                         >
-                                            {entry.level}
-                                        </Box>
-                                        <Box
-                                            component="span"
-                                            sx={{
-                                                color: 'text.secondary',
-                                                fontSize: '0.7rem',
-                                                overflow: 'hidden',
-                                                textOverflow: 'ellipsis',
-                                                whiteSpace: 'nowrap',
-                                            }}
-                                        >
-                                            [{entry.module || 'app'}]
-                                        </Box>
-                                        <Box component="span" sx={{ color: 'text.primary', wordBreak: 'break-word' }}>
-                                            {entry.message}
-                                            {entry.code && (
-                                                <Box component="span" sx={{ ml: 0.75, color: 'text.secondary', fontSize: '0.7rem' }}>
-                                                    ({entry.code})
-                                                </Box>
-                                            )}
-                                        </Box>
-                                    </Box>
-                                    {hasDetails && (
-                                        <Collapse in={expanded} unmountOnExit>
+                                            {/* Line Number Gutter */}
                                             <Box
-                                                component="pre"
+                                                component="span"
                                                 sx={{
-                                                    m: 0,
-                                                    mt: 0.75,
-                                                    p: 1,
-                                                    borderRadius: 1,
-                                                    bgcolor: 'background.paper',
-                                                    border: 1,
-                                                    borderColor: 'divider',
-                                                    fontSize: '0.72rem',
-                                                    overflowX: 'auto',
-                                                    whiteSpace: 'pre-wrap',
+                                                    width: gutterWidthPx,
+                                                    flexShrink: 0,
+                                                    pr: 1.25,
+                                                    mr: 1.25,
+                                                    textAlign: 'right',
+                                                    color: TERM.gutterText,
+                                                    borderRight: `1px solid ${TERM.gutterBorder}`,
+                                                    fontVariantNumeric: 'tabular-nums',
+                                                    userSelect: 'none',
+                                                    fontSize: '0.73rem',
                                                 }}
                                             >
-                                                {JSON.stringify(
-                                                    {
-                                                        ...(entry.code ? { code: entry.code } : {}),
-                                                        ...(entry.requestId ? { requestId: entry.requestId } : {}),
-                                                        ...(entry.meta ? { meta: entry.meta } : {}),
-                                                    },
-                                                    null,
-                                                    2
+                                                {lineNum}
+                                            </Box>
+
+                                            {/* Timestamp (24h HH:mm:ss, never wraps) */}
+                                            <Box
+                                                component="span"
+                                                sx={{
+                                                    color: TERM.timeText,
+                                                    fontVariantNumeric: 'tabular-nums',
+                                                    whiteSpace: 'nowrap',
+                                                    flexShrink: 0,
+                                                    mr: 1.25,
+                                                }}
+                                            >
+                                                {formatTerminalTime(entry.timestamp)}
+                                            </Box>
+
+                                            {/* ANSI Level Tag */}
+                                            <Box
+                                                component="span"
+                                                sx={{
+                                                    width: 48,
+                                                    flexShrink: 0,
+                                                    color: lvl.color,
+                                                    fontWeight: 700,
+                                                    fontSize: '0.74rem',
+                                                    whiteSpace: 'nowrap',
+                                                    mr: 1,
+                                                }}
+                                            >
+                                                {lvl.label}
+                                            </Box>
+
+                                            {/* Module Tag */}
+                                            <Box
+                                                component="span"
+                                                sx={{
+                                                    color: TERM.moduleText,
+                                                    fontSize: '0.76rem',
+                                                    whiteSpace: 'nowrap',
+                                                    flexShrink: 0,
+                                                    mr: 1.25,
+                                                }}
+                                            >
+                                                [{entry.module || 'app'}]
+                                            </Box>
+
+                                            {/* Log Message */}
+                                            <Box
+                                                component="span"
+                                                sx={{
+                                                    flex: 1,
+                                                    minWidth: 0,
+                                                    color: TERM.text,
+                                                    whiteSpace: wrapLines ? 'pre-wrap' : 'pre',
+                                                    wordBreak: wrapLines ? 'break-word' : 'normal',
+                                                }}
+                                            >
+                                                {entry.message}
+                                                {entry.code && (
+                                                    <Box
+                                                        component="span"
+                                                        sx={{
+                                                            ml: 0.75,
+                                                            px: 0.6,
+                                                            py: 0.05,
+                                                            borderRadius: 0.75,
+                                                            bgcolor: 'rgba(240, 136, 62, 0.14)',
+                                                            color: TERM.codeText,
+                                                            fontSize: '0.72rem',
+                                                        }}
+                                                    >
+                                                        {entry.code}
+                                                    </Box>
+                                                )}
+                                                {hasDetails && (
+                                                    <Box
+                                                        component="span"
+                                                        sx={{
+                                                            display: 'inline-flex',
+                                                            verticalAlign: 'middle',
+                                                            ml: 0.5,
+                                                            color: TERM.mutedText,
+                                                        }}
+                                                    >
+                                                        {expanded ? (
+                                                            <KeyboardArrowDownIcon sx={{ fontSize: 15 }} />
+                                                        ) : (
+                                                            <KeyboardArrowRightIcon sx={{ fontSize: 15 }} />
+                                                        )}
+                                                    </Box>
                                                 )}
                                             </Box>
-                                        </Collapse>
-                                    )}
-                                </Box>
-                            );
-                        })
-                    )}
+
+                                            {/* Inline Copy Line Action */}
+                                            <Tooltip title={isCopied ? 'Copied!' : 'Copy line'}>
+                                                <IconButton
+                                                    className="term-copy-btn"
+                                                    size="small"
+                                                    onClick={(e) => void handleCopyLine(entry, e)}
+                                                    sx={{
+                                                        opacity: isCopied ? 1 : 0,
+                                                        transition: 'opacity 120ms ease',
+                                                        ml: 0.75,
+                                                        p: 0.25,
+                                                        flexShrink: 0,
+                                                        color: isCopied ? TERM.success : TERM.mutedText,
+                                                        '&:hover': { color: TERM.text, bgcolor: 'rgba(255,255,255,0.08)' },
+                                                    }}
+                                                >
+                                                    {isCopied ? (
+                                                        <CheckIcon sx={{ fontSize: 13 }} />
+                                                    ) : (
+                                                        <ContentCopyIcon sx={{ fontSize: 13 }} />
+                                                    )}
+                                                </IconButton>
+                                            </Tooltip>
+                                        </Box>
+
+                                        {hasDetails && (
+                                            <Collapse in={expanded} unmountOnExit>
+                                                <Box
+                                                    component="pre"
+                                                    sx={{
+                                                        m: 0,
+                                                        ml: `${gutterWidthPx + 12}px`,
+                                                        mr: 2,
+                                                        mb: 0.75,
+                                                        mt: 0.25,
+                                                        p: 1,
+                                                        borderRadius: 1,
+                                                        bgcolor: TERM.chromeBg,
+                                                        border: `1px solid ${TERM.border}`,
+                                                        color: '#c9d1d9',
+                                                        fontSize: '0.74rem',
+                                                        fontFamily: MONO_FONT,
+                                                        overflowX: 'auto',
+                                                        whiteSpace: 'pre-wrap',
+                                                    }}
+                                                >
+                                                    {JSON.stringify(
+                                                        {
+                                                            ...(entry.code ? { code: entry.code } : {}),
+                                                            ...(entry.requestId ? { requestId: entry.requestId } : {}),
+                                                            ...(entry.meta ? { meta: entry.meta } : {}),
+                                                        },
+                                                        null,
+                                                        2
+                                                    )}
+                                                </Box>
+                                            </Collapse>
+                                        )}
+                                    </Box>
+                                );
+                            })
+                        )}
+
+                        {/* Live Terminal Prompt Footer */}
+                        <Box
+                            sx={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                pt: 0.75,
+                                pb: 0.5,
+                                color: TERM.mutedText,
+                                userSelect: 'none',
+                                fontSize: '0.75rem',
+                            }}
+                        >
+                            <Box
+                                component="span"
+                                sx={{
+                                    width: gutterWidthPx,
+                                    flexShrink: 0,
+                                    pr: 1.25,
+                                    mr: 1.25,
+                                    textAlign: 'right',
+                                    color: TERM.success,
+                                    borderRight: `1px solid ${TERM.gutterBorder}`,
+                                    fontWeight: 700,
+                                }}
+                            >
+                                $
+                            </Box>
+                            <Box component="span" sx={{ color: TERM.gutterText }}>
+                                {isStreamLive
+                                    ? 'listening for live events'
+                                    : isStreamOffline
+                                      ? 'server disconnected — waiting for reconnect...'
+                                      : 'connecting to event stream...'}
+                            </Box>
+                            <Box
+                                component="span"
+                                sx={{
+                                    display: 'inline-block',
+                                    width: 7,
+                                    height: 13,
+                                    ml: 0.75,
+                                    bgcolor: streamBadgeColor,
+                                    '@keyframes termBlink': {
+                                        '0%, 49%': { opacity: 1 },
+                                        '50%, 100%': { opacity: 0 },
+                                    },
+                                    animation: 'termBlink 1.1s steps(1, end) infinite',
+                                }}
+                            />
+                        </Box>
+                    </Box>
                 </Box>
             ) : (
-                <>
-                    <TableContainer>
-                        <Table size="small">
+                <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+                    <TableContainer sx={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
+                        <Table stickyHeader size="small">
                             <TableHead>
                                 {retryTable.getHeaderGroups().map((hg) => (
                                     <TableRow key={hg.id}>
@@ -731,6 +1208,7 @@ export function LogsAndRetryPanel({
                     </TableContainer>
                     <TablePagination
                         component="div"
+                        sx={{ flexShrink: 0, borderTop: 1, borderColor: 'divider' }}
                         count={retryTable.getFilteredRowModel().rows.length}
                         page={retryPagination.pageIndex}
                         rowsPerPage={retryPagination.pageSize}
@@ -740,7 +1218,7 @@ export function LogsAndRetryPanel({
                             setRetryPagination({ pageIndex: 0, pageSize: parseInt(e.target.value, 10) })
                         }
                     />
-                </>
+                </Box>
             )}
 
             <Dialog

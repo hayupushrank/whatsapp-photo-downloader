@@ -10,6 +10,7 @@ import {
 } from '@mui/material';
 import QrCodeScannerIcon from '@mui/icons-material/QrCodeScanner';
 import type { WatcherSnapshot } from '../types';
+import { deriveWatcherProgressDisplay } from '../utils/statusBadges';
 
 interface CompactLiveBannerProps {
     snapshot: WatcherSnapshot | null;
@@ -24,11 +25,11 @@ export function CompactLiveBanner({
 }: CompactLiveBannerProps) {
     if (!snapshot) return null;
 
-    const { state, statusDetail, progress, validation, qrDataUrl } = snapshot.runtime;
-    const isWatcherActive = state !== 'Idle';
-    const isValidating = Boolean(validation?.running);
+    const { state, qrDataUrl } = snapshot.runtime;
+    const progressDisplay = deriveWatcherProgressDisplay(snapshot);
 
-    if (!isWatcherActive && !isValidating && !qrDataUrl) {
+    // Only appear when Watcher or Validation is actively running, waiting for QR, or in Error
+    if (!progressDisplay.active && !qrDataUrl) {
         return null;
     }
 
@@ -39,33 +40,25 @@ export function CompactLiveBanner({
                 icon={<QrCodeScannerIcon />}
                 action={
                     <Button size="small" color="inherit" variant="outlined" onClick={onGoToDashboard}>
-                        Scan QR on Dashboard
+                        Scan QR on Overview
                     </Button>
                 }
             >
-                <strong>WhatsApp QR Code Ready:</strong> Open Dashboard to scan and link WhatsApp Web.
+                <strong>WhatsApp QR Code Ready:</strong> Open Overview to scan and link WhatsApp Web.
             </Alert>
         );
     }
 
-    const activeProgress = isValidating && validation
-        ? {
-              label: validation.currentLabel || `Validating ${validation.completed}/${validation.total} photos…`,
-              percent: validation.percent,
-              indeterminate: false,
-              chipLabel: `Validating ${validation.completed}/${validation.total}`,
-              color: 'info' as const,
-          }
-        : {
-              label: progress.currentLabel || statusDetail,
-              percent: progress.percent,
-              indeterminate: progress.phase === 'scanning' || state === 'Starting',
-              chipLabel: state,
-              color: state === 'Error' ? ('error' as const) : state === 'Paused' ? ('warning' as const) : ('success' as const),
-          };
-
     return (
-        <Paper variant="outlined" sx={{ px: 2, py: 1.25 }}>
+        <Paper
+            variant="outlined"
+            sx={{
+                px: 2,
+                py: 1.15,
+                borderRadius: 2,
+                borderColor: state === 'Error' ? 'error.main' : 'divider',
+            }}
+        >
             <Stack spacing={0.75}>
                 <Stack
                     direction={{ xs: 'column', sm: 'row' }}
@@ -76,12 +69,12 @@ export function CompactLiveBanner({
                     <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>
                         <Chip
                             size="small"
-                            label={activeProgress.chipLabel}
-                            color={activeProgress.color}
+                            label={progressDisplay.chipLabel}
+                            color={progressDisplay.color}
                             sx={{ fontWeight: 700, fontSize: '0.72rem' }}
                         />
                         <Typography variant="body2" noWrap>
-                            {activeProgress.label}
+                            {progressDisplay.label}
                         </Typography>
                     </Stack>
 
@@ -92,16 +85,16 @@ export function CompactLiveBanner({
                             </Button>
                         )}
                         <Button size="small" variant="text" onClick={onGoToDashboard}>
-                            View on Dashboard
+                            View on Overview
                         </Button>
                     </Stack>
                 </Stack>
 
-                {(isValidating || progress.phase === 'scanning' || progress.phase === 'downloading') && (
+                {progressDisplay.showBar && (
                     <Box>
                         <LinearProgress
-                            variant={activeProgress.indeterminate ? 'indeterminate' : 'determinate'}
-                            value={Math.max(0, Math.min(100, activeProgress.percent || 0))}
+                            variant={progressDisplay.indeterminate ? 'indeterminate' : 'determinate'}
+                            value={Math.max(0, Math.min(100, progressDisplay.percent))}
                             sx={{ height: 5, borderRadius: 999 }}
                         />
                     </Box>

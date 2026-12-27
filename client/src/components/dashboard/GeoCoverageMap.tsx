@@ -1,9 +1,9 @@
 import { useEffect, useRef } from 'react';
 import L from 'leaflet';
-import 'leaflet/dist/leaflet.css';
-import { Box, Chip, Paper, Stack, Typography, useTheme } from '@mui/material';
+import { Box, Chip, Paper, Stack, Typography } from '@mui/material';
 import PlaceOutlinedIcon from '@mui/icons-material/PlaceOutlined';
 import { getBatchPhotoUrl, getValidatedPhotoUrl } from '../../api';
+import { useLeafletMap } from '../../hooks/useLeafletMap';
 import type { MapCluster } from '../../types';
 
 interface GeoCoverageMapProps {
@@ -20,36 +20,25 @@ function escapeHtml(raw: string): string {
 }
 
 const DEFAULT_CENTER: [number, number] = [-6.732, 108.552]; // Cirebon / West Java fallback
-const LIGHT_TILES = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
-const DARK_TILES = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
 
 export function GeoCoverageMap({ clusters, onInspectFolder }: GeoCoverageMapProps) {
-    const theme = useTheme();
-    const isDark = theme.palette.mode === 'dark';
-
-    const containerRef = useRef<HTMLDivElement | null>(null);
-    const mapRef = useRef<L.Map | null>(null);
-    const tileLayerRef = useRef<L.TileLayer | null>(null);
-    const markersLayerRef = useRef<L.LayerGroup | null>(null);
+    const {
+        containerRef,
+        mapRef,
+        layerGroupRef: markersLayerRef,
+        isDark,
+    } = useLeafletMap({
+        center: DEFAULT_CENTER,
+        zoom: 10,
+        scrollWheelZoom: true,
+    });
     const inspectCallbackRef = useRef(onInspectFolder);
     inspectCallbackRef.current = onInspectFolder;
 
-    // Initialize Leaflet map once
+    // Delegate popup "Inspect Folder" clicks safely
     useEffect(() => {
-        if (!containerRef.current || mapRef.current) return;
-
-        const map = L.map(containerRef.current, {
-            center: DEFAULT_CENTER,
-            zoom: 10,
-            scrollWheelZoom: true,
-        });
-
-        const layerGroup = L.layerGroup().addTo(map);
-        mapRef.current = map;
-        markersLayerRef.current = layerGroup;
-
-        // Delegate popup "Inspect Folder" clicks safely
         const containerEl = containerRef.current;
+        if (!containerEl) return;
         const handlePopupClick = (ev: MouseEvent) => {
             const target = ev.target as HTMLElement | null;
             const btn = target?.closest('[data-inspect-folder]') as HTMLElement | null;
@@ -59,34 +48,10 @@ export function GeoCoverageMap({ clusters, onInspectFolder }: GeoCoverageMapProp
             }
         };
         containerEl.addEventListener('click', handlePopupClick);
-
         return () => {
             containerEl.removeEventListener('click', handlePopupClick);
-            map.remove();
-            mapRef.current = null;
-            tileLayerRef.current = null;
-            markersLayerRef.current = null;
         };
-    }, []);
-
-    // Switch map tiles automatically when Light/Dark theme toggles
-    useEffect(() => {
-        const map = mapRef.current;
-        if (!map) return;
-
-        if (tileLayerRef.current) {
-            map.removeLayer(tileLayerRef.current);
-        }
-
-        const nextTiles = L.tileLayer(isDark ? DARK_TILES : LIGHT_TILES, {
-            maxZoom: 19,
-            attribution: isDark
-                ? '&copy; OpenStreetMap contributors &copy; CARTO'
-                : '&copy; OpenStreetMap contributors',
-        });
-        nextTiles.addTo(map);
-        tileLayerRef.current = nextTiles;
-    }, [isDark]);
+    }, [containerRef]);
 
     // Render grouped photo-count badge markers & rich thumbnail popups
     useEffect(() => {

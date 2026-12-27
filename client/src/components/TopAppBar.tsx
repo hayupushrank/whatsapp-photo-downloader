@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react';
 import {
     AppBar,
-    Badge,
     Box,
     Button,
     Chip,
     IconButton,
+    ListItemIcon,
+    ListItemText,
+    Menu,
+    MenuItem,
     Stack,
     Toolbar,
     Tooltip,
@@ -18,28 +21,26 @@ import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import GroupsIcon from '@mui/icons-material/Groups';
 import LogoutIcon from '@mui/icons-material/Logout';
 import MenuIcon from '@mui/icons-material/Menu';
+import MoreVertIcon from '@mui/icons-material/MoreVert';
 import PauseIcon from '@mui/icons-material/Pause';
 import PhotoLibraryIcon from '@mui/icons-material/PhotoLibrary';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import RefreshIcon from '@mui/icons-material/Refresh';
-import ReplayIcon from '@mui/icons-material/Replay';
-import SettingsIcon from '@mui/icons-material/Settings';
 import StopIcon from '@mui/icons-material/Stop';
 import type { StreamHealth } from '../hooks/useWatcherStream';
 import type { WatcherSnapshot } from '../types';
+import { getWatcherStateChip } from '../utils/statusBadges';
 
 interface TopAppBarProps {
     snapshot: WatcherSnapshot | null;
     streamHealth: StreamHealth;
     mode: PaletteMode;
     onToggleTheme: () => void;
-    onOpenSettings: () => void;
     onOpenGroupPicker: () => void;
     onStart: () => void;
     onPause: () => void;
     onStop: (force?: boolean) => void;
     onRescan: () => void;
-    onRetryAll: () => void;
     onOpenFolder: () => void;
     onToggleMobileNav?: () => void;
     authRequired?: boolean;
@@ -51,13 +52,11 @@ export function TopAppBar({
     streamHealth,
     mode,
     onToggleTheme,
-    onOpenSettings,
     onOpenGroupPicker,
     onStart,
     onPause,
     onStop,
     onRescan,
-    onRetryAll,
     onOpenFolder,
     onToggleMobileNav,
     authRequired = false,
@@ -65,8 +64,6 @@ export function TopAppBar({
 }: TopAppBarProps) {
     const state = snapshot?.runtime.state ?? 'Idle';
     const progressPhase = snapshot?.runtime.progress?.phase ?? 'idle';
-    const failedCount = snapshot?.retryQueue.length ?? 0;
-    const isRetrying = snapshot?.runtime.isRetrying ?? false;
     const enabledGroupCount = (snapshot?.settings.groups || []).filter((g) => g.enabled).length;
     const needsGroupConfig = Boolean(snapshot && enabledGroupCount === 0 && !snapshot.settings.groupName?.trim());
 
@@ -78,6 +75,8 @@ export function TopAppBar({
         state === 'Running' && progressPhase !== 'scanning' && progressPhase !== 'downloading';
 
     const [allowForceStop, setAllowForceStop] = useState(false);
+    const [menuAnchor, setMenuAnchor] = useState<null | HTMLElement>(null);
+
     useEffect(() => {
         if (state !== 'Stopping') {
             setAllowForceStop(false);
@@ -87,14 +86,23 @@ export function TopAppBar({
         return () => window.clearTimeout(timer);
     }, [state]);
 
-    const streamChip =
+    const stateChip = getWatcherStateChip(state);
+    const streamDotColor =
         streamHealth === 'live'
-            ? { label: 'Live (SSE)', color: 'success' as const }
+            ? 'success.main'
             : streamHealth === 'polling'
-              ? { label: 'Polling', color: 'warning' as const }
+              ? 'warning.main'
               : streamHealth === 'offline'
-                ? { label: 'Offline', color: 'error' as const }
-                : { label: 'Connecting…', color: 'default' as const };
+                ? 'error.main'
+                : 'text.disabled';
+    const streamTitle =
+        streamHealth === 'live'
+            ? 'Live SSE connected'
+            : streamHealth === 'polling'
+              ? 'Polling fallback active'
+              : streamHealth === 'offline'
+                ? 'Server offline'
+                : 'Connecting…';
 
     return (
         <AppBar
@@ -113,15 +121,15 @@ export function TopAppBar({
         >
             <Toolbar
                 sx={{
-                    gap: 1.5,
-                    flexWrap: 'wrap',
-                    py: 1,
-                    maxWidth: 1560,
+                    gap: 1.25,
+                    minHeight: 64,
+                    maxWidth: 1640,
                     width: '100%',
                     mx: 'auto',
                 }}
             >
-                <Stack direction="row" alignItems="center" spacing={1.25} sx={{ mr: 'auto' }}>
+                {/* Brand + Connection & State Pill */}
+                <Stack direction="row" alignItems="center" spacing={1.25} sx={{ mr: 'auto', minWidth: 0 }}>
                     {onToggleMobileNav && (
                         <IconButton
                             color="inherit"
@@ -135,9 +143,9 @@ export function TopAppBar({
                     )}
                     <Box
                         sx={{
-                            width: 38,
-                            height: 38,
-                            borderRadius: 2,
+                            width: 34,
+                            height: 34,
+                            borderRadius: 1.75,
                             bgcolor: 'primary.main',
                             color: 'primary.contrastText',
                             display: 'grid',
@@ -147,17 +155,28 @@ export function TopAppBar({
                     >
                         <PhotoLibraryIcon fontSize="small" />
                     </Box>
-                    <Box>
+                    <Box sx={{ minWidth: 0 }}>
                         <Stack direction="row" alignItems="center" spacing={1}>
-                            <Typography variant="h6" fontWeight={700} lineHeight={1.2}>
+                            <Typography variant="subtitle1" fontWeight={700} lineHeight={1.15} noWrap>
                                 WA Drive Batcher
                             </Typography>
+                            <Tooltip title={streamTitle}>
+                                <Box
+                                    sx={{
+                                        width: 8,
+                                        height: 8,
+                                        borderRadius: '50%',
+                                        bgcolor: streamDotColor,
+                                        flexShrink: 0,
+                                    }}
+                                />
+                            </Tooltip>
                             <Chip
                                 size="small"
-                                label={streamChip.label}
-                                color={streamChip.color}
-                                variant="outlined"
-                                sx={{ height: 22, fontSize: '0.7rem', fontWeight: 600 }}
+                                label={stateChip.label}
+                                color={stateChip.color}
+                                variant={state === 'Idle' ? 'outlined' : 'filled'}
+                                sx={{ height: 22, fontSize: '0.7rem', fontWeight: 700 }}
                             />
                             {snapshot?.runtime.inDocker && (
                                 <Chip
@@ -165,119 +184,159 @@ export function TopAppBar({
                                     label="Docker"
                                     color="info"
                                     variant="outlined"
-                                    sx={{ height: 22, fontSize: '0.7rem', fontWeight: 600 }}
+                                    sx={{ height: 22, fontSize: '0.68rem', fontWeight: 600, display: { xs: 'none', sm: 'inline-flex' } }}
                                 />
                             )}
                         </Stack>
-                        <Typography variant="caption" color="text.secondary">
-                            {snapshot?.runtime.inDocker ? 'Container' : 'Localhost'}{' '}
-                            {snapshot?.runtime.host ?? '127.0.0.1'}:{snapshot?.runtime.port ?? 3000} &middot; Safe Paced Collection
+                        <Typography
+                            variant="caption"
+                            color="text.secondary"
+                            noWrap
+                            sx={{ display: { xs: 'none', sm: 'block' } }}
+                        >
+                            {enabledGroupCount > 0
+                                ? `${enabledGroupCount} active WhatsApp group(s)`
+                                : 'No group selected yet'}
                         </Typography>
                     </Box>
                 </Stack>
 
-                <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-                    <Button
-                        variant="contained"
-                        size="small"
-                        startIcon={isSelectingGroups ? <GroupsIcon /> : <PlayArrowIcon />}
-                        disabled={isRunning || isBusyStopping}
-                        onClick={isSelectingGroups ? onOpenGroupPicker : onStart}
-                    >
-                        {isSelectingGroups
-                            ? 'Choose Groups'
-                            : isPaused
-                              ? 'Resume'
-                              : needsGroupConfig
-                                ? 'Start & Scan Groups'
-                                : 'Start Watcher'}
-                    </Button>
-
-                    <Tooltip title="Scan WhatsApp Groups or custom Lists/Categories to pick groups">
-                        <span>
-                            <Button
-                                variant="outlined"
-                                size="small"
-                                startIcon={<GroupsIcon />}
-                                disabled={isBusyStopping}
-                                onClick={onOpenGroupPicker}
-                            >
-                                Pick Groups
-                            </Button>
-                        </span>
-                    </Tooltip>
-
-                    <Button
-                        variant="outlined"
-                        size="small"
-                        startIcon={<PauseIcon />}
-                        disabled={!isRunning}
-                        onClick={onPause}
-                    >
-                        Pause
-                    </Button>
-
-                    <Button
-                        variant={allowForceStop ? 'contained' : 'outlined'}
-                        color="error"
-                        size="small"
-                        startIcon={<StopIcon />}
-                        disabled={state === 'Idle' || (state === 'Stopping' && !allowForceStop)}
-                        onClick={() => onStop(allowForceStop)}
-                    >
-                        {allowForceStop ? 'Force Stop' : 'Stop'}
-                    </Button>
-
-                    <Tooltip title="Scan full group history again (oldest → latest)">
-                        <span>
-                            <Button
-                                variant="outlined"
-                                size="small"
-                                startIcon={<RefreshIcon />}
-                                disabled={!canRescan}
-                                onClick={onRescan}
-                            >
-                                Rescan
-                            </Button>
-                        </span>
-                    </Tooltip>
-
-                    <Badge badgeContent={failedCount} color="error" max={99}>
+                {/* Context-Aware Primary Watcher Controls */}
+                <Stack direction="row" spacing={1} alignItems="center">
+                    {isSelectingGroups ? (
                         <Button
-                            variant="outlined"
-                            color="warning"
+                            variant="contained"
                             size="small"
-                            startIcon={<ReplayIcon />}
-                            disabled={failedCount === 0 || isRetrying}
-                            onClick={onRetryAll}
+                            startIcon={<GroupsIcon />}
+                            onClick={onOpenGroupPicker}
                         >
-                            Retry Failed
+                            Choose Groups
                         </Button>
-                    </Badge>
+                    ) : isRunning ? (
+                        <>
+                            <Button
+                                variant="outlined"
+                                size="small"
+                                startIcon={<PauseIcon />}
+                                onClick={onPause}
+                            >
+                                Pause
+                            </Button>
+                            <Button
+                                variant="outlined"
+                                color="error"
+                                size="small"
+                                startIcon={<StopIcon />}
+                                onClick={() => onStop(false)}
+                            >
+                                Stop
+                            </Button>
+                        </>
+                    ) : isPaused ? (
+                        <>
+                            <Button
+                                variant="contained"
+                                size="small"
+                                startIcon={<PlayArrowIcon />}
+                                onClick={onStart}
+                            >
+                                Resume
+                            </Button>
+                            <Button
+                                variant="outlined"
+                                color="error"
+                                size="small"
+                                startIcon={<StopIcon />}
+                                onClick={() => onStop(false)}
+                            >
+                                Stop
+                            </Button>
+                        </>
+                    ) : isBusyStopping ? (
+                        <Button
+                            variant={allowForceStop ? 'contained' : 'outlined'}
+                            color="error"
+                            size="small"
+                            startIcon={<StopIcon />}
+                            disabled={!allowForceStop}
+                            onClick={() => onStop(true)}
+                        >
+                            {allowForceStop ? 'Force Stop' : state}
+                        </Button>
+                    ) : (
+                        <Button
+                            variant="contained"
+                            size="small"
+                            startIcon={<PlayArrowIcon />}
+                            onClick={onStart}
+                        >
+                            {needsGroupConfig ? 'Start & Scan Groups' : 'Start Watcher'}
+                        </Button>
+                    )}
 
-                    <Tooltip title="Open Google Drive Sync Output Folder">
-                        <IconButton color="primary" size="small" onClick={onOpenFolder}>
-                            <FolderOpenIcon />
+                    {/* Overflow Menu for Secondary Actions */}
+                    <Tooltip title="More watcher actions">
+                        <IconButton
+                            size="small"
+                            aria-label="More actions"
+                            onClick={(e) => setMenuAnchor(e.currentTarget)}
+                        >
+                            <MoreVertIcon fontSize="small" />
                         </IconButton>
                     </Tooltip>
+                    <Menu
+                        anchorEl={menuAnchor}
+                        open={Boolean(menuAnchor)}
+                        onClose={() => setMenuAnchor(null)}
+                        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+                        transformOrigin={{ vertical: 'top', horizontal: 'right' }}
+                    >
+                        <MenuItem
+                            disabled={isBusyStopping}
+                            onClick={() => {
+                                setMenuAnchor(null);
+                                onOpenGroupPicker();
+                            }}
+                        >
+                            <ListItemIcon>
+                                <GroupsIcon fontSize="small" />
+                            </ListItemIcon>
+                            <ListItemText>Pick WhatsApp Groups</ListItemText>
+                        </MenuItem>
+                        <MenuItem
+                            disabled={!canRescan}
+                            onClick={() => {
+                                setMenuAnchor(null);
+                                onRescan();
+                            }}
+                        >
+                            <ListItemIcon>
+                                <RefreshIcon fontSize="small" />
+                            </ListItemIcon>
+                            <ListItemText>Rescan Full History</ListItemText>
+                        </MenuItem>
+                        <MenuItem
+                            onClick={() => {
+                                setMenuAnchor(null);
+                                onOpenFolder();
+                            }}
+                        >
+                            <ListItemIcon>
+                                <FolderOpenIcon fontSize="small" />
+                            </ListItemIcon>
+                            <ListItemText>Open Output Folder</ListItemText>
+                        </MenuItem>
+                    </Menu>
 
-                    <Tooltip title={needsGroupConfig ? 'Settings (Configure WhatsApp Group)' : 'Settings'}>
-                        <IconButton color="primary" size="small" onClick={onOpenSettings}>
-                            <Badge color="warning" variant="dot" invisible={!needsGroupConfig}>
-                                <SettingsIcon />
-                            </Badge>
-                        </IconButton>
-                    </Tooltip>
-
-                    <Tooltip title={`Switch to ${mode === 'light' ? 'dark' : 'light'} mode`}>
-                        <IconButton size="small" onClick={onToggleTheme}>
-                            {mode === 'light' ? <Brightness4Icon /> : <Brightness7Icon />}
+                    <Tooltip title={mode === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}>
+                        <IconButton size="small" onClick={onToggleTheme} aria-label="Toggle theme">
+                            {mode === 'dark' ? <Brightness7Icon fontSize="small" /> : <Brightness4Icon fontSize="small" />}
                         </IconButton>
                     </Tooltip>
 
                     {authRequired && onLogout && (
                         <Tooltip title="Sign out">
-                            <IconButton size="small" color="inherit" onClick={onLogout}>
+                            <IconButton size="small" color="inherit" onClick={onLogout} aria-label="Sign out">
                                 <LogoutIcon fontSize="small" />
                             </IconButton>
                         </Tooltip>
