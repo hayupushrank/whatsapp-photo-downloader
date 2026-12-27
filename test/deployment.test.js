@@ -189,6 +189,27 @@ test('deployment HTTP: /api/health, optional APP_PASSWORD auth (cookie & Bearer)
         assert.equal(health.status, 200);
         assert.equal(health.json.ok, true);
 
+        // Missing hashed /assets/*.js must return 404 (never 200 HTML index.html)
+        const missingAsset = await new Promise((resolve, reject) => {
+            http.get({ hostname: '127.0.0.1', port: srv.port, path: '/assets/InspectorPage-STALE999.js' }, (res) => {
+                let text = '';
+                res.on('data', (c) => (text += c));
+                res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text }));
+            }).on('error', reject);
+        });
+        assert.equal(missingAsset.status, 404);
+
+        // Root index.html (when built) sends Cache-Control: no-store so reloads always get fresh chunk manifest
+        const rootHtml = await new Promise((resolve, reject) => {
+            http.get({ hostname: '127.0.0.1', port: srv.port, path: '/' }, (res) => {
+                res.resume();
+                res.on('end', () => resolve({ status: res.statusCode, headers: res.headers }));
+            }).on('error', reject);
+        });
+        if (rootHtml.status === 200) {
+            assert.match(String(rootHtml.headers['cache-control'] || ''), /no-store/i);
+        }
+
         const authBefore = await httpGetJson(srv.port, '/api/auth/status');
         assert.equal(authBefore.status, 200);
         assert.equal(authBefore.json.authRequired, true);

@@ -48,7 +48,19 @@ function createApp(controller, options = {}) {
     app.use(auth.requireAuthMiddleware);
 
     // Serve built React + MUI + TanStack Table dashboard
-    app.use(express.static(clientDistDir));
+    // - index.html is never cached so reloads always load the newest Vite chunk manifest
+    // - Hashed /assets/* bundles are cached immutably
+    app.use(
+        express.static(clientDistDir, {
+            setHeaders: (res, filePath) => {
+                if (filePath.endsWith(`${path.sep}index.html`) || filePath.endsWith('/index.html')) {
+                    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+                } else if (filePath.includes(`${path.sep}assets${path.sep}`) || filePath.includes('/assets/')) {
+                    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+                }
+            },
+        })
+    );
 
     // Mount modular REST + SSE routers
     app.use(createWatcherRouter(controller));
@@ -61,11 +73,18 @@ function createApp(controller, options = {}) {
     app.use(createSopRouter(controller));
     app.use(createInspectorRouter(controller));
 
-    // SPA fallback for non-API routes
+    // SPA fallback for non-API routes (never return index.html for missing static assets!)
     app.get('*', (req, res, next) => {
         if (req.path.startsWith('/api/')) return next();
+        if (
+            req.path.startsWith('/assets/') ||
+            /\.(?:js|mjs|css|map|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|eot|json)$/i.test(req.path)
+        ) {
+            return res.status(404).type('text/plain').send('Asset not found');
+        }
         const indexPath = path.join(clientDistDir, 'index.html');
         if (fs.existsSync(indexPath)) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
             return res.sendFile(indexPath);
         }
         return res

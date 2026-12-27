@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     Alert,
     Box,
@@ -45,13 +45,26 @@ import { ValidatedFoldersPanel } from './components/ValidatedFoldersPanel';
 import { useWatcherStream } from './hooks/useWatcherStream';
 import { buildAppTheme } from './theme';
 import type { BatchSummary, InspectorStatusFilter, InspectorTarget, Settings } from './types';
+import { lazyWithRetry } from './utils/lazyWithRetry';
 
-const DashboardPage = lazy(() => import('./components/dashboard/DashboardPage'));
-const InspectorPage = lazy(() => import('./components/inspector/InspectorPage'));
-const SettingsPage = lazy(() => import('./components/settings/SettingsPage'));
+const DashboardPage = lazyWithRetry(() => import('./components/dashboard/DashboardPage'));
+const InspectorPage = lazyWithRetry(() => import('./components/inspector/InspectorPage'));
+const SettingsPage = lazyWithRetry(() => import('./components/settings/SettingsPage'));
 
 const THEME_STORAGE_KEY = 'wa-drive-batcher-theme-mode';
 const SIDEBAR_COLLAPSED_KEY = 'wa-drive-batcher-sidebar-collapsed';
+const ACTIVE_SECTION_KEY = 'wa-drive-batcher-active-section';
+const VALID_SECTIONS: NavSection[] = ['dashboard', 'batches', 'inspector', 'validated', 'logs', 'settings'];
+
+function getInitialActiveSection(): NavSection {
+    try {
+        const stored = window.sessionStorage.getItem(ACTIVE_SECTION_KEY) as NavSection | null;
+        if (stored && VALID_SECTIONS.includes(stored)) return stored;
+    } catch {
+        // Ignore storage errors
+    }
+    return 'dashboard';
+}
 
 function getInitialThemeMode(): PaletteMode {
     try {
@@ -73,9 +86,17 @@ function getInitialSidebarCollapsed(): boolean {
 
 export function App() {
     const [mode, setMode] = useState<PaletteMode>(getInitialThemeMode);
-    const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
+    const [activeSection, setActiveSection] = useState<NavSection>(getInitialActiveSection);
     const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(getInitialSidebarCollapsed);
     const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+    useEffect(() => {
+        try {
+            window.sessionStorage.setItem(ACTIVE_SECTION_KEY, activeSection);
+        } catch {
+            // Ignore storage errors
+        }
+    }, [activeSection]);
 
     const [batchDrill, setBatchDrill] = useState<{ group: string; search: string; nonce: number }>({
         group: '',

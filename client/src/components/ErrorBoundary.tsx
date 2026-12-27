@@ -2,6 +2,7 @@ import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { Alert, Box, Button, Paper, Stack, Typography } from '@mui/material';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import RefreshIcon from '@mui/icons-material/Refresh';
+import { clearChunkReloadGuard, isChunkLoadError } from '../utils/lazyWithRetry';
 
 interface ErrorBoundaryProps {
     children: ReactNode;
@@ -55,6 +56,8 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             return this.props.children;
         }
 
+        const isChunkErr = isChunkLoadError(this.state.error);
+
         return (
             <Box
                 sx={{
@@ -67,11 +70,13 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             >
                 <Paper sx={{ p: 3.5, maxWidth: 580, width: '100%' }}>
                     <Stack spacing={2}>
-                        <Typography variant="h6" fontWeight={700} color="error">
-                            Something went wrong in the dashboard UI
+                        <Typography variant="h6" fontWeight={700} color={isChunkErr ? 'primary' : 'error'}>
+                            {isChunkErr ? 'App updated — reload required' : 'Something went wrong in the dashboard UI'}
                         </Typography>
-                        <Alert severity="error">
-                            {this.state.error?.message || 'Unexpected rendering error'}
+                        <Alert severity={isChunkErr ? 'info' : 'error'}>
+                            {isChunkErr
+                                ? 'The app files were updated or the local server restarted while this tab was open. Reload to load the latest version.'
+                                : this.state.error?.message || 'Unexpected rendering error'}
                         </Alert>
                         <Typography variant="body2" color="text.secondary">
                             Your background watcher, SQLite database, and downloaded photos are unaffected.
@@ -81,7 +86,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                             <Button
                                 variant="contained"
                                 startIcon={<RefreshIcon />}
-                                onClick={() => window.location.reload()}
+                                onClick={() => {
+                                    clearChunkReloadGuard();
+                                    window.location.reload();
+                                }}
                             >
                                 Reload App
                             </Button>
