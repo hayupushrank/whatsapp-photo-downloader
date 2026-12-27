@@ -5,12 +5,14 @@ const path = require('path');
 const {
     NEEDS_REVIEW_FOLDER,
     REJECTED_FOLDER_KEY,
+    DEFAULT_VILLAGE_SNAP_RADIUS_METERS,
     renderValidatedFolderName,
+    resolveVillageScopeFolder,
     copyPhotoToValidatedFolder,
     movePhotoToRejectedFolder,
     writeValidatedManifest,
 } = require('../services/photoValidator');
-const { analyzePhotoWatermarkAndLocation } = require('./photoAnalysisPipeline');
+const { analyzePhotoWatermarkAndLocation, findBatchKopdesReference } = require('./photoAnalysisPipeline');
 
 function createInitialValidationProgress() {
     return {
@@ -132,13 +134,13 @@ async function validatePhotos(
         };
     }
 
-    const targets = controller.storage.getPhotosForValidation({
+    const targetsRaw = controller.storage.getPhotosForValidation({
         batchIds: Array.isArray(batchIds) && batchIds.length > 0 ? batchIds : null,
         includeAlreadyValidated: Boolean(includeAlreadyValidated),
         onlyNeedsReview: Boolean(onlyNeedsReview),
     });
 
-    if (targets.length === 0) {
+    if (targetsRaw.length === 0) {
         return {
             ok: true,
             total: 0,
@@ -152,12 +154,28 @@ async function validatePhotos(
         };
     }
 
+    // Process #01 Kopdes Front photos first within each batch so earlier photos in the same batch
+    // without caption/address/GPS can inherit the Kopdes Front reference folder (Tier 4b).
+    const targets = [...targetsRaw].sort((a, b) => {
+        if (a.batchId !== b.batchId) return 0;
+        const aFront = a.sopCategory === '01_lokasi_kopdes' ? 0 : 1;
+        const bFront = b.sopCategory === '01_lokasi_kopdes' ? 0 : 1;
+        return aFront - bFront;
+    });
+
     const settings = controller.storage.getSettings();
     const valSettings = settings.validation || {};
     const requireTimestamp = valSettings.requireTimestampWatermark !== false;
     const validatedRootDir = controller.storage.resolveValidatedRootDir();
     const rejectedRootDir = controller.storage.resolveRejectedRootDir();
     await fsp.mkdir(validatedRootDir, { recursive: true });
+
+    // Pre-seed per-batch Kopdes Front references from any already-validated #01_lokasi_kopdes photo
+    const batchKopdesRefMap = new Map();
+    for (const b of controller.storage.state.batches || []) {
+        const ref = findBatchKopdesReference(controller.storage, b.batchId);
+        if (ref) batchKopdesRefMap.set(b.batchId, ref);
+    }
 
     // Seed known village folders & centroids from SQLite so slightly different coordinates
     // within the same village region merge into the same KDKMP_{district}_{village} folder.
@@ -207,169 +225,294 @@ async function validatePhotos(
         percent: 0,
         currentLabel: `Starting validation for ${targets.length} photo(s)...`,
     };
-    controller.emitLog('info', `Starting photo validation for ${targets.length} photo(s)...`);
-    controller.broadcastState();
+    controller.emitLog('info', `Starting photo validation for ${targets.length} photo(s)...`, null, { module: 'ocr' });
+    controller.broadcastState({ immediate: true });
 
     const touchedValidatedFolders = new Set();
+    const allowReuseExistingOcr = !includeAlreadyValidated && !onlyNeedsReview;
+    const snapRadiusMeters =
+        valSettings.villageSnapRadiusMeters !== undefined && valSettings.villageSnapRadiusMeters !== null
+            ? Number(valSettings.villageSnapRadiusMeters)
+            : DEFAULT_VILLAGE_SNAP_RADIUS_METERS;
+
+    // Stage A (parallelizable): Read image from disk and run OCR + geocoding
+    const analyzeOnePhoto = async (photo) => {
+        if (!photo.filePath || !fs.existsSync(photo.filePath)) {
+            throw new Error(`Source photo file not found on disk: ${photo.filePath}`);
+        }
+        const imgBuffer = await fsp.readFile(photo.filePath);
+        return analyzePhotoWatermarkAndLocation({
+            imageBuffer: imgBuffer,
+            filename: photo.filename,
+            existingPhoto: photo,
+            batchKopdesRef: batchKopdesRefMap.get(photo.batchId) || null,
+            settings,
+            ocrEngine: controller.ocrEngine,
+            geocodeFn: controller.geocodeFn,
+            storage: controller.storage,
+            knownVillageFolders,
+            fetchImpl,
+            readOnlyGeocode: false,
+            reuseExistingOcr: allowReuseExistingOcr,
+            logFn: (lvl, msg) => controller.emitLog(lvl, msg, null, { module: 'ocr' }),
+        });
+    };
+
+    // Stage B (serialized per photo): Re-snap village scope against live knownVillageFolders, copy/move file & save SQLite
+    const commitOnePhoto = async (photo, precomputedAnalysis = null, precomputedError = null) => {
+        if (controller._validationCancelRequested) return;
+        const seq = controller.validationProgress.completed + 1;
+        controller.validationProgress.currentLabel = `Validating ${seq}/${targets.length}: ${photo.folderName}/${photo.filename}`;
+        controller.broadcastState();
+
+        try {
+            if (precomputedError) throw precomputedError;
+            const analysis = precomputedAnalysis || (await analyzeOnePhoto(photo));
+            const { meta, sourceTag, hasTimestamp } = analysis;
+
+            // Re-apply pure in-memory village scope resolution against the latest knownVillageFolders
+            // so concurrent batch analysis never misses a sibling photo's newly registered village folder!
+            let {
+                district,
+                village,
+                regency,
+                province,
+                effectiveLat,
+                effectiveLng,
+                validationSource: rawValidationSource,
+                scopeMatch,
+                kopdesSignResolved,
+                locationTier,
+                missingWatermarkExempt,
+            } = analysis;
+
+            if (locationTier !== 'batch-kopdes-ref' && locationTier !== 'none') {
+                const resnapped = resolveVillageScopeFolder({
+                    lat: effectiveLat,
+                    lng: effectiveLng,
+                    district,
+                    village,
+                    regency,
+                    template: valSettings.folderTemplate,
+                    existingFolders: knownVillageFolders,
+                    snapRadiusMeters,
+                    isSubVillageFallback: Boolean(analysis.isSubVillageFallback),
+                });
+                if (resnapped.folderName && resnapped.folderName !== scopeMatch.folderName) {
+                    scopeMatch = resnapped;
+                    if (resnapped.district) district = resnapped.district;
+                    if (resnapped.village) village = resnapped.village;
+                    if (resnapped.regency) regency = resnapped.regency;
+                    if (resnapped.matchedBy === 'village-proximity') {
+                        rawValidationSource = `${rawValidationSource}+village-snap(${resnapped.distanceMeters}m)`;
+                    } else if (resnapped.matchedBy === 'village-name') {
+                        rawValidationSource = `${rawValidationSource}+village-merge`;
+                    }
+                    const resolvedTrusted =
+                        Boolean(scopeMatch.folderName && scopeMatch.folderName !== NEEDS_REVIEW_FOLDER) &&
+                        (locationTier === 'caption' || locationTier === 'kopdes-sign');
+                    missingWatermarkExempt = !hasTimestamp && resolvedTrusted;
+                }
+            }
+
+            // 1. Reject photos missing a camera timestamp watermark -> move to rejected/
+            //    (Exempt when resolved via Tier 1 Caption or Tier 4 Kopdes Front sign/reference; mark +no-watermark instead!)
+            if (requireTimestamp && !hasTimestamp && !missingWatermarkExempt) {
+                const rawDirBeforeMove = path.dirname(photo.filePath);
+                const staleFolder = await removeStaleValidatedCopy(photo, REJECTED_FOLDER_KEY);
+                if (staleFolder) touchedValidatedFolders.add(staleFolder);
+
+                const moveRes = await movePhotoToRejectedFolder({
+                    sourcePath: photo.filePath,
+                    rejectedRootDir,
+                    batchFolderName: photo.folderName,
+                    preferredFilename: photo.filename,
+                    sha256: photo.sha256,
+                });
+
+                await cleanupEmptyRawBatchDir(rawDirBeforeMove);
+
+                await controller.storage.savePhotoValidationResult({
+                    batchId: photo.batchId,
+                    filename: photo.filename,
+                    validationStatus: 'rejected',
+                    validatedAt: new Date().toISOString(),
+                    validatedFolder: REJECTED_FOLDER_KEY,
+                    validatedFilePath: moveRes.rejectedFilePath,
+                    newFilePath: moveRes.rejectedFilePath,
+                    photoLat: meta.lat,
+                    photoLng: meta.lng,
+                    photoAccuracyM: meta.accuracyMeters,
+                    photoCapturedAt: null,
+                    district: '',
+                    village: '',
+                    regency: '',
+                    province: '',
+                    validationSource: `${sourceTag}-no-timestamp`,
+                    validationError: 'Rejected: missing camera timestamp watermark.',
+                    ocrText: meta.rawText ? meta.rawText.slice(0, 600) : null,
+                });
+
+                touchedValidatedFolders.add(REJECTED_FOLDER_KEY);
+                controller.validationProgress.rejectedCount += 1;
+                controller.emitLog(
+                    'warn',
+                    `Rejected ${photo.folderName}/${photo.filename} (no timestamp watermark) -> moved to ${path.basename(rejectedRootDir)}/${moveRes.relativeSubpath}`,
+                    { batchId: photo.batchId, filename: photo.filename },
+                    { module: 'ocr' }
+                );
+            } else {
+                const isResolved = Boolean(
+                    scopeMatch.folderName && scopeMatch.folderName !== NEEDS_REVIEW_FOLDER
+                );
+                const targetFolderName = isResolved ? scopeMatch.folderName : NEEDS_REVIEW_FOLDER;
+                const status = isResolved ? 'validated' : 'needs_review';
+                const finalValidationSource = missingWatermarkExempt
+                    ? `${rawValidationSource}+no-watermark`
+                    : rawValidationSource;
+                const finalValidationError = missingWatermarkExempt
+                    ? `No timestamp watermark (validated via ${locationTier})`
+                    : status === 'needs_review'
+                      ? 'Could not detect caption, watermark address, GPS coordinates, or Kopdes front sign.'
+                      : null;
+
+                // Record Kopdes Front reference for same-batch Tier 4b inheritance
+                if (isResolved && (kopdesSignResolved || photo.sopCategory === '01_lokasi_kopdes')) {
+                    batchKopdesRefMap.set(photo.batchId, {
+                        folderName: targetFolderName,
+                        district,
+                        village,
+                        regency,
+                        province,
+                        lat: effectiveLat,
+                        lng: effectiveLng,
+                        sourceFilename: photo.filename,
+                    });
+                }
+
+                const staleFolder = await removeStaleValidatedCopy(photo, targetFolderName);
+                if (staleFolder) touchedValidatedFolders.add(staleFolder);
+
+                const copyRes = await copyPhotoToValidatedFolder({
+                    sourcePath: photo.filePath,
+                    validatedRootDir,
+                    folderName: targetFolderName,
+                    preferredFilename: photo.filename,
+                    sha256: photo.sha256,
+                    sopCategory: photo.sopCategory || null,
+                    isDuplicate: Boolean(photo.isDuplicate),
+                    existingValidatedFilePath: photo.validatedFilePath || null,
+                });
+
+                await controller.storage.savePhotoValidationResult({
+                    batchId: photo.batchId,
+                    filename: photo.filename,
+                    validationStatus: status,
+                    validatedAt: new Date().toISOString(),
+                    validatedFolder: targetFolderName,
+                    validatedFilePath: copyRes.validatedFilePath,
+                    photoLat: effectiveLat,
+                    photoLng: effectiveLng,
+                    photoAccuracyM: meta.accuracyMeters,
+                    photoCapturedAt: meta.captureTimestamp,
+                    district,
+                    village,
+                    regency,
+                    province,
+                    validationSource: finalValidationSource,
+                    validationError: finalValidationError,
+                    ocrText: meta.rawText ? meta.rawText.slice(0, 600) : null,
+                });
+
+                touchedValidatedFolders.add(targetFolderName);
+                if (status === 'validated') {
+                    registerVillageFolder({
+                        folderName: targetFolderName,
+                        district,
+                        village,
+                        regency,
+                        lat: effectiveLat,
+                        lng: effectiveLng,
+                    });
+                    controller.validationProgress.validatedCount += 1;
+                } else {
+                    controller.validationProgress.needsReviewCount += 1;
+                }
+            }
+        } catch (err) {
+            controller.validationProgress.failedCount += 1;
+            // Preserve any previously resolved GPS/district/village metadata on transient failures
+            await controller.storage.savePhotoValidationResult({
+                batchId: photo.batchId,
+                filename: photo.filename,
+                validationStatus: 'error',
+                validatedAt: new Date().toISOString(),
+                validatedFolder: photo.validatedFolder || null,
+                validatedFilePath: photo.validatedFilePath || null,
+                validationError: err.message,
+                preserveExistingLocation: true,
+            });
+            controller.emitLog(
+                'error',
+                `Validation failed for ${photo.folderName}/${photo.filename}: ${err.message}`,
+                { batchId: photo.batchId, filename: photo.filename },
+                { module: 'ocr' }
+            );
+        }
+
+        controller.validationProgress.completed += 1;
+        controller.validationProgress.percent = Math.round(
+            (controller.validationProgress.completed / Math.max(1, controller.validationProgress.total)) * 100
+        );
+        controller.broadcastState();
+    };
 
     const runWork = async () => {
         try {
-            for (let i = 0; i < targets.length; i += 1) {
+            // Group targets by batchId so each batch's #01 Kopdes Front photo runs first (seeding Tier-4b),
+            // then OCR/geocode runs concurrently (2x pool) for remaining photos while folder snapping & DB saves commit deterministically in order!
+            const byBatch = new Map();
+            for (const photo of targets) {
+                const key = photo.batchId || '__default__';
+                if (!byBatch.has(key)) byBatch.set(key, []);
+                byBatch.get(key).push(photo);
+            }
+
+            for (const batchPhotos of byBatch.values()) {
                 if (controller._validationCancelRequested) {
-                    controller.emitLog('warn', 'Photo validation stopped by user.');
+                    controller.emitLog('warn', 'Photo validation stopped by user.', null, { module: 'ocr' });
                     break;
                 }
+                const frontPhotos = batchPhotos.filter((p) => p.sopCategory === '01_lokasi_kopdes');
+                const restPhotos = batchPhotos.filter((p) => p.sopCategory !== '01_lokasi_kopdes');
 
-                const photo = targets[i];
-                controller.validationProgress.currentLabel = `Validating ${i + 1}/${targets.length}: ${photo.folderName}/${photo.filename}`;
-                controller.broadcastState();
-
-                try {
-                    if (!photo.filePath || !fs.existsSync(photo.filePath)) {
-                        throw new Error(`Source photo file not found on disk: ${photo.filePath}`);
-                    }
-
-                    const imgBuffer = await fsp.readFile(photo.filePath);
-                    const analysis = await analyzePhotoWatermarkAndLocation({
-                        imageBuffer: imgBuffer,
-                        filename: photo.filename,
-                        settings,
-                        ocrEngine: controller.ocrEngine,
-                        geocodeFn: controller.geocodeFn,
-                        storage: controller.storage,
-                        knownVillageFolders,
-                        fetchImpl,
-                        readOnlyGeocode: false,
-                        logFn: (lvl, msg) => controller.emitLog(lvl, msg, null, { module: 'ocr' }),
-                    });
-                    const { meta, sourceTag, hasTimestamp } = analysis;
-
-                    // 1. Reject photos missing a camera timestamp watermark -> move to rejected/
-                    if (requireTimestamp && !hasTimestamp) {
-                        const rawDirBeforeMove = path.dirname(photo.filePath);
-                        const staleFolder = await removeStaleValidatedCopy(photo, REJECTED_FOLDER_KEY);
-                        if (staleFolder) touchedValidatedFolders.add(staleFolder);
-
-                        const moveRes = await movePhotoToRejectedFolder({
-                            sourcePath: photo.filePath,
-                            rejectedRootDir,
-                            batchFolderName: photo.folderName,
-                            preferredFilename: photo.filename,
-                            sha256: photo.sha256,
-                        });
-
-                        await cleanupEmptyRawBatchDir(rawDirBeforeMove);
-
-                        await controller.storage.savePhotoValidationResult({
-                            batchId: photo.batchId,
-                            filename: photo.filename,
-                            validationStatus: 'rejected',
-                            validatedAt: new Date().toISOString(),
-                            validatedFolder: REJECTED_FOLDER_KEY,
-                            validatedFilePath: moveRes.rejectedFilePath,
-                            newFilePath: moveRes.rejectedFilePath,
-                            photoLat: meta.lat,
-                            photoLng: meta.lng,
-                            photoAccuracyM: meta.accuracyMeters,
-                            photoCapturedAt: null,
-                            district: '',
-                            village: '',
-                            regency: '',
-                            province: '',
-                            validationSource: `${sourceTag}-no-timestamp`,
-                            validationError: 'Rejected: missing camera timestamp watermark.',
-                            ocrText: meta.rawText ? meta.rawText.slice(0, 600) : null,
-                        });
-
-                        touchedValidatedFolders.add(REJECTED_FOLDER_KEY);
-                        controller.validationProgress.rejectedCount += 1;
-                        controller.emitLog(
-                            'warn',
-                            `Rejected ${photo.folderName}/${photo.filename} (no timestamp watermark) -> moved to ${path.basename(rejectedRootDir)}/${moveRes.relativeSubpath}`,
-                            null,
-                            { module: 'ocr' }
-                        );
-                    } else {
-                        const { district, village, regency, province, validationSource, scopeMatch } = analysis;
-                        const isResolved = Boolean(
-                            scopeMatch.folderName && scopeMatch.folderName !== NEEDS_REVIEW_FOLDER
-                        );
-                        const targetFolderName = isResolved ? scopeMatch.folderName : NEEDS_REVIEW_FOLDER;
-                        const status = isResolved ? 'validated' : 'needs_review';
-
-                        const staleFolder = await removeStaleValidatedCopy(photo, targetFolderName);
-                        if (staleFolder) touchedValidatedFolders.add(staleFolder);
-
-                        const copyRes = await copyPhotoToValidatedFolder({
-                            sourcePath: photo.filePath,
-                            validatedRootDir,
-                            folderName: targetFolderName,
-                            preferredFilename: photo.filename,
-                            sha256: photo.sha256,
-                            sopCategory: photo.sopCategory || null,
-                            isDuplicate: Boolean(photo.isDuplicate),
-                            existingValidatedFilePath: photo.validatedFilePath || null,
-                        });
-
-                        await controller.storage.savePhotoValidationResult({
-                            batchId: photo.batchId,
-                            filename: photo.filename,
-                            validationStatus: status,
-                            validatedAt: new Date().toISOString(),
-                            validatedFolder: targetFolderName,
-                            validatedFilePath: copyRes.validatedFilePath,
-                            photoLat: meta.lat,
-                            photoLng: meta.lng,
-                            photoAccuracyM: meta.accuracyMeters,
-                            photoCapturedAt: meta.captureTimestamp,
-                            district,
-                            village,
-                            regency,
-                            province,
-                            validationSource,
-                            validationError:
-                                status === 'needs_review'
-                                    ? 'Could not detect GPS coordinates or district/village address in watermark.'
-                                    : null,
-                            ocrText: meta.rawText ? meta.rawText.slice(0, 600) : null,
-                        });
-
-                        touchedValidatedFolders.add(targetFolderName);
-                        if (status === 'validated') {
-                            registerVillageFolder({
-                                folderName: targetFolderName,
-                                district,
-                                village,
-                                regency,
-                                lat: meta.lat,
-                                lng: meta.lng,
-                            });
-                            controller.validationProgress.validatedCount += 1;
-                        } else {
-                            controller.validationProgress.needsReviewCount += 1;
-                        }
-                    }
-                } catch (err) {
-                    controller.validationProgress.failedCount += 1;
-                    // Preserve any previously resolved GPS/district/village metadata on transient failures
-                    await controller.storage.savePhotoValidationResult({
-                        batchId: photo.batchId,
-                        filename: photo.filename,
-                        validationStatus: 'error',
-                        validatedAt: new Date().toISOString(),
-                        validatedFolder: photo.validatedFolder || null,
-                        validatedFilePath: photo.validatedFilePath || null,
-                        validationError: err.message,
-                        preserveExistingLocation: true,
-                    });
-                    controller.emitLog('error', `Validation failed for ${photo.folderName}/${photo.filename}: ${err.message}`);
+                for (const fp of frontPhotos) {
+                    if (controller._validationCancelRequested) break;
+                    await commitOnePhoto(fp);
                 }
 
-                controller.validationProgress.completed += 1;
-                controller.validationProgress.percent = Math.round(
-                    (controller.validationProgress.completed / Math.max(1, controller.validationProgress.total)) * 100
-                );
-                controller.broadcastState();
+                if (restPhotos.length > 0 && !controller._validationCancelRequested) {
+                    const analyses = new Array(restPhotos.length);
+                    const errors = new Array(restPhotos.length);
+                    const concurrency = Math.min(2, restPhotos.length);
+                    let cursor = 0;
+                    await Promise.all(
+                        Array.from({ length: concurrency }, async () => {
+                            while (cursor < restPhotos.length && !controller._validationCancelRequested) {
+                                const idx = cursor++;
+                                try {
+                                    analyses[idx] = await analyzeOnePhoto(restPhotos[idx]);
+                                } catch (err) {
+                                    errors[idx] = err;
+                                }
+                            }
+                        })
+                    );
+                    for (let i = 0; i < restPhotos.length; i += 1) {
+                        if (controller._validationCancelRequested) break;
+                        await commitOnePhoto(restPhotos[i], analyses[i] || null, errors[i] || null);
+                    }
+                }
             }
 
             await rewriteValidatedFolders(
@@ -387,9 +530,11 @@ async function validatePhotos(
                     controller.validationProgress.rejectedCount > 0
                     ? 'warn'
                     : 'success',
-                `Photo validation complete: ${controller.validationProgress.validatedCount} validated, ${controller.validationProgress.rejectedCount} rejected, ${controller.validationProgress.needsReviewCount} needs review, ${controller.validationProgress.failedCount} failed.`
+                `Photo validation complete: ${controller.validationProgress.validatedCount} validated, ${controller.validationProgress.rejectedCount} rejected, ${controller.validationProgress.needsReviewCount} needs review, ${controller.validationProgress.failedCount} failed.`,
+                null,
+                { module: 'ocr' }
             );
-            controller.broadcastState();
+            controller.broadcastState({ immediate: true });
         }
 
         return {
@@ -476,11 +621,15 @@ async function manualValidatePhoto(
         throw new Error('Provide at least District or Village name (or valid Lat/Lng coordinates).');
     }
 
-    const targetFolderName = renderValidatedFolderName(valSettings.folderTemplate, {
-        district: finalDistrict,
-        village: finalVillage,
-        regency: finalRegency,
-    });
+    const targetFolderName = renderValidatedFolderName(
+        valSettings.folderTemplate,
+        {
+            district: finalDistrict,
+            village: finalVillage,
+            regency: finalRegency,
+        },
+        { allowIncomplete: true }
+    );
 
     const staleFolder = await removeStaleValidatedCopy(photo, targetFolderName);
 

@@ -19,10 +19,11 @@ const DEFAULT_SOP_CATEGORIES = [
         minExpectedCount: 1,
         conditional: false,
         description: 'Foto depan lokasi kopdes, papan nama (KOPERASI MERAH PUTIH) dan bangunannya (1 foto).',
-        ocrKeywords: ['KOPERASI MERAH PUTIH', 'KOPDES'],
+        ocrKeywords: ['KOPERASI MERAH PUTIH', 'KOPDES', 'KOP DES KEL'],
         clipPrompts: [
-            'front exterior photo of Indonesian Koperasi Merah Putih cooperative building with large signboard and staff standing outside',
-            'outdoor facade of village cooperative office building with Koperasi Merah Putih wall signage',
+            'close-up or exterior photo of red and white Koperasi Merah Putih Kopdeskel logo signboard mounted on a painted wall or building facade',
+            'front exterior photo of Indonesian Koperasi Merah Putih village cooperative building with large signboard outdoors',
+            'outdoor facade of Indonesian village cooperative office building with Koperasi Merah Putih wall signage',
         ],
     },
     {
@@ -194,8 +195,9 @@ const DEFAULT_SOP_CATEGORIES = [
         description: 'Bagian dalam setiap unit: kondisi interior, rak/keranjang kawat, dan kelengkapan unit (4 foto: 2 freezer + 2 showcase).',
         ocrKeywords: [],
         clipPrompts: [
+            'open upright glass-door commercial beverage showcase refrigerator interior showing empty white wire shelves, vertical LED side lights, and circular ceiling fan',
+            'inside view of upright glass chiller fridge with empty white metal wire racks and white interior walls',
             'open commercial chest freezer interior showing white wire storage baskets inside clean metal compartment',
-            'open upright glass-door refrigerator showcase interior showing white wire shelves and cooling fan',
         ],
     },
     {
@@ -315,7 +317,8 @@ function matchOcrSopShortcut(ocrText) {
     const upper = String(ocrText || '').toUpperCase();
     if (!upper.trim()) return null;
 
-    // Document 1 headers first (BAPB, Surat Jalan AUCMA, WILOG Delivery Note)
+    // Document 1 headers & form footers first (BAPB, Surat Jalan AUCMA, WILOG Delivery Note)
+    // Checked BEFORE #01 Kopdes sign so official forms mentioning "Koperasi Merah Putih" stay #08!
     const docMatches = [
         'BERITA ACARA PENERIMAAN BARANG',
         'SURAT JALAN AUCMA',
@@ -323,6 +326,10 @@ function matchOcrSopShortcut(ocrText) {
         'WIBOWO LINTAS LOGISTIK',
         'AGRINAS PANGAN NUSANTARA',
         'AUCMA INDONESIA ELECTRICAL',
+        'DIBUAT OLEH / SHEET MADE BY',
+        'SHEET MADE BY',
+        'DISETUJUI OLEH / APPROVED BY',
+        'EKSPEDISI / LOGISTICS',
     ];
     for (const kw of docMatches) {
         if (upper.includes(kw)) {
@@ -330,7 +337,7 @@ function matchOcrSopShortcut(ocrText) {
                 categoryId: '08_dokumen_bapb_surat_jalan',
                 confidence: 0.94,
                 matchedKeyword: kw,
-                reason: `OCR matched official document header "${kw}"`,
+                reason: `OCR matched official document text "${kw}"`,
             };
         }
     }
@@ -391,6 +398,25 @@ function matchOcrSopShortcut(ocrText) {
                 reason: `OCR matched 3-ply document copy strip ("${kw}")`,
             };
         }
+    }
+
+    // #01 Kopdes Front wall/building signage ("KOPERASI MERAH PUTIH", "KOP DES KEL")
+    // Guarded against paper document keywords so BAPB/Surat Jalan forms never match #01
+    const hasKopdesSign =
+        /\bKOPERASI(?:\s+(?:DESA|KELURAHAN))?\s+MERAH\s+PUTIH\b/i.test(upper) ||
+        /\bKOP\s*DES\s*KEL\b/i.test(upper) ||
+        /\bKOPDES(?:KEL)?\s+MERAH\s+PUTIH\b/i.test(upper);
+    const looksLikePaperForm =
+        /\b(?:TANDA\s+TANGAN|SIGNATURE|APPROVED\s+BY|MADE\s+BY|BERITA\s+ACARA|SURAT\s+JALAN|DELIVERY\s+NOTE|PENERIMA|PENGIRIM|JUMLAH|QTY|TOTAL\s+UNIT)\b/i.test(
+            upper
+        );
+    if (hasKopdesSign && !looksLikePaperForm) {
+        return {
+            categoryId: '01_lokasi_kopdes',
+            confidence: 0.93,
+            matchedKeyword: 'KOPERASI MERAH PUTIH',
+            reason: 'OCR matched Kopdes Merah Putih building/wall signage',
+        };
     }
 
     return null;

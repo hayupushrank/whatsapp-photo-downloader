@@ -1,3 +1,4 @@
+const os = require('os');
 const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
@@ -47,8 +48,23 @@ function coordinateCacheKey(lat, lng) {
     return `${la.toFixed(4)},${ln.toFixed(4)}`;
 }
 
+const WATER_BODY_RE =
+    /^(?:laut|selat|samudra|samudera|teluk|perairan)\b|\b(?:sea|ocean|strait|gulf|bay|channel|waters)$/i;
+
+function isWaterBodyName(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return false;
+    return WATER_BODY_RE.test(s);
+}
+
+function sanitizeAdminField(raw) {
+    const s = String(raw || '').trim();
+    if (!s || isWaterBodyName(s)) return '';
+    return s;
+}
+
 function normalizeAdminSegment(raw) {
-    let s = String(raw || '').trim();
+    let s = sanitizeAdminField(raw);
     if (!s) return '';
     s = s
         .replace(/^(?:kecamatan|kec\.?|district|desa|ds\.?|kelurahan|kel\.?|village)\s+/i, '')
@@ -61,7 +77,11 @@ function normalizeAdminSegment(raw) {
         .toUpperCase();
 }
 
-function renderValidatedFolderName(template, { district, village, regency } = {}) {
+function renderValidatedFolderName(
+    template,
+    { district, village, regency } = {},
+    { allowIncomplete = false } = {}
+) {
     const tpl = String(template || '').trim() || DEFAULT_VALIDATED_TEMPLATE;
     const d = normalizeAdminSegment(district);
     const v = normalizeAdminSegment(village);
@@ -69,6 +89,16 @@ function renderValidatedFolderName(template, { district, village, regency } = {}
 
     if (!d && !v) {
         return NEEDS_REVIEW_FOLDER;
+    }
+
+    // Never auto-generate KDKMP_*_UNKNOWN or KDKMP_UNKNOWN_* folders when required parts are missing
+    if (!allowIncomplete) {
+        if (/\{village\}/i.test(tpl) && !v) {
+            return NEEDS_REVIEW_FOLDER;
+        }
+        if (/\{district\}/i.test(tpl) && !d && !r) {
+            return NEEDS_REVIEW_FOLDER;
+        }
     }
 
     const rendered = tpl
@@ -268,8 +298,21 @@ function parseWatermarkMetadata(ocrText) {
     for (const rx of [gpsLabeledRe, gpsGenericRe, gpsFuzzyRe]) {
         const m = text.match(rx);
         if (m) {
-            const parsedLat = parseFloat(sanitizeOcrNumberToken(m[1]));
-            const parsedLng = parseFloat(sanitizeOcrNumberToken(m[2]));
+            let latToken = sanitizeOcrNumberToken(m[1]);
+            const lngToken = sanitizeOcrNumberToken(m[2]);
+
+            // Recover a negative latitude sign split onto the previous line by OCR
+            // (e.g. "E-\n4.290032,+122.194793" -> "-4.290032")
+            if (!/^[+-]/.test(latToken) && typeof m.index === 'number' && m.index > 0) {
+                const matchStartInText = m.index + m[0].indexOf(m[1]);
+                const prefixSlice = text.slice(Math.max(0, matchStartInText - 6), matchStartInText);
+                if (/[-–—]\s*$/.test(prefixSlice)) {
+                    latToken = `-${latToken}`;
+                }
+            }
+
+            const parsedLat = parseFloat(latToken);
+            const parsedLng = parseFloat(lngToken);
             if (
                 Number.isFinite(parsedLat) &&
                 Number.isFinite(parsedLng) &&
@@ -294,7 +337,7 @@ function parseWatermarkMetadata(ocrText) {
         '(?:Jan(?:uari|uary)?|Feb(?:ruari|ruary)?|Mar(?:et|ch)?|Apr(?:il)?|Mei|May|Jun(?:i|e)?|Jul(?:i|y)?|Agu(?:stus)?|Aug(?:ust)?|Sep(?:t|tember)?|Okt(?:ober)?|Oct(?:ober)?|Nov(?:ember)?|Des(?:ember)?|Dec(?:ember)?)';
 
     const tsAucmaRe = new RegExp(
-        `(\\d{1,2}\\s+${MONTHS}\\s+\\d{4})\\s*[•·|\\-,]?\\s*(\\d{1,2}[:.]\\d{2}(?:[:.]\\d{2})?(?:\\s*(?:WIB|WITA|WIT|AM|PM))?)`,
+        `(\\d{1,2}\\s+${MONTHS}\\s+\\d{4})\\s*(?:[•·|\\-,]|\\bat\\b)?\\s*(\\d{1,2}[:.]\\d{2}(?:[:.]\\d{2})?(?:\\s*(?:WIB|WITA|WIT|AM|PM))?)`,
         'i'
     );
     const tsTimemarkRe = new RegExp(
@@ -345,6 +388,14 @@ function parseWatermarkMetadata(ocrText) {
     const kabMatch = flattened.match(/\b((?:Kabupaten|Kab\.?|Kota)\s+[A-Za-z][A-Za-z\s'-]{1,40}?)(?=,|\n|\d|$)/i);
     if (kabMatch) {
         regency = String(kabMatch[1] || '').trim();
+    } else {
+        // Watermark hashtag regency hint (e.g. "#Konawe Selatan", "#Cirebon")
+        const hashLocMatch = text.match(
+            /#([A-Z][a-z]+(?:\s+(?:Selatan|Utara|Timur|Barat|Tengah|Tenggara|Daya|Kota|Kab|[A-Z][a-z]+)){0,2})\b/
+        );
+        if (hashLocMatch && !/^(?:speed|altitude|index|note|gps|map|camera|timestamp)/i.test(hashLocMatch[1])) {
+            regency = String(hashLocMatch[1] || '').trim();
+        }
     }
 
     const provMatch = flattened.match(
@@ -373,100 +424,149 @@ function parseWatermarkMetadata(ocrText) {
 }
 
 /**
- * Reusable local OCR runner backed by `tesseract.js` (WASM, zero native dependencies).
+ * Reusable local OCR worker pool backed by `tesseract.js` (WASM, zero native dependencies).
+ * Spawns workers lazily up to `poolSize` so concurrent validation / bulk re-classification
+ * requests run in parallel without blocking each other.
  */
 class LocalOcrEngine {
-    constructor({ cachePath = resolveTessdataDir(), workerFactory = null } = {}) {
+    constructor({
+        cachePath = resolveTessdataDir(),
+        workerFactory = null,
+        poolSize = Math.min(3, Math.max(2, Math.floor((os.cpus()?.length || 2) / 2))),
+    } = {}) {
         this.cachePath = cachePath;
         this._workerFactory = workerFactory;
-        this._worker = null;
-        this._initPromise = null;
+        this.poolSize = Math.max(1, Number(poolSize) || 2);
+        this._allWorkers = [];
+        this._idleWorkers = [];
+        this._waiters = [];
+        this._creatingCount = 0;
+        this._terminated = false;
     }
 
-    async _ensureWorker() {
-        if (this._worker) return this._worker;
-        if (!this._initPromise) {
-            this._initPromise = (async () => {
-                if (typeof this._workerFactory === 'function') {
-                    this._worker = await this._workerFactory();
-                    return this._worker;
-                }
-                await fsp.mkdir(this.cachePath, { recursive: true });
-                const { createWorker } = require('tesseract.js');
-                const worker = await createWorker('eng', 1, {
-                    cachePath: this.cachePath,
-                    logger: () => { },
-                });
-                this._worker = worker;
-                return worker;
-            })().catch((err) => {
-                this._initPromise = null;
-                throw err;
-            });
+    async _createOneWorker() {
+        if (typeof this._workerFactory === 'function') {
+            return this._workerFactory();
         }
-        return this._initPromise;
+        await fsp.mkdir(this.cachePath, { recursive: true });
+        const { createWorker } = require('tesseract.js');
+        return createWorker('eng', 1, {
+            cachePath: this.cachePath,
+            logger: () => {},
+        });
+    }
+
+    async _acquireWorker() {
+        this._terminated = false;
+        if (this._idleWorkers.length > 0) {
+            return this._idleWorkers.pop();
+        }
+        if (this._allWorkers.length + this._creatingCount < this.poolSize) {
+            this._creatingCount += 1;
+            try {
+                const worker = await this._createOneWorker();
+                this._creatingCount -= 1;
+                if (this._terminated) {
+                    await worker.terminate().catch(() => {});
+                    throw new Error('OCR worker pool terminated during initialization.');
+                }
+                this._allWorkers.push(worker);
+                return worker;
+            } catch (err) {
+                this._creatingCount -= 1;
+                throw err;
+            }
+        }
+        return new Promise((resolve, reject) => {
+            this._waiters.push({ resolve, reject });
+        });
+    }
+
+    _releaseWorker(worker) {
+        if (!worker) return;
+        if (this._terminated) {
+            worker.terminate().catch(() => {});
+            return;
+        }
+        if (this._waiters.length > 0) {
+            const next = this._waiters.shift();
+            next.resolve(worker);
+            return;
+        }
+        this._idleWorkers.push(worker);
     }
 
     /**
      * Run OCR on the bottom 40% watermark band first, then top 30% band, and finally
      * full-image fallback if neither band yielded GPS coordinates or district/village text.
      */
-    async extractWatermark(imageBuffer) {
-        const worker = await this._ensureWorker();
-        const dims = parseImageDimensions(imageBuffer);
+    async extractWatermark(imageBuffer, { forceFullImage = false } = {}) {
+        const worker = await this._acquireWorker();
+        try {
+            const dims = parseImageDimensions(imageBuffer);
 
-        let bottomText = '';
-        let topText = '';
+            let bottomText = '';
+            let topText = '';
 
-        if (dims && dims.width >= 100 && dims.height >= 100) {
-            const top = Math.floor(dims.height * 0.60);
-            const height = Math.max(40, dims.height - top);
-            const bottomRes = await worker.recognize(imageBuffer, {
-                rectangle: { left: 0, top, width: dims.width, height },
-            });
-            bottomText = (bottomRes && bottomRes.data && bottomRes.data.text) || '';
-            const parsedBottom = parseWatermarkMetadata(bottomText);
-            if (parsedBottom.lat !== null || parsedBottom.district || parsedBottom.village) {
-                return parsedBottom;
+            if (!forceFullImage && dims && dims.width >= 100 && dims.height >= 100) {
+                const top = Math.floor(dims.height * 0.6);
+                const height = Math.max(40, dims.height - top);
+                const bottomRes = await worker.recognize(imageBuffer, {
+                    rectangle: { left: 0, top, width: dims.width, height },
+                });
+                bottomText = (bottomRes && bottomRes.data && bottomRes.data.text) || '';
+                const parsedBottom = parseWatermarkMetadata(bottomText);
+                if (parsedBottom.lat !== null || parsedBottom.district || parsedBottom.village) {
+                    return { ...parsedBottom, fullImageScanned: false };
+                }
+
+                const topHeight = Math.max(40, Math.floor(dims.height * 0.3));
+                const topRes = await worker.recognize(imageBuffer, {
+                    rectangle: { left: 0, top: 0, width: dims.width, height: topHeight },
+                });
+                topText = (topRes && topRes.data && topRes.data.text) || '';
+                const parsedTop = parseWatermarkMetadata(`${topText}\n${bottomText}`);
+                if (parsedTop.lat !== null || parsedTop.district || parsedTop.village) {
+                    return { ...parsedTop, fullImageScanned: false };
+                }
             }
 
-            const topHeight = Math.max(40, Math.floor(dims.height * 0.30));
-            const topRes = await worker.recognize(imageBuffer, {
-                rectangle: { left: 0, top: 0, width: dims.width, height: topHeight },
-            });
-            topText = (topRes && topRes.data && topRes.data.text) || '';
-            const parsedTop = parseWatermarkMetadata(`${topText}\n${bottomText}`);
-            if (parsedTop.lat !== null || parsedTop.district || parsedTop.village) {
-                return parsedTop;
-            }
+            // Full-image pass (fallback or forced for Kopdes building signage)
+            const fullRes = await worker.recognize(imageBuffer);
+            const fullText = (fullRes && fullRes.data && fullRes.data.text) || '';
+            return {
+                ...parseWatermarkMetadata(fullText || `${topText}\n${bottomText}`),
+                fullImageScanned: true,
+            };
+        } finally {
+            this._releaseWorker(worker);
         }
-
-        // Full-image fallback when watermark is outside bottom 40% / top 30% (or unknown dimensions)
-        const fullRes = await worker.recognize(imageBuffer);
-        const fullText = (fullRes && fullRes.data && fullRes.data.text) || '';
-        return parseWatermarkMetadata(fullText || `${topText}\n${bottomText}`);
     }
 
     async terminate() {
-        if (this._worker) {
-            try {
-                await this._worker.terminate();
-            } catch {
-                // Ignore termination error
-            }
-            this._worker = null;
-            this._initPromise = null;
+        this._terminated = true;
+        while (this._waiters.length > 0) {
+            const waiter = this._waiters.shift();
+            waiter.reject(new Error('OCR worker pool terminated.'));
         }
+        const toClose = [...this._allWorkers];
+        this._allWorkers = [];
+        this._idleWorkers = [];
+        await Promise.all(
+            toClose.map((w) =>
+                w && typeof w.terminate === 'function' ? w.terminate().catch(() => {}) : Promise.resolve()
+            )
+        );
     }
 }
 
 async function extractWatermarkWithGemini(imageBuffer, mimeType, apiKey, fetchImpl = globalThis.fetch) {
     const prompt =
-        'Read ONLY the camera timestamp/location watermark printed on this photo (if any). ' +
+        'Read the camera timestamp/location watermark printed on this photo (if any), AND if a "KOPERASI MERAH PUTIH / KOPDESKEL / DESA ..." building sign is visible, read the village name on the sign into kopdesSignVillage. ' +
         'Return strict JSON with keys: ' +
         '{"lat": number|null, "lng": number|null, "accuracyMeters": number|null, ' +
-        '"captureTimestamp": string|null, "district": string, "village": string, "regency": string, "province": string}. ' +
-        'If there is no watermark or location text, return nulls and empty strings.';
+        '"captureTimestamp": string|null, "district": string, "village": string, "regency": string, "province": string, "kopdesSignVillage": string}. ' +
+        'If there is no watermark or building sign text, return nulls and empty strings.';
 
     const parsed = await callGeminiVisionJson({
         imageBuffer,
@@ -480,17 +580,119 @@ async function extractWatermarkWithGemini(imageBuffer, mimeType, apiKey, fetchIm
 
     const lat = Number.isFinite(Number(parsed.lat)) ? Number(Number(parsed.lat).toFixed(6)) : null;
     const lng = Number.isFinite(Number(parsed.lng)) ? Number(Number(parsed.lng).toFixed(6)) : null;
+    const kopdesSignVillage = sanitizeAdminField(parsed.kopdesSignVillage);
     return {
         lat,
         lng,
         accuracyMeters: Number.isFinite(Number(parsed.accuracyMeters)) ? Number(parsed.accuracyMeters) : null,
         captureTimestamp: parsed.captureTimestamp ? String(parsed.captureTimestamp).trim() : null,
-        district: String(parsed.district || '').trim(),
-        village: String(parsed.village || '').trim(),
-        regency: String(parsed.regency || '').trim(),
-        province: String(parsed.province || '').trim(),
+        district: sanitizeAdminField(parsed.district),
+        village: sanitizeAdminField(parsed.village),
+        regency: sanitizeAdminField(parsed.regency),
+        province: sanitizeAdminField(parsed.province),
+        kopdesSignVillage,
         rawAddress: [parsed.village, parsed.district, parsed.regency, parsed.province].filter(Boolean).join(', '),
-        rawText: cleaned,
+        rawText: kopdesSignVillage ? `KOPERASI MERAH PUTIH DESA ${kopdesSignVillage}` : '',
+    };
+}
+
+/**
+ * Extract village/district from a "KOPERASI MERAH PUTIH / KOP DES KEL" building front sign
+ * (e.g. "KOP DES KEL MERAH PUTIH\nKOPERASI\nMERAH PUTIH\nDESA IWOI MENDORO" -> { village: "IWOI MENDORO", district: "" }).
+ */
+function extractKopdesSignLocation(rawText) {
+    const text = String(rawText || '').replace(/\r\n/g, '\n').trim();
+    if (!text) return { village: '', district: '', matchedSign: false };
+
+    const hasKopdesSignHeader =
+        /\b(?:KOPERASI(?:\s+(?:DESA|KELURAHAN))?\s+MERAH\s+PUTIH|KOP\s*DES\s*KEL|KOPDES(?:KEL)?(?:\s+MERAH\s+PUTIH)?|MERAH\s+PUTIH)\b/i.test(
+            text
+        );
+    if (!hasKopdesSignHeader) {
+        return { village: '', district: '', matchedSign: false };
+    }
+
+    const cleanSignName = (s) =>
+        String(s || '')
+            .replace(/\b(?:kecamatan|kec\.?|kabupaten|kab\.?|kota|provinsi|prov\.?|merah\s+putih|koperasi|kopdes.*)\b.*$/i, '')
+            .replace(/[^A-Za-z\s'-]+.*$/, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+
+    let village = '';
+    let district = '';
+
+    const signDesaMatch = text.match(
+        /(?:MERAH\s+PUTIH|KOPERASI|KOP\s*DES\s*KEL)[\s\S]{0,120}?\b(?:DESA|DS\.?|KELURAHAN|KEL\.?)\s+([A-Za-z][A-Za-z\s'-]{1,45})/i
+    );
+    if (signDesaMatch) {
+        village = cleanSignName(signDesaMatch[1].split('\n')[0]);
+    } else {
+        const fallbackDesa = text.match(/^\s*(?:DESA|KELURAHAN)\s+([A-Za-z][A-Za-z\s'-]{1,45})/im);
+        if (fallbackDesa) {
+            village = cleanSignName(fallbackDesa[1]);
+        }
+    }
+
+    const signKecMatch = text.match(/\b(?:KECAMATAN|KEC\.?)\s+([A-Za-z][A-Za-z\s'-]{1,45})/i);
+    if (signKecMatch) {
+        district = cleanSignName(signKecMatch[1].split('\n')[0]);
+    }
+
+    const cleanV = sanitizeAdminField(village);
+    const cleanD = sanitizeAdminField(district);
+    return {
+        village: cleanV,
+        district: cleanD,
+        matchedSign: Boolean(cleanV || cleanD),
+    };
+}
+
+/**
+ * Extract Indonesian village/district hints from WhatsApp captions such as:
+ *   - "KDMP DESA TIRTA MARTANI NAMA : MUH IMAN DT 8227 KE HP: 0812..." -> { village: "TIRTA MARTANI", district: "" }
+ *   - "KDKMP_Gintungkidul_Ciwaringin" -> { village: "Gintungkidul", district: "Ciwaringin" }
+ *   - "Desa Tirta Martani, Kec. Baito" -> { village: "Tirta Martani", district: "Baito" }
+ */
+function extractLocationHintFromCaption(caption) {
+    const raw = String(caption || '').replace(/\r\n/g, '\n').trim();
+    if (!raw) return { village: '', district: '' };
+
+    const STOP_TAIL_RE =
+        /\b(?:nama|hp|no\.?\s*hp|telp|wa|status|driver|supir|sopir|unit|tgl|tanggal|nik|ket|keterangan|done|selesai|terkirim|kendaraan|nopol|plat|dt|b|d|e|f|g|h|k|l|n|r|s|t|w|z)\b.*$/i;
+
+    const cleanPlace = (s) =>
+        String(s || '')
+            .replace(STOP_TAIL_RE, '')
+            .replace(/[:;,()[\]\d].*$/, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+
+    let village = '';
+    let district = '';
+
+    // 1. Explicit "Desa / Kelurahan <name>" and/or "Kec. / Kecamatan <name>"
+    const desaMatch = raw.match(/\b(?:DESA|DS\.?|KELURAHAN|KEL\.?)\s+([A-Za-z][A-Za-z\s'-]{1,48})/i);
+    if (desaMatch) {
+        village = cleanPlace(desaMatch[1]);
+    }
+    const kecMatch = raw.match(/\b(?:KECAMATAN|KEC\.?)\s+([A-Za-z][A-Za-z\s'-]{1,48})/i);
+    if (kecMatch) {
+        district = cleanPlace(kecMatch[1]);
+    }
+
+    // 2. Underscore pattern: KDKMP_<Village>_<District> or KDMP_<Village>_<District>
+    if (!village && !district) {
+        const tagMatch = raw.match(/\bKDK?MP[_-]([A-Za-z][A-Za-z0-9-]+)[_-]([A-Za-z][A-Za-z0-9-]+)\b/i);
+        if (tagMatch) {
+            village = tagMatch[1].replace(/[-_]+/g, ' ').trim();
+            district = tagMatch[2].replace(/[-_]+/g, ' ').trim();
+        }
+    }
+
+    return {
+        village: sanitizeAdminField(village),
+        district: sanitizeAdminField(district),
     };
 }
 
@@ -505,7 +707,15 @@ async function politeNominatimWait() {
     lastNominatimRequestAt = Date.now();
 }
 
-async function reverseGeocode({
+function buildGeoFetchInit(extra = {}, timeoutMs = 12000) {
+    const init = { ...extra };
+    if (typeof AbortSignal?.timeout === 'function' && timeoutMs > 0) {
+        init.signal = AbortSignal.timeout(timeoutMs);
+    }
+    return init;
+}
+
+async function _lookupCoordinateOnce({
     lat,
     lng,
     googleMapsApiKey = '',
@@ -520,8 +730,17 @@ async function reverseGeocode({
 
     if (storage && typeof storage.getCachedGeocode === 'function') {
         const cached = storage.getCachedGeocode(coordKey);
-        if (cached && (cached.district || cached.village)) {
-            return { ...cached, fromCache: true };
+        const cachedDist = sanitizeAdminField(cached?.district);
+        const cachedVill = sanitizeAdminField(cached?.village);
+        if (cached && (cachedDist || cachedVill)) {
+            return {
+                ...cached,
+                district: cachedDist,
+                village: cachedVill,
+                regency: sanitizeAdminField(cached.regency),
+                province: sanitizeAdminField(cached.province),
+                fromCache: true,
+            };
         }
     }
 
@@ -538,7 +757,7 @@ async function reverseGeocode({
         const url = `https://maps.googleapis.com/maps/api/geocode/json?latlng=${encodeURIComponent(
             `${lat},${lng}`
         )}&language=id&key=${encodeURIComponent(gmapsKey)}`;
-        const res = await fetchImpl(url);
+        const res = await fetchImpl(url, buildGeoFetchInit());
         if (!res.ok) throw new Error(`Google Maps Geocoding failed (HTTP ${res.status})`);
         const data = await res.json();
         if (data.status !== 'OK' && data.status !== 'ZERO_RESULTS') {
@@ -563,9 +782,12 @@ async function reverseGeocode({
         const nomUrl = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
             lat
         )}&lon=${encodeURIComponent(lng)}&zoom=18&addressdetails=1&accept-language=id`;
-        const nomRes = await fetchImpl(nomUrl, {
-            headers: { 'User-Agent': 'WADriveBatcher/1.0 (local-photo-validator)' },
-        });
+        const nomRes = await fetchImpl(
+            nomUrl,
+            buildGeoFetchInit({
+                headers: { 'User-Agent': 'WADriveBatcher/1.0 (local-photo-validator)' },
+            })
+        );
         if (nomRes.ok) {
             const nom = await nomRes.json();
             const addr = nom.address || {};
@@ -585,10 +807,10 @@ async function reverseGeocode({
                 const bdcUrl = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${encodeURIComponent(
                     lat
                 )}&longitude=${encodeURIComponent(lng)}&localityLanguage=id`;
-                const bdcRes = await fetchImpl(bdcUrl);
+                const bdcRes = await fetchImpl(bdcUrl, buildGeoFetchInit());
                 if (bdcRes.ok) {
                     const bdc = await bdcRes.json();
-                    const bdcLocality = String(bdc.locality || '').trim();
+                    const bdcLocality = sanitizeAdminField(bdc.locality);
                     const adminList = Array.isArray(bdc.localityInfo?.administrative)
                         ? bdc.localityInfo.administrative
                         : [];
@@ -596,14 +818,14 @@ async function reverseGeocode({
                     if (bdcLocality && bdcLocality.toLowerCase() !== village.toLowerCase()) {
                         district = bdcLocality;
                     } else if (lvl6or7?.name) {
-                        district = String(lvl6or7.name).trim();
+                        district = sanitizeAdminField(lvl6or7.name);
                     }
                     if (!regency) {
                         const lvl5 = adminList.find((a) => a.adminLevel === 5);
-                        if (lvl5?.name) regency = String(lvl5.name).trim();
+                        if (lvl5?.name) regency = sanitizeAdminField(lvl5.name);
                     }
                     if (!province && bdc.principalSubdivision) {
-                        province = String(bdc.principalSubdivision).trim();
+                        province = sanitizeAdminField(bdc.principalSubdivision);
                     }
                     provider = provider ? `${provider}+bigdatacloud` : 'bigdatacloud';
                 }
@@ -612,8 +834,10 @@ async function reverseGeocode({
             }
         }
 
-        district = district.replace(/^(?:Kecamatan|Kec\.?)\s+/i, '').trim();
-        village = village.replace(/^(?:Desa|Kelurahan|Kel\.?|Dusun|Blok)\s+/i, '').trim();
+        district = sanitizeAdminField(district.replace(/^(?:Kecamatan|Kec\.?)\s+/i, '').trim());
+        village = sanitizeAdminField(village.replace(/^(?:Desa|Kelurahan|Kel\.?|Dusun|Blok)\s+/i, '').trim());
+        regency = sanitizeAdminField(regency);
+        province = sanitizeAdminField(province);
     }
 
     const result = {
@@ -635,6 +859,180 @@ async function reverseGeocode({
     }
 
     return result;
+}
+
+async function reverseGeocode({
+    lat,
+    lng,
+    googleMapsApiKey = '',
+    storage = null,
+    fetchImpl = globalThis.fetch,
+    skipRateLimit = false,
+}) {
+    const primary = await _lookupCoordinateOnce({
+        lat,
+        lng,
+        googleMapsApiKey,
+        storage,
+        fetchImpl,
+        skipRateLimit,
+    });
+
+    // Smart Indonesian hemisphere sign-flip recovery:
+    // If OCR dropped '-' from a southern-hemisphere latitude (e.g. +4.290032, 122.194793 -> Laut Sulawesi),
+    // the primary lookup lands in open water (no valid district or village). Probe (-lat, lng) once;
+    // real northern-hemisphere cities (Aceh, Medan, Manado, Tarakan) succeed on primary and never flip!
+    const numLat = Number(lat);
+    const numLng = Number(lng);
+    const isPositiveIndonesiaBand =
+        Number.isFinite(numLat) &&
+        Number.isFinite(numLng) &&
+        numLat > 0.05 &&
+        numLat <= 11.5 &&
+        numLng >= 94 &&
+        numLng <= 142;
+
+    if (!primary.district && !primary.village && isPositiveIndonesiaBand) {
+        try {
+            const flippedLat = Number((-Math.abs(numLat)).toFixed(6));
+            const south = await _lookupCoordinateOnce({
+                lat: flippedLat,
+                lng: numLng,
+                googleMapsApiKey,
+                storage,
+                fetchImpl,
+                skipRateLimit,
+            });
+            if (south.district || south.village) {
+                return {
+                    ...south,
+                    lat: flippedLat,
+                    lng: numLng,
+                    signFlipped: true,
+                };
+            }
+        } catch {
+            // Fall back cleanly to primary empty result
+        }
+    }
+
+    return primary;
+}
+
+/**
+ * Forward-geocode an Indonesian Desa/Kecamatan hint (from WhatsApp caption or OCR)
+ * when GPS reverse geocoding is unavailable or incomplete.
+ */
+async function forwardGeocodeIndonesianPlace({
+    village = '',
+    district = '',
+    regency = '',
+    googleMapsApiKey = '',
+    fetchImpl = globalThis.fetch,
+    skipRateLimit = false,
+} = {}) {
+    const v = sanitizeAdminField(village);
+    const d = sanitizeAdminField(district);
+    const r = sanitizeAdminField(regency);
+    if (!v && !d) return null;
+
+    const queryParts = [
+        v ? `Desa ${v}` : '',
+        d ? `Kecamatan ${d}` : '',
+        r || '',
+        'Indonesia',
+    ].filter(Boolean);
+    const query = queryParts.join(', ');
+
+    const gmapsKey = String(googleMapsApiKey || '').trim();
+    if (gmapsKey) {
+        const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(
+            query
+        )}&region=id&language=id&key=${encodeURIComponent(gmapsKey)}`;
+        const res = await fetchImpl(url, buildGeoFetchInit());
+        if (!res.ok) return null;
+        const data = await res.json();
+        const first = Array.isArray(data.results) ? data.results[0] : null;
+        if (!first) return null;
+        let outDist = '';
+        let outVill = '';
+        let outReg = '';
+        let outProv = '';
+        for (const comp of first.address_components || []) {
+            const types = comp.types || [];
+            if (types.includes('administrative_area_level_4') && !outVill) outVill = comp.long_name;
+            else if (types.includes('administrative_area_level_3') && !outDist) outDist = comp.long_name;
+            else if (types.includes('administrative_area_level_2') && !outReg) outReg = comp.long_name;
+            else if (types.includes('administrative_area_level_1') && !outProv) outProv = comp.long_name;
+        }
+        const loc = first.geometry?.location;
+        return {
+            lat: loc && Number.isFinite(Number(loc.lat)) ? Number(loc.lat) : null,
+            lng: loc && Number.isFinite(Number(loc.lng)) ? Number(loc.lng) : null,
+            district: sanitizeAdminField(outDist.replace(/^(?:Kecamatan|Kec\.?)\s+/i, '').trim()),
+            village: sanitizeAdminField(outVill.replace(/^(?:Desa|Kelurahan|Kel\.?)\s+/i, '').trim()),
+            regency: sanitizeAdminField(outReg),
+            province: sanitizeAdminField(outProv),
+            provider: 'google-maps-forward',
+        };
+    }
+
+    const runNominatimQuery = async (q) => {
+        if (!skipRateLimit) {
+            await politeNominatimWait();
+        }
+        const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=id&addressdetails=1&limit=3&accept-language=id&q=${encodeURIComponent(
+            q
+        )}`;
+        const res = await fetchImpl(
+            url,
+            buildGeoFetchInit({
+                headers: { 'User-Agent': 'WADriveBatcher/1.0 (local-photo-validator)' },
+            })
+        );
+        if (!res.ok) return [];
+        const data = await res.json();
+        return Array.isArray(data) ? data : [];
+    };
+
+    let rows = await runNominatimQuery(query);
+    if (rows.length === 0 && r) {
+        const fallbackQuery = [v ? `Desa ${v}` : '', d ? `Kecamatan ${d}` : '', 'Indonesia']
+            .filter(Boolean)
+            .join(', ');
+        rows = await runNominatimQuery(fallbackQuery);
+    }
+    if (rows.length === 0) return null;
+
+    // Prefer a result that carries village/municipality/district details
+    const best =
+        rows.find((row) => row?.address && (row.address.village || row.address.municipality || row.address.city_district)) ||
+        rows[0];
+    const addr = best.address || {};
+    const outVill = sanitizeAdminField(
+        String(addr.village || addr.suburb || addr.hamlet || v || '')
+            .replace(/^(?:Desa|Kelurahan|Kel\.?|Dusun|Blok)\s+/i, '')
+            .trim()
+    );
+    const outDist = sanitizeAdminField(
+        String(addr.municipality || addr.city_district || addr.district || d || '')
+            .replace(/^(?:Kecamatan|Kec\.?)\s+/i, '')
+            .trim()
+    );
+    const outReg = sanitizeAdminField(String(addr.county || addr.city || addr.town || r || '').trim());
+    const outProv = sanitizeAdminField(String(addr.state || '').trim());
+
+    if (!outDist && !outVill) return null;
+
+    return {
+        lat: Number.isFinite(Number(best.lat)) ? Number(Number(best.lat).toFixed(6)) : null,
+        lng: Number.isFinite(Number(best.lon)) ? Number(Number(best.lon).toFixed(6)) : null,
+        district: outDist,
+        village: outVill,
+        regency: outReg,
+        province: outProv,
+        provider: 'nominatim-forward',
+    };
 }
 
 /**
@@ -756,6 +1154,35 @@ async function copyPhotoToValidatedFolder({
     return { validatedFilePath: destPath, validatedFilename: destName };
 }
 
+function sanitizeRejectedSubdir(batchFolderName = '') {
+    return String(batchFolderName || '')
+        .trim()
+        .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
+        .replace(/^\.+|\.+$/g, '')
+        .slice(0, 120);
+}
+
+/**
+ * Atomically write a quarantined photo buffer directly into `<rejectedRootDir>/<batchFolderName>/<filename>`.
+ */
+async function writeBufferToRejectedFolder({ buffer, filename, batchFolderName = '', rejectedRootDir }) {
+    const safeBatchSubdir = sanitizeRejectedSubdir(batchFolderName);
+    const destDir = safeBatchSubdir
+        ? path.resolve(rejectedRootDir, safeBatchSubdir)
+        : path.resolve(rejectedRootDir);
+    await fsp.mkdir(destDir, { recursive: true });
+    const safeName = path.basename(filename);
+    const destPath = path.join(destDir, safeName);
+    const partPath = path.join(destDir, `.${safeName}.part`);
+    await fsp.writeFile(partPath, buffer);
+    await fsp.rename(partPath, destPath);
+    return {
+        rejectedFilePath: destPath,
+        rejectedFilename: safeName,
+        relativeSubpath: safeBatchSubdir ? `${safeBatchSubdir}/${safeName}` : safeName,
+    };
+}
+
 /**
  * Physically move a rejected photo (missing timestamp watermark) out of its raw batch
  * folder into `<rejectedRootDir>/<batchFolderName>/<filename>` with collision safety.
@@ -767,11 +1194,7 @@ async function movePhotoToRejectedFolder({
     preferredFilename,
     sha256,
 }) {
-    const safeBatchSubdir = String(batchFolderName || '')
-        .trim()
-        .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
-        .replace(/^\.+|\.+$/g, '')
-        .slice(0, 120);
+    const safeBatchSubdir = sanitizeRejectedSubdir(batchFolderName);
     const destDir = safeBatchSubdir
         ? path.resolve(rejectedRootDir, safeBatchSubdir)
         : path.resolve(rejectedRootDir);
@@ -956,15 +1379,21 @@ module.exports = {
     haversineMeters,
     hasTimestampWatermark,
     coordinateCacheKey,
+    isWaterBodyName,
+    sanitizeAdminField,
     normalizeAdminSegment,
     renderValidatedFolderName,
     resolveVillageScopeFolder,
+    extractLocationHintFromCaption,
+    extractKopdesSignLocation,
     parseWatermarkMetadata,
     LocalOcrEngine,
     extractWatermarkWithGemini,
     reverseGeocode,
+    forwardGeocodeIndonesianPlace,
     buildSopValidatedFilename,
     copyPhotoToValidatedFolder,
+    writeBufferToRejectedFolder,
     movePhotoToRejectedFolder,
     buildValidatedManifest,
     writeValidatedManifest,

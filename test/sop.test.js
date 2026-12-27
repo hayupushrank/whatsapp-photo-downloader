@@ -60,6 +60,19 @@ test('sopCriteria: 15 SOP categories (34 required photos), OCR shortcuts (SD-616
         matchOcrSopShortcut('LEMBAR INI UNTUK KDMP\nRANGKAP 1 DARI 3')?.categoryId,
         '15_rangkap_dokumen_3_ply'
     );
+    assert.equal(
+        matchOcrSopShortcut('KOP\nDES\nKEL\nMERAH PUTIH\nKOPERASI\nMERAH PUTIH\nKEL ANAWAI')?.categoryId,
+        '01_lokasi_kopdes'
+    );
+    assert.equal(
+        matchOcrSopShortcut('Dibuat Oleh / Sheet Made By : Fredo\nEkspedisi / Logistics : WILOG')?.categoryId,
+        '08_dokumen_bapb_surat_jalan'
+    );
+    // Official document mentioning Koperasi Merah Putih must stay #08, never #01!
+    assert.equal(
+        matchOcrSopShortcut('BERITA ACARA PENERIMAAN BARANG\nKOPERASI MERAH PUTIH KEL ANAWAI')?.categoryId,
+        '08_dokumen_bapb_surat_jalan'
+    );
     assert.equal(matchOcrSopShortcut('Random lunch selfie text'), null);
 
     const prompt = buildGeminiSopPrompt(undefined, { auditDocument: true });
@@ -115,13 +128,38 @@ test('TrainablePrototypeHead: zero-shot + few-shot retraining improves class pre
     assert.equal(p2.topCategoryId, '13_instalasi_listrik');
     assert.equal(p2.usedTrainedWeights, true);
     assert.ok(p2.confidence > 0.7);
+
+    // Modality-gap regression: 10 trained image samples on ONLY #01_lokasi_kopdes must NEVER hijack
+    // an unrelated #12 showcase interior photo whose image-to-image similarity is ~0.62 (vs text sim ~0.31)
+    const gapHead = new TrainablePrototypeHead();
+    gapHead.setZeroShotPrototypes(
+        new Map([
+            ['01_lokasi_kopdes', [[0.22, 0.975, 0, 0]]],
+            ['12_interior_kelengkapan', [[0.32, 0, 0.947, 0]]],
+            [NON_SOP_CATEGORY_ID, [[0.10, 0, 0, 0.995]]],
+        ])
+    );
+    // 10 trained #01 image embeddings centered near [0.62, 0.784, 0, 0]
+    const kopdesSamples = Array.from({ length: 10 }, () => ({
+        categoryId: '01_lokasi_kopdes',
+        embedding: [0.62, 0.784, 0, 0],
+    }));
+    gapHead.retrainFromSamples(kopdesSamples);
+
+    // Unrelated #12 showcase photo: cos(img, text_#12) ≈ 0.32, cos(img, text_#01) ≈ 0.22, cos(img, trained_#01) ≈ 0.62
+    const showcasePred = gapHead.predict([1, 0, 0, 0]);
+    assert.equal(showcasePred.topCategoryId, '12_interior_kelengkapan');
+
+    // Genuine #01 Kopdes front photo (close to trained_#01, trainSim ≈ 0.99): wins #01_lokasi_kopdes cleanly!
+    const realKopdesPred = gapHead.predict([0.62, 0.784, 0, 0]);
+    assert.equal(realKopdesPred.topCategoryId, '01_lokasi_kopdes');
 });
 
 test('Hybrid SOP Pre-Save Gate + Document 1 Audit + Rescue/Retrain API + Folder Training', async () => {
     const tmpDir = await makeTempDir('wa-sop-pipeline-test-');
     const syncDir = path.join(tmpDir, 'Drive');
     const dbPath = path.join(tmpDir, 'wa_foto.db');
-    const storage = new StateStorage(dbPath);
+    const storage = new StateStorage(dbPath, { sopSeedFilePath: null });
 
     // Deterministic synthetic embeddings by payload name
     const vecByPayload = {
@@ -343,6 +381,100 @@ test('Hybrid SOP Pre-Save Gate + Document 1 Audit + Rescue/Retrain API + Folder 
     } finally {
         await srv.close();
     }
+
+    await storage.flush();
+    storage.close();
+    await fsp.rm(tmpDir, { recursive: true, force: true });
+});
+
+test('PDF sample extractor: visual y/x page sorting, 37-slot spec, and flat-folder manifest training', async () => {
+    const { PDF_SOP_SLOT_SPECS, parsePdfPageImages } = require('../scripts/extract-pdf-samples');
+    const os = require('os');
+    const zlib = require('zlib');
+
+    // 1. Canonical 37-slot spec invariants (34 required #01-#14 + 3 optional #15; 34 unique trainEligible covering all 15 categories)
+    assert.equal(PDF_SOP_SLOT_SPECS.length, 37);
+    assert.equal(PDF_SOP_SLOT_SPECS.filter((s) => s.required).length, 34);
+    assert.equal(PDF_SOP_SLOT_SPECS.filter((s) => !s.required).length, 3);
+    assert.equal(PDF_SOP_SLOT_SPECS.filter((s) => s.trainEligible).length, 34);
+    const trainedCats = new Set(PDF_SOP_SLOT_SPECS.filter((s) => s.trainEligible).map((s) => s.categoryId));
+    assert.equal(trainedCats.size, 15);
+
+    // 2. Synthetic PDF where ImageBottom (y=40) is emitted BEFORE ImageTop (y=420) — parser must return Top first!
+    const fakeJpegBottom = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x02, 0xbb, 0xbb, 0xff, 0xd9]);
+    const fakeJpegTop = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x02, 0xaa, 0xaa, 0xff, 0xd9]);
+    const contentStream = zlib.deflateSync(
+        Buffer.from('q 200 0 0 300 100 40 cm /ImageBottom Do Q\nq 200 0 0 300 100 420 cm /ImageTop Do Q\n', 'latin1')
+    );
+
+    const parts = [
+        Buffer.from('%PDF-1.4\n', 'latin1'),
+        Buffer.from('1 0 obj\n<< /Type /Pages /Kids [2 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+        Buffer.from(
+            '2 0 obj\n<< /Type /Page /Parent 1 0 R /Contents 3 0 R /Resources << /XObject << /ImageBottom 4 0 R /ImageTop 5 0 R >> >> >>\nendobj\n',
+            'latin1'
+        ),
+        Buffer.from(`3 0 obj\n<< /Length ${contentStream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+        contentStream,
+        Buffer.from('\nendstream\nendobj\n', 'latin1'),
+        Buffer.from(
+            `4 0 obj\n<< /Type /XObject /Subtype /Image /Width 10 /Height 10 /Filter /DCTDecode /Length ${fakeJpegBottom.length} >>\nstream\n`,
+            'latin1'
+        ),
+        fakeJpegBottom,
+        Buffer.from('\nendstream\nendobj\n', 'latin1'),
+        Buffer.from(
+            `5 0 obj\n<< /Type /XObject /Subtype /Image /Width 10 /Height 10 /Filter /DCTDecode /Length ${fakeJpegTop.length} >>\nstream\n`,
+            'latin1'
+        ),
+        fakeJpegTop,
+        Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ];
+    const syntheticPdf = Buffer.concat(parts);
+    const pages = parsePdfPageImages(syntheticPdf);
+    assert.equal(pages.length, 1);
+    assert.equal(pages[0].images.length, 2);
+    assert.equal(pages[0].images[0].name, 'ImageTop');
+    assert.equal(pages[0].images[0].objId, '5');
+    assert.deepEqual(pages[0].images[0].buffer, fakeJpegTop);
+    assert.equal(pages[0].images[1].name, 'ImageBottom');
+    assert.equal(pages[0].images[1].objId, '4');
+    assert.deepEqual(pages[0].images[1].buffer, fakeJpegBottom);
+
+    // 3. Flat-folder trainFromDirectory() honors manifest.json trainEligible:false and leading code prefixes
+    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'wa-flat-train-test-'));
+    const storage = new StateStorage(path.join(tmpDir, 'data', 'wa_foto.db'), { sopSeedFilePath: null });
+    await storage.init();
+
+    const flatDir = path.join(tmpDir, 'samples');
+    await fsp.mkdir(flatDir, { recursive: true });
+    await fsp.writeFile(path.join(flatDir, '01_Lokasi_Kopdes_01.jpg'), fakeJpegTop);
+    await fsp.writeFile(path.join(flatDir, '11_Unit_Menyala_Suhu_01_Freezer1.jpg'), fakeJpegBottom);
+    await fsp.writeFile(path.join(flatDir, '12_Interior_Unit_02_Freezer2.jpg'), fakeJpegBottom);
+    await fsp.writeFile(
+        path.join(flatDir, 'manifest.json'),
+        JSON.stringify({
+            samples: [
+                { filename: '01_Lokasi_Kopdes_01.jpg', categoryId: '01_lokasi_kopdes', trainEligible: true },
+                { filename: '11_Unit_Menyala_Suhu_01_Freezer1.jpg', categoryId: '11_unit_menyala_indikator_suhu', trainEligible: false },
+                { filename: '12_Interior_Unit_02_Freezer2.jpg', categoryId: '12_interior_kelengkapan', trainEligible: true },
+            ],
+        })
+    );
+
+    const mockEmbedder = {
+        getStatus: () => ({ modelId: 'mock', ready: true, loading: false, lastError: null }),
+        ensureReady: async () => true,
+        embedTexts: async (texts) => texts.map(() => [1, 0, 0, 0]),
+        embedImageBuffer: async (buf) => (buf[6] === 0xaa ? [1, 0, 0, 0] : [0, 1, 0, 0]),
+    };
+    const classifier = new SopPhotoClassifier({ storage, embedder: mockEmbedder });
+    const res = await classifier.trainFromDirectory(flatDir);
+    assert.equal(res.ok, true);
+    assert.equal(res.importedCount, 2);
+    assert.equal(res.perCategory['01_lokasi_kopdes'], 1);
+    assert.equal(res.perCategory['11_unit_menyala_indikator_suhu'], undefined);
+    assert.equal(res.perCategory['12_interior_kelengkapan'], 1);
 
     await storage.flush();
     storage.close();

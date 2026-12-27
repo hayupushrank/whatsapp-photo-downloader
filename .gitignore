@@ -19,11 +19,12 @@ data/state.json.*
 data/tessdata/
 data/models/
 
-# Persistent Playwright WhatsApp Web profiles, rclone tokens & downloaded photo outputs
+# Persistent Playwright WhatsApp Web profiles, rclone tokens, downloaded photo outputs & private PDF samples
 wa_profile/
 wa_profile_*/
 output_batches/
 rclone/
+samples/
 
 # OS & Editor noise
 .DS_Store

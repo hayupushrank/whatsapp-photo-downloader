@@ -4,6 +4,7 @@ const path = require('path');
 
 const { resolveModelsDir } = require('../utils/appPaths');
 const { isAllowedImageFilename } = require('../utils/pathSafety');
+const { computeSha256 } = require('./batcher');
 const { hasTimestampWatermark } = require('./photoValidator');
 const {
     NON_SOP_CATEGORY_ID,
@@ -118,7 +119,15 @@ class TrainablePrototypeHead {
         for (const [catId, vectors] of grouped.entries()) {
             const centroid = this._averageVectors(vectors);
             if (centroid) {
-                this.trainedCentroids.set(catId, { vector: centroid, sampleCount: vectors.length });
+                const normalizedSamples = vectors
+                    .filter((v) => Array.isArray(v) && v.length === centroid.length)
+                    .slice(-40)
+                    .map((v) => l2Normalize(v));
+                this.trainedCentroids.set(catId, {
+                    vector: centroid,
+                    samples: normalizedSamples,
+                    sampleCount: vectors.length,
+                });
             }
         }
         this.trainedSampleCounts = counts;
@@ -130,7 +139,11 @@ class TrainablePrototypeHead {
     }
 
     /**
-     * Score an image embedding across all 14 SOP categories + non_sop.
+     * Score an image embedding across all 15 SOP categories + non_sop.
+     * Uses modality-calibrated Tip-Adapter fusion (`zeroSim + beta * exp(-16 * (1 - trainSim))`)
+     * so image-to-image similarities (~0.60-0.85) never unfairly overpower untrained categories'
+     * image-to-text similarities (~0.20-0.32) — preventing a single trained class from hijacking
+     * unrelated photos while still giving genuine visual matches a crisp boost.
      */
     predict(imageEmbedding) {
         const imgVec = l2Normalize(imageEmbedding);
@@ -148,11 +161,20 @@ class TrainablePrototypeHead {
 
             let score = 0;
             if (zeroVec && trained) {
-                // More user-labeled examples -> stronger weight on learned visual prototype (up to 75%)
-                const alpha = Math.min(0.75, 0.35 + 0.1 * trained.sampleCount);
                 const zeroSim = cosineSimilarity(imgVec, zeroVec);
-                const trainSim = cosineSimilarity(imgVec, trained.vector);
-                score = (1 - alpha) * zeroSim + alpha * trainSim;
+                const centroidSim = cosineSimilarity(imgVec, trained.vector);
+                let maxSampleSim = centroidSim;
+                if (Array.isArray(trained.samples) && trained.samples.length > 0) {
+                    for (const sv of trained.samples) {
+                        const s = cosineSimilarity(imgVec, sv);
+                        if (s > maxSampleSim) maxSampleSim = s;
+                    }
+                }
+                const effectiveTrainSim = 0.6 * centroidSim + 0.4 * maxSampleSim;
+                // Sharp Tip-Adapter kernel: ~0.001 for unrelated photos (sim <= 0.70), strong boost for true matches (sim >= 0.82)
+                const affinity = Math.exp(-16 * Math.max(0, 1 - effectiveTrainSim));
+                const betaScale = Math.min(0.18, 0.08 + 0.015 * trained.sampleCount);
+                score = zeroSim + betaScale * affinity;
                 usedTrainedWeights = true;
             } else if (trained) {
                 score = cosineSimilarity(imgVec, trained.vector);
@@ -449,7 +471,11 @@ class SopPhotoClassifier {
     }
 
     /**
-     * Import labeled images from a local directory structured as `<dir>/<categoryId>/*.{jpg,png,webp}`.
+     * Import labeled images from a local directory structured either as:
+     * - Subfolders: `<dir>/<categoryId>/<image>.jpg` (or `<dir>/01_.../<image>.jpg`)
+     * - Flat prefixed files: `<dir>/01_Lokasi_Kopdes_01.jpg`..`15_Rangkap_3Ply_Dokumen_03.jpg`
+     *   (honoring `manifest.json` `trainEligible: false` entries when present, and deduplicating
+     *    identical SHA-256 buffers so shared images do not collide across categories).
      */
     async trainFromDirectory(rootDir) {
         const resolvedRoot = path.resolve(String(rootDir || '').trim());
@@ -462,20 +488,62 @@ class SopPhotoClassifier {
         let importedCount = 0;
         const perCategory = {};
         const skippedDirs = [];
+        const seenHashes = new Set();
 
+        const matchCategoryFromName = (rawName) => {
+            const name = String(rawName || '').trim();
+            if (!name) return null;
+            if (isValidSopCategoryId(name)) return name;
+            const byPrefix = DEFAULT_SOP_CATEGORIES.find(
+                (c) => c.code === name || name.startsWith(`${c.code}_`)
+            );
+            return byPrefix ? byPrefix.id : null;
+        };
+
+        // Load optional manifest.json for flat-folder exclusions (e.g. PDF-shared #11/#12 duplicates)
+        const manifestSkipFiles = new Set();
+        const manifestCategoryMap = new Map();
+        const manifestPath = path.join(resolvedRoot, 'manifest.json');
+        if (fs.existsSync(manifestPath)) {
+            try {
+                const parsed = JSON.parse(await fsp.readFile(manifestPath, 'utf8'));
+                const list = Array.isArray(parsed?.samples) ? parsed.samples : [];
+                for (const item of list) {
+                    if (!item || !item.filename) continue;
+                    if (item.trainEligible === false) {
+                        manifestSkipFiles.add(String(item.filename).toLowerCase());
+                    } else if (item.categoryId && isValidSopCategoryId(item.categoryId)) {
+                        manifestCategoryMap.set(String(item.filename).toLowerCase(), item.categoryId);
+                    }
+                }
+            } catch {
+                // Ignore malformed optional manifest
+            }
+        }
+
+        const importImageFile = async (filePath, matchedCatId, sampleRef) => {
+            const buf = await fsp.readFile(filePath);
+            const hash = computeSha256(buf);
+            if (seenHashes.has(hash)) return;
+            seenHashes.add(hash);
+            const emb = await this.embedder.embedImageBuffer(buf);
+            if (emb && emb.length > 0 && this.storage) {
+                await this.storage.addSopTrainingSample({
+                    categoryId: matchedCatId,
+                    embedding: emb,
+                    source: 'folder_import',
+                    sampleRef,
+                });
+                importedCount += 1;
+                perCategory[matchedCatId] = (perCategory[matchedCatId] || 0) + 1;
+            }
+        };
+
+        // 1. Subfolder layout (<root>/<categoryId>/*.jpg)
         for (const dirent of entries) {
             if (!dirent.isDirectory()) continue;
             const folderName = dirent.name.trim();
-            // Match exact categoryId OR numeric code prefix (e.g. "01" -> "01_lokasi_kopdes")
-            let matchedCatId = null;
-            if (isValidSopCategoryId(folderName)) {
-                matchedCatId = folderName;
-            } else {
-                const byPrefix = DEFAULT_SOP_CATEGORIES.find(
-                    (c) => c.code === folderName || folderName.startsWith(`${c.code}_`)
-                );
-                if (byPrefix) matchedCatId = byPrefix.id;
-            }
+            const matchedCatId = matchCategoryFromName(folderName);
             if (!matchedCatId) {
                 skippedDirs.push(folderName);
                 continue;
@@ -486,22 +554,28 @@ class SopPhotoClassifier {
             for (const f of files) {
                 if (!f.isFile() || !isAllowedImageFilename(f.name)) continue;
                 try {
-                    const filePath = path.join(catDir, f.name);
-                    const buf = await fsp.readFile(filePath);
-                    const emb = await this.embedder.embedImageBuffer(buf);
-                    if (emb && emb.length > 0 && this.storage) {
-                        await this.storage.addSopTrainingSample({
-                            categoryId: matchedCatId,
-                            embedding: emb,
-                            source: 'folder_import',
-                            sampleRef: `${dirent.name}/${f.name}`,
-                        });
-                        importedCount += 1;
-                        perCategory[matchedCatId] = (perCategory[matchedCatId] || 0) + 1;
-                    }
+                    await importImageFile(
+                        path.join(catDir, f.name),
+                        matchedCatId,
+                        `${dirent.name}/${f.name}`
+                    );
                 } catch (err) {
                     this.logFn('warn', `Skipped training image ${dirent.name}/${f.name}: ${err.message}`);
                 }
+            }
+        }
+
+        // 2. Flat prefixed files (<root>/01_Lokasi_Kopdes_01.jpg .. 15_*.jpg)
+        for (const dirent of entries) {
+            if (!dirent.isFile() || !isAllowedImageFilename(dirent.name)) continue;
+            const lowerName = dirent.name.toLowerCase();
+            if (manifestSkipFiles.has(lowerName)) continue;
+            const matchedCatId = manifestCategoryMap.get(lowerName) || matchCategoryFromName(dirent.name);
+            if (!matchedCatId) continue;
+            try {
+                await importImageFile(path.join(resolvedRoot, dirent.name), matchedCatId, dirent.name);
+            } catch (err) {
+                this.logFn('warn', `Skipped training image ${dirent.name}: ${err.message}`);
             }
         }
 
@@ -548,7 +622,7 @@ class SopPhotoClassifier {
         }
 
         let hasTimestamp = hasTimestampWatermark(ocrMeta);
-        const ocrShortcut = ocrMeta && ocrMeta.rawText ? matchOcrSopShortcut(ocrMeta.rawText) : null;
+        let ocrShortcut = ocrMeta && ocrMeta.rawText ? matchOcrSopShortcut(ocrMeta.rawText) : null;
 
         // STAGE 2: Local Trainable CLIP Vision Model (if enabled)
         let imageEmbedding = null;
@@ -562,6 +636,47 @@ class SopPhotoClassifier {
                 }
             } catch (err) {
                 this.logFn('warn', `SOP local CLIP model unavailable (falling back to OCR/Gemini): ${err.message}`);
+            }
+        }
+
+        // STAGE 2B: Full-image signage/document OCR check when bottom-watermark OCR had no shortcut
+        // Skip if full-image OCR was already performed upstream (avoids redundant Tesseract pass!)
+        const top3Ids = Array.isArray(localPred?.top3) ? localPred.top3.map((r) => r.categoryId) : [];
+        const mightHaveUpperText =
+            !ocrShortcut &&
+            !ocrMeta?.fullImageScanned &&
+            this.ocrEngine &&
+            typeof this.ocrEngine.extractWatermark === 'function' &&
+            (top3Ids.includes('01_lokasi_kopdes') ||
+                top3Ids.includes('08_dokumen_bapb_surat_jalan') ||
+                top3Ids.includes('05_label_freezer_sd616aic') ||
+                top3Ids.includes('06_label_showcase_sc469ai') ||
+                !localPred ||
+                localPred.confidence < acceptThreshold);
+
+        if (mightHaveUpperText) {
+            try {
+                const fullMeta = await this.ocrEngine.extractWatermark(imageBuffer, { forceFullImage: true });
+                if (fullMeta && fullMeta.rawText) {
+                    const combinedText = [ocrMeta?.rawText || '', fullMeta.rawText].filter(Boolean).join('\n');
+                    const fullShortcut = matchOcrSopShortcut(combinedText);
+                    if (fullShortcut) {
+                        ocrShortcut = fullShortcut;
+                    }
+                    if (ocrMeta) {
+                        ocrMeta = {
+                            ...ocrMeta,
+                            captureTimestamp: ocrMeta.captureTimestamp || fullMeta.captureTimestamp,
+                            rawText: combinedText,
+                            fullImageScanned: true,
+                        };
+                    } else {
+                        ocrMeta = { ...fullMeta, fullImageScanned: true };
+                    }
+                    if (hasTimestampWatermark(ocrMeta)) hasTimestamp = true;
+                }
+            } catch (ocrErr) {
+                this.logFn('warn', `Full-image signage OCR check skipped: ${ocrErr.message}`);
             }
         }
 

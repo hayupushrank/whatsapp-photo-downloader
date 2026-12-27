@@ -35,9 +35,10 @@ RUN npx playwright install --with-deps chromium \
 RUN mkdir -p /opt/tessdata \
     && node -e "const { createWorker } = require('tesseract.js'); (async () => { const w = await createWorker('eng', 1, { cachePath: '/opt/tessdata', logger: () => {} }); await w.terminate(); })().catch((e) => { console.error(e); process.exit(1); });"
 
-# Copy backend application & pre-built frontend bundle
+# Copy backend application, pre-trained SOP seed vectors & pre-built frontend bundle
 COPY server.js ./
 COPY src/ ./src/
+COPY seed/ ./seed/
 COPY --from=client-builder /app/client/dist ./client/dist
 
 # Ensure mountable runtime directories exist

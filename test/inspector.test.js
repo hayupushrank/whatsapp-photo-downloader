@@ -371,7 +371,16 @@ test('Inspector API: queue filters, approve/rescue, Doc-1 override, reject, rean
         assert.equal(fs.existsSync(expectedRenamedP3), false);
         assert.equal(fs.existsSync(path.join(rejectedDir, '003_rejected.jpg')), true);
 
-        // 6. Bulk action: bulk approve pending truck photo (now has district/village & sopCategory from step 2)
+        // 6. Bulk reclassify SOP on pending photo (updates SOP without moving file)
+        const bulkReclassRes = await httpPostJson(port, '/api/inspector/photos/bulk', {
+            action: 'reclassify',
+            reclassifyPending: true,
+        });
+        assert.equal(bulkReclassRes.status, 200);
+        assert.equal(bulkReclassRes.json.succeeded, 1);
+        assert.equal(bulkReclassRes.json.failed, 0);
+
+        // 7. Bulk action: bulk approve pending truck photo (now has district/village & sopCategory from step 2)
         const bulkRes = await httpPostJson(port, '/api/inspector/photos/bulk', {
             action: 'approve',
             items: [{ batchId: 'batch-insp-1', filename: '001_truck.jpg' }],

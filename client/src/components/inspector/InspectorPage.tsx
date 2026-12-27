@@ -279,18 +279,19 @@ export function InspectorPage({ snapshot, target, onNotify }: InspectorPageProps
     }, [activePhoto, reanalyzing, onNotify, loadQueue]);
 
     const handleBulkAction = useCallback(
-        async (action: 'approve' | 'reject' | 'revalidate') => {
-            if (checkedKeys.size === 0 || bulkBusy) return;
+        async (action: 'approve' | 'reject' | 'revalidate' | 'reclassify', { reclassifyPending = false } = {}) => {
+            if (bulkBusy) return;
             const selectedItems = photos
                 .filter((p) => checkedKeys.has(photoKey(p)))
                 .map((p) => ({ batchId: p.batchId, filename: p.filename }));
-            if (selectedItems.length === 0) return;
+            if (selectedItems.length === 0 && !(action === 'reclassify' && reclassifyPending)) return;
 
             setBulkBusy(true);
             try {
                 const res = await bulkInspectorAction({
                     items: selectedItems,
                     action,
+                    reclassifyPending,
                 });
                 onNotify(res.message, res.failed > 0 ? 'info' : 'success');
                 setCheckedKeys(new Set());
@@ -478,6 +479,28 @@ export function InspectorPage({ snapshot, target, onNotify }: InspectorPageProps
                                 label={<Typography variant="caption" fontWeight={600}>Auto</Typography>}
                                 sx={{ m: 0 }}
                             />
+
+                            <Button
+                                size="small"
+                                variant="outlined"
+                                color="secondary"
+                                startIcon={
+                                    bulkBusy ? (
+                                        <CircularProgress size={13} color="inherit" />
+                                    ) : (
+                                        <AutoFixHighOutlinedIcon sx={{ fontSize: '0.95rem !important' }} />
+                                    )
+                                }
+                                disabled={bulkBusy || (checkedKeys.size === 0 && counts.pending === 0)}
+                                onClick={() =>
+                                    void handleBulkAction('reclassify', {
+                                        reclassifyPending: checkedKeys.size === 0,
+                                    })
+                                }
+                                sx={{ height: 30, fontSize: '0.72rem', whiteSpace: 'nowrap' }}
+                            >
+                                {bulkBusy ? t('inspector.action.reclassifying') : t('inspector.action.reclassifySop')}
+                            </Button>
 
                             <Button
                                 size="small"
@@ -685,9 +708,10 @@ export function InspectorPage({ snapshot, target, onNotify }: InspectorPageProps
                                                     />
                                                     <Box
                                                         component="img"
-                                                        src={item.imageUrl}
+                                                        src={item.thumbUrl || `${item.imageUrl}?thumb=1`}
                                                         alt={item.filename}
                                                         loading="lazy"
+                                                        decoding="async"
                                                         sx={{
                                                             width: 44,
                                                             height: 44,

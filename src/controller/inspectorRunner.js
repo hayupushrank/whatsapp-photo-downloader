@@ -25,7 +25,7 @@ const {
     rewriteValidatedFolders,
     cleanupEmptyRawBatchDir,
 } = require('./validationRunner');
-const { analyzePhotoWatermarkAndLocation } = require('./photoAnalysisPipeline');
+const { analyzePhotoWatermarkAndLocation, findBatchKopdesReference } = require('./photoAnalysisPipeline');
 
 const DOC_CATEGORY_ID = '08_dokumen_bapb_surat_jalan';
 
@@ -112,11 +112,17 @@ async function reanalyzeSinglePhoto(controller, { batchId, filename, fetchImpl =
         .getValidatedFolderSummaries()
         .filter((f) => f.status === 'validated');
 
+    // Look up an already-resolved #01 Kopdes Front photo in the same batch for Tier 4b fallback
+    const batchKopdesRef = findBatchKopdesReference(controller.storage, batchId, {
+        excludeFilename: filename,
+    });
+
     const analysis = await analyzePhotoWatermarkAndLocation({
         imageBuffer: imgBuffer,
         filename: photo.filename,
         mimeType,
         existingPhoto: photo,
+        batchKopdesRef,
         settings,
         ocrEngine: controller.ocrEngine,
         geocodeFn: controller.geocodeFn,
@@ -335,11 +341,15 @@ async function applyPhotoInspectionDecision(
         const targetFolderName =
             scopeMatch.folderName && scopeMatch.folderName !== NEEDS_REVIEW_FOLDER
                 ? scopeMatch.folderName
-                : renderValidatedFolderName(valSettings.folderTemplate, {
-                      district: finalDistrict,
-                      village: finalVillage,
-                      regency: finalRegency,
-                  });
+                : renderValidatedFolderName(
+                      valSettings.folderTemplate,
+                      {
+                          district: finalDistrict,
+                          village: finalVillage,
+                          regency: finalRegency,
+                      },
+                      { allowIncomplete: true }
+                  );
         if (scopeMatch.district) finalDistrict = scopeMatch.district;
         if (scopeMatch.village) finalVillage = scopeMatch.village;
         if (scopeMatch.regency) finalRegency = scopeMatch.regency;
@@ -569,14 +579,106 @@ async function applyPhotoInspectionDecision(
 }
 
 /**
- * Execute a bulk inspection action ('approve' | 'reject' | 'needs_review' | 'revalidate')
- * sequentially across selected photos.
+ * Re-run ONLY the SOP Vision + OCR classifier on a single photo without moving files
+ * or changing its validated location. Ideal for batch re-classification after model updates.
+ */
+async function reclassifySinglePhotoSop(controller, { batchId, filename, fetchImpl = globalThis.fetch }) {
+    const batch = controller.storage.getBatchById(batchId);
+    if (!batch) throw new Error(`Batch not found: ${batchId}`);
+    const photo = (batch.photos || []).find((p) => p.filename === filename);
+    if (!photo) throw new Error(`Photo not found: ${filename}`);
+    if (!photo.filePath || !fs.existsSync(photo.filePath)) {
+        throw new Error(`Photo file missing on disk: ${photo.filename}`);
+    }
+    if (!controller.sopClassifier) {
+        throw new Error('SOP classifier is not initialized.');
+    }
+
+    const settings = controller.storage.getSettings();
+    const imgBuffer = await fsp.readFile(photo.filePath);
+    const mimeType = guessMimeTypeFromFilename(photo.filename);
+
+    // Reuse persisted OCR metadata from SQLite when available so bulk Re-Classify skips redundant bottom-band OCR
+    const precomputedOcrMeta =
+        photo.ocrText || photo.photoCapturedAt || photo.photoLat !== undefined
+            ? {
+                  rawText: photo.ocrText || '',
+                  captureTimestamp: photo.photoCapturedAt || null,
+                  lat: photo.photoLat ?? null,
+                  lng: photo.photoLng ?? null,
+                  accuracyMeters: photo.photoAccuracyM ?? null,
+                  fullImageScanned: false,
+              }
+            : null;
+
+    const sopResult = await controller.sopClassifier.classify(imgBuffer, {
+        mimeType,
+        precomputedOcrMeta,
+        settings: {
+            ...settings,
+            sopFilter: {
+                ...(settings.sopFilter || {}),
+                enabled: true,
+            },
+        },
+        fetchImpl,
+    });
+
+    if (!sopResult) {
+        throw new Error(`SOP classification returned no result for ${filename}`);
+    }
+
+    const nextOcrText =
+        (sopResult.ocrMeta && sopResult.ocrMeta.rawText && sopResult.ocrMeta.rawText.trim()) ||
+        photo.ocrText ||
+        null;
+
+    await controller.storage.updatePhotoInspection({
+        batchId,
+        filename,
+        ocrText: nextOcrText ? String(nextOcrText).slice(0, 1200) : null,
+        sopCategory: sopResult.categoryId || null,
+        sopConfidence: sopResult.confidence,
+        sopSource: sopResult.source || 'reclassify',
+        sopReason: sopResult.reason || null,
+        docAudit: sopResult.docAudit || (sopResult.categoryId === DOC_CATEGORY_ID ? photo.docAudit : null),
+    });
+
+    return {
+        ok: true,
+        sopCategory: sopResult.categoryId || null,
+        sopConfidence: sopResult.confidence,
+        sopSource: sopResult.source || 'reclassify',
+    };
+}
+
+/**
+ * Bounded parallel runner for independent async photo tasks (OCR / CLIP batching).
+ */
+async function runWithConcurrency(items, concurrency, workerFn) {
+    const list = Array.isArray(items) ? items : [];
+    const limit = Math.max(1, Math.min(Number(concurrency) || 1, list.length || 1));
+    let cursor = 0;
+    const workers = Array.from({ length: limit }, async () => {
+        while (cursor < list.length) {
+            const idx = cursor++;
+            await workerFn(list[idx], idx);
+        }
+    });
+    await Promise.all(workers);
+}
+
+/**
+ * Execute a bulk inspection action ('approve' | 'reject' | 'needs_review' | 'revalidate' | 'reclassify')
+ * across selected photos (or all pending photos when action === 'reclassify' && reclassifyPending).
+ * Uses bounded parallel worker concurrency (3x) for read-heavy 'reclassify' / 'revalidate' actions.
  */
 async function bulkInspectPhotos(
     controller,
     {
         items = [],
         action,
+        reclassifyPending = false,
         reviewNote = undefined,
         sopCategory = undefined,
         district = undefined,
@@ -586,10 +688,31 @@ async function bulkInspectPhotos(
     }
 ) {
     const cleanAction = String(action || '').trim().toLowerCase();
-    if (!['approve', 'reject', 'needs_review', 'revalidate'].includes(cleanAction)) {
+    if (!['approve', 'reject', 'needs_review', 'revalidate', 'reclassify'].includes(cleanAction)) {
         throw new Error(`Invalid bulk action: ${action}`);
     }
-    if (!Array.isArray(items) || items.length === 0) {
+
+    let targetItems = Array.isArray(items) ? items : [];
+    if (cleanAction === 'reclassify' && reclassifyPending && targetItems.length === 0) {
+        const pendingQuery = controller.storage.getInspectorPhotos({ status: 'pending', limit: 5000, offset: 0 });
+        targetItems = (pendingQuery.photos || []).map((p) => ({
+            batchId: p.batchId,
+            filename: p.filename,
+        }));
+    }
+
+    if (targetItems.length === 0) {
+        if (cleanAction === 'reclassify' && reclassifyPending) {
+            return {
+                ok: true,
+                action: cleanAction,
+                processed: 0,
+                succeeded: 0,
+                failed: 0,
+                errors: [],
+                message: 'No pending photos to re-classify.',
+            };
+        }
         throw new Error('Select at least one photo for bulk action.');
     }
 
@@ -597,16 +720,18 @@ async function bulkInspectPhotos(
     let failed = 0;
     const errors = [];
 
-    for (const item of items) {
+    const executeOne = async (item) => {
         const batchId = String(item?.batchId || '').trim();
         const filename = String(item?.filename || '').trim();
         if (!batchId || !filename) {
             failed += 1;
             errors.push({ batchId, filename, error: 'Missing batchId or filename.' });
-            continue;
+            return;
         }
         try {
-            if (cleanAction === 'revalidate') {
+            if (cleanAction === 'reclassify') {
+                await reclassifySinglePhotoSop(controller, { batchId, filename, fetchImpl });
+            } else if (cleanAction === 'revalidate') {
                 await reanalyzeSinglePhoto(controller, { batchId, filename, fetchImpl });
             } else {
                 await applyPhotoInspectionDecision(controller, {
@@ -626,16 +751,30 @@ async function bulkInspectPhotos(
             failed += 1;
             errors.push({ batchId, filename, error: err.message });
         }
+    };
+
+    // Parallelize OCR/CLIP-heavy 'reclassify' & 'revalidate' (3 concurrent workers); keep file-moving mutations serialized
+    const concurrency = cleanAction === 'reclassify' ? 3 : cleanAction === 'revalidate' ? 2 : 1;
+    await runWithConcurrency(targetItems, concurrency, executeOne);
+
+    if (cleanAction === 'reclassify') {
+        controller.emitLog(
+            'info',
+            `Re-classified SOP for ${succeeded}/${targetItems.length} photo(s)${failed > 0 ? ` (${failed} failed)` : ''}.`,
+            null,
+            { module: 'ocr' }
+        );
+        controller.broadcastState({ immediate: true });
     }
 
     return {
         ok: true,
         action: cleanAction,
-        processed: items.length,
+        processed: targetItems.length,
         succeeded,
         failed,
         errors,
-        message: `Bulk ${cleanAction}: ${succeeded}/${items.length} succeeded${failed > 0 ? `, ${failed} failed` : ''}.`,
+        message: `Bulk ${cleanAction}: ${succeeded}/${targetItems.length} succeeded${failed > 0 ? `, ${failed} failed` : ''}.`,
     };
 }
 
