@@ -14,7 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - **Pre-Trained 15-Category SOP Knowledge Seed (`seed/sop_training_samples.json`) & PDF Sample Extractor**:
-  - Added pure-Node lossless PDF example extractor (`scripts/extract-pdf-samples.js`, `npm run samples:extract`) that reads page content-stream `(x, y)` coordinates to extract all 37 official SOP example photos (34 required `#01`–`#14` + 3 optional `#15` 3-ply strips) from `DOKUMENTASI_POD_KDMP.pdf` into local gitignored `samples/` + `manifest.json`, with idempotent `--train` CLIP bootstrapping.
+  - Added pure-Node lossless PDF example extractor (`scripts/extract-pdf-samples.js`, `npm run samples:extract`) that reads page content-stream `(x, y)` coordinates to extract all 37 official SOP example photos (34 required `#01`–`#14` + 3 optional `#15` 3-ply strips) from `DOKUMENTASI_POD_KDMP.pdf` into `samples/` + `manifest.json` (tracked in repo as official reference & training samples), with idempotent `--train` CLIP bootstrapping.
   - Exported privacy-safe 15-category trained CLIP prototype seed (`seed/sop_training_samples.json`, 44 numeric embeddings, zero PII) via `npm run sop:export-seed` (`scripts/packaging/export-sop-seed.js`) and wired it into fresh clones, `Dockerfile`, and Windows/Unix installers.
   - Extended `SopPhotoClassifier.trainFromDirectory()` to support both subfolder (`<dir>/01..15/*.jpg`) and flat prefixed layouts (`<dir>/01_*.jpg`..`15_*.jpg`) with `manifest.json` exclusion & SHA-256 deduplication.
 - **Strict 5-Tier Validation Location Priority Waterfall**:

@@ -13,6 +13,9 @@ whatsapp-photo-downloader/
 ├── .env.example                        # Sample Docker environment variables
 ├── .github/workflows/
 │   └── docker-publish.yml              # Automated multi-arch GHCR Docker publish workflow
+├── samples/
+│   ├── 01_Lokasi_Kopdes_01.jpg ... 15_Rangkap_3Ply_Dokumen_03_Biru_WILOG.jpg  # 37 official SOP reference photos (34 required + 3 optional)
+│   └── manifest.json                   # Machine-readable sample index (categoryId, page, SHA-256, trainEligible)
 ├── seed/
 │   └── sop_training_samples.json       # Bundled privacy-safe 15-category CLIP prototype seed (44 vectors)
 ├── scripts/
