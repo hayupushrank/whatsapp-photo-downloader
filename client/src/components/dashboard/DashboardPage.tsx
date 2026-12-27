@@ -77,8 +77,8 @@ export function DashboardPage({
         void loadStats(true);
     }, [loadStats]);
 
-    // Debounced auto-refresh whenever live SSE updates saved/validated/batch counters
-    const liveSignature = `${snapshot?.stats.totalSaved ?? 0}|${snapshot?.batches.length ?? 0}|${snapshot?.validatedFolders?.length ?? 0}|${snapshot?.runtime.validation?.completed ?? 0}|${snapshot?.updatedAt ?? ''}`;
+    // Debounced auto-refresh only when photo/batch/validated counters change (ignores unrelated log/settings updatedAt ticks)
+    const liveSignature = `${snapshot?.stats.totalSaved ?? 0}|${snapshot?.batches.length ?? 0}|${snapshot?.validatedFolders?.length ?? 0}|${snapshot?.runtime.validation?.completed ?? 0}|${snapshot?.runtime.validation?.validatedCount ?? 0}|${snapshot?.runtime.validation?.rejectedCount ?? 0}`;
     useEffect(() => {
         if (debounceRef.current !== null) {
             window.clearTimeout(debounceRef.current);

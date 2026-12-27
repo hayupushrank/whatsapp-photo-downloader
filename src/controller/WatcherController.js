@@ -118,6 +118,8 @@ class WatcherController {
         this._sseClients = new Set();
         this._diskSyncTimer = null;
         this._isReconcilingDisk = false;
+        this._broadcastTimer = null;
+        this._lastBroadcastAt = 0;
         this._onShutdownRequest = null;
 
         const makeExtractor =
@@ -635,8 +637,13 @@ class WatcherController {
                 this._stopDiskSyncTimer();
                 return;
             }
-            this.reconcileWithDisk({ silent: false }).catch(() => {});
-        }, 5000);
+            if (this.validationProgress.running || this.state === 'Running') {
+                return;
+            }
+            this.reconcileWithDisk({ silent: false }).catch((err) => {
+                this.emitLog('warn', `Background disk sync skipped: ${err.message}`, null, { module: 'storage' });
+            });
+        }, 15000);
         if (typeof this._diskSyncTimer.unref === 'function') {
             this._diskSyncTimer.unref();
         }
@@ -696,6 +703,10 @@ class WatcherController {
 
     closeAllSseClients() {
         this._stopDiskSyncTimer();
+        if (this._broadcastTimer) {
+            clearTimeout(this._broadcastTimer);
+            this._broadcastTimer = null;
+        }
         for (const client of this._sseClients) {
             try {
                 client.end();
@@ -721,8 +732,32 @@ class WatcherController {
         }
     }
 
-    broadcastState() {
-        this.broadcast('snapshot', this.getPublicStatus());
+    broadcastState({ immediate = false } = {}) {
+        if (this._sseClients.size === 0) return;
+        const THROTTLE_MS = 150;
+        const now = Date.now();
+        const flushNow = () => {
+            if (this._broadcastTimer) {
+                clearTimeout(this._broadcastTimer);
+                this._broadcastTimer = null;
+            }
+            this._lastBroadcastAt = Date.now();
+            if (this._sseClients.size > 0) {
+                this.broadcast('snapshot', this.getPublicStatus());
+            }
+        };
+
+        if (immediate || now - this._lastBroadcastAt >= THROTTLE_MS) {
+            flushNow();
+            return;
+        }
+        if (!this._broadcastTimer) {
+            const waitMs = Math.max(10, THROTTLE_MS - (now - this._lastBroadcastAt));
+            this._broadcastTimer = setTimeout(flushNow, waitMs);
+            if (typeof this._broadcastTimer.unref === 'function') {
+                this._broadcastTimer.unref();
+            }
+        }
     }
 
     _inferLogModule(message) {
@@ -740,7 +775,10 @@ class WatcherController {
         const entry = this.storage.addLog(level, message, meta, { ...options, module: mod });
         if (!entry) return null;
         const prefix = `[${entry.level.toUpperCase()}] [${entry.module}]`;
-        console.log(`${entry.timestamp} ${prefix} ${entry.message}`);
+        const line = `${entry.timestamp} ${prefix} ${entry.message}`;
+        if (entry.level === 'error') console.error(line);
+        else if (entry.level === 'warn') console.warn(line);
+        else console.log(line);
         this.broadcast('log', entry);
         return entry;
     }

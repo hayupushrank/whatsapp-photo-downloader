@@ -535,6 +535,7 @@ export type InspectorStatusFilter =
 
 export interface InspectorPhotoItem extends ValidatedPhotoEntry {
     imageUrl: string;
+    thumbUrl?: string;
     ocrText: string;
     reviewedAt: string | null;
     reviewNote: string;

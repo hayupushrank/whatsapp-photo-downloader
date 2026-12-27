@@ -4,6 +4,16 @@ const path = require('path');
 const { resolveContainedPath, isSameOrSubpath } = require('../utils/pathSafety');
 const { resolveGroupOutputFolder, extractPhoneDigits } = require('../services/batcher');
 
+async function pathExistsAsync(targetPath) {
+    if (!targetPath) return false;
+    try {
+        await fsp.access(targetPath);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 /**
  * Resolve the parent root directory and full folder path on disk for a batch record.
  */
@@ -14,8 +24,6 @@ function resolveBatchDirectory(batch, defaultDriveSyncFolder) {
     if (!batchDir) return null;
     return { parentRoot, batchDir };
 }
-
-const isSubPath = isSameOrSubpath;
 
 /**
  * Determine whether the storage volume / mount for `targetParentRoot` is available so we
@@ -42,7 +50,7 @@ function isMountAvailableForPath(targetParentRoot, defaultDriveSyncFolder, { all
     }
 
     const baseRoot = defaultDriveSyncFolder ? path.resolve(defaultDriveSyncFolder) : null;
-    if (baseRoot && isSubPath(resolvedTarget, baseRoot)) {
+    if (baseRoot && isSameOrSubpath(resolvedTarget, baseRoot)) {
         if (fs.existsSync(baseRoot)) {
             return true;
         }
@@ -399,17 +407,21 @@ async function reconcileStateWithDisk(storage, { rewriteManifestFn = null, allow
             continue;
         }
 
-        const parentMissing = !fs.existsSync(loc.parentRoot);
-        const batchDirMissing = parentMissing || !fs.existsSync(loc.batchDir);
+        const parentMissing = !(await pathExistsAsync(loc.parentRoot));
+        const batchDirMissing = parentMissing || !(await pathExistsAsync(loc.batchDir));
         const photos = Array.isArray(batch.photos) ? batch.photos : [];
 
         // If all raw files in a batch were moved to rejected/, keep the batch alive as long as
         // at least one rejected photo still exists at its moved filePath on disk.
-        const hasSurvivingRejected =
-            batchDirMissing &&
-            photos.some(
-                (p) => p.validationStatus === 'rejected' && p.filePath && fs.existsSync(p.filePath)
-            );
+        let hasSurvivingRejected = false;
+        if (batchDirMissing) {
+            for (const p of photos) {
+                if (p.validationStatus === 'rejected' && p.filePath && (await pathExistsAsync(p.filePath))) {
+                    hasSurvivingRejected = true;
+                    break;
+                }
+            }
+        }
 
         if (batchDirMissing && !hasSurvivingRejected) {
             removedBatchIds.add(batch.batchId);
@@ -428,15 +440,17 @@ async function reconcileStateWithDisk(storage, { rewriteManifestFn = null, allow
             const keptPhotos = [];
             const missingFiles = new Set();
 
-            for (const photo of photos) {
-                const isRejected = photo.validationStatus === 'rejected';
-                const filePath =
-                    isRejected && photo.filePath
-                        ? photo.filePath
-                        : path.join(loc.batchDir, photo.filename);
-                if (fs.existsSync(filePath)) {
-                    // Reconcile validated/ file copy for surviving non-rejected raw photos
+            const checkResults = await Promise.all(
+                photos.map(async (photo) => {
+                    const isRejected = photo.validationStatus === 'rejected';
+                    const filePath =
+                        isRejected && photo.filePath
+                            ? photo.filePath
+                            : path.join(loc.batchDir, photo.filename);
+                    const rawExists = await pathExistsAsync(filePath);
+                    let validatedMissing = false;
                     if (
+                        rawExists &&
                         !isRejected &&
                         validatedRootMounted &&
                         (photo.validatedFilePath ||
@@ -449,15 +463,24 @@ async function reconcileStateWithDisk(storage, { rewriteManifestFn = null, allow
                             (photo.validatedFolder && validatedRoot
                                 ? path.join(validatedRoot, photo.validatedFolder, photo.filename)
                                 : '');
-                        if (expectedValidatedPath && !fs.existsSync(expectedValidatedPath)) {
-                            photo.validationStatus = 'pending';
-                            delete photo.validatedAt;
-                            delete photo.validatedFolder;
-                            delete photo.validatedFilePath;
-                            delete photo.validationSource;
-                            delete photo.validationError;
-                            resetValidatedPhotosCount += 1;
+                        if (expectedValidatedPath && !(await pathExistsAsync(expectedValidatedPath))) {
+                            validatedMissing = true;
                         }
+                    }
+                    return { photo, rawExists, validatedMissing };
+                })
+            );
+
+            for (const { photo, rawExists, validatedMissing } of checkResults) {
+                if (rawExists) {
+                    if (validatedMissing) {
+                        photo.validationStatus = 'pending';
+                        delete photo.validatedAt;
+                        delete photo.validatedFolder;
+                        delete photo.validatedFilePath;
+                        delete photo.validationSource;
+                        delete photo.validationError;
+                        resetValidatedPhotosCount += 1;
                     }
                     keptPhotos.push(photo);
                 } else {

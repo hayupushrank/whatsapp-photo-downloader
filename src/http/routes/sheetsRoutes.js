@@ -1,6 +1,8 @@
 const express = require('express');
 
 const { getAppsScriptTemplate } = require('../../services/sheetsExporter');
+const { asyncHandler } = require('../errorMiddleware');
+const { AppError, ValidationError } = require('../../utils/errors');
 
 function createSheetsRouter(controller) {
     const router = express.Router();
@@ -11,32 +13,37 @@ function createSheetsRouter(controller) {
     });
 
     // Test Google Apps Script Web App connection & Drive Parent Folder access
-    router.post('/api/sheets/test', async (req, res) => {
-        try {
+    router.post(
+        '/api/sheets/test',
+        asyncHandler(async (req, res) => {
             const override = req.body && typeof req.body === 'object' ? req.body : null;
-            const result = await controller.testGoogleSheets(override);
-            return res.json(result);
-        } catch (err) {
-            return res.status(400).json({ ok: false, error: err.message });
-        }
-    });
+            try {
+                const result = await controller.testGoogleSheets(override);
+                return res.json(result);
+            } catch (err) {
+                throw err instanceof AppError ? err : new ValidationError(err.message);
+            }
+        })
+    );
 
     // Export photos (local path and/or Drive URL) to Google Sheets via Apps Script
-    router.post('/api/sheets/export', async (req, res) => {
-        try {
+    router.post(
+        '/api/sheets/export',
+        asyncHandler(async (req, res) => {
             const body = req.body && typeof req.body === 'object' ? req.body : {};
-            const result = await controller.exportToGoogleSheets({
-                batchIds: Array.isArray(body.batchIds) ? body.batchIds : null,
-                linkMode: body.linkMode || null,
-                includeAlreadyExported: Boolean(body.includeAlreadyExported),
-                onlyMissingDriveUrl: Boolean(body.onlyMissingDriveUrl),
-            });
-            return res.json(result);
-        } catch (err) {
-            controller.emitLog('error', `Google Sheets export failed: ${err.message}`);
-            return res.status(400).json({ ok: false, error: err.message });
-        }
-    });
+            try {
+                const result = await controller.exportToGoogleSheets({
+                    batchIds: Array.isArray(body.batchIds) ? body.batchIds : null,
+                    linkMode: body.linkMode || null,
+                    includeAlreadyExported: Boolean(body.includeAlreadyExported),
+                    onlyMissingDriveUrl: Boolean(body.onlyMissingDriveUrl),
+                });
+                return res.json(result);
+            } catch (err) {
+                throw err instanceof AppError ? err : new ValidationError(err.message);
+            }
+        })
+    );
 
     return router;
 }

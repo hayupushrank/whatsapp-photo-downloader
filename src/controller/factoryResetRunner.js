@@ -7,8 +7,6 @@ const { getDefaultPaths } = require('../utils/appPaths');
 const { normalizePathForCompare, isSameOrSubpath } = require('../utils/pathSafety');
 const { createInitialValidationProgress } = require('./validationRunner');
 
-const normalizeForCompare = normalizePathForCompare;
-
 /**
  * Guardrail preventing catastrophic directory wipes (filesystem roots, user home/Desktop/Documents,
  * application root, or any directory containing or inside data/models/tessdata).
@@ -21,7 +19,7 @@ function isSafeToWipeDirectory(dirPath, options = {}) {
 
     const resolved = path.resolve(raw);
     const parsed = path.parse(resolved);
-    if (normalizeForCompare(resolved) === normalizeForCompare(parsed.root)) {
+    if (normalizePathForCompare(resolved) === normalizePathForCompare(parsed.root)) {
         return { safe: false, reason: 'Refused: filesystem root directory cannot be wiped.' };
     }
 
@@ -38,7 +36,7 @@ function isSafeToWipeDirectory(dirPath, options = {}) {
     ];
 
     for (const prot of exactProtected) {
-        if (normalizeForCompare(resolved) === normalizeForCompare(prot)) {
+        if (normalizePathForCompare(resolved) === normalizePathForCompare(prot)) {
             return { safe: false, reason: `Refused: protected system/app directory (${prot}).` };
         }
     }

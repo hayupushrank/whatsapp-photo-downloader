@@ -113,7 +113,7 @@ test('Factory Reset API: wipes photos, custom folders, SQLite, WA profile/cookie
     await fsp.writeFile(path.join(syncDir, 'rejected', 'Batch1', '002.jpg'), Buffer.from('REJ1'));
     await fsp.writeFile(path.join(customGroupDir, 'extra.jpg'), Buffer.from('CUSTOM1'));
 
-    const storage = new StateStorage(dbPath);
+    const storage = new StateStorage(dbPath, { sopSeedFilePath: null });
     let profileResetCalled = false;
     const mockExtractor = {
         profileDir,

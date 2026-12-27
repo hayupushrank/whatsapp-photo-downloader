@@ -29,6 +29,7 @@ const {
     queryValidatedFolderPhotos,
     queryValidatedFolderSummaries,
     queryInspectorPhotos,
+    queryRejectedPhotoByFilename,
     getCachedGeocode,
     saveCachedGeocode,
 } = require('./photoQueries');
@@ -66,9 +67,12 @@ class StateStorage {
         this.logFilePath = options.logFilePath
             ? path.resolve(options.logFilePath)
             : path.join(path.dirname(this.dbPath), 'txt.log');
-        this.sopSeedFilePath = options.sopSeedFilePath
-            ? path.resolve(options.sopSeedFilePath)
-            : path.join(resolveAppInstallDir(), 'seed', 'sop_training_samples.json');
+        this.sopSeedFilePath =
+            options.sopSeedFilePath !== undefined
+                ? options.sopSeedFilePath
+                    ? path.resolve(options.sopSeedFilePath)
+                    : null
+                : path.join(resolveAppInstallDir(), 'seed', 'sop_training_samples.json');
 
         this.db = null;
         this.state = createEmptyState();
@@ -177,12 +181,21 @@ class StateStorage {
             });
 
             if (inserted > 0) {
-                this.addLog('info', `Loaded ${inserted} bundled SOP training prototype(s) into local knowledge base.`, {
-                    module: 'storage',
-                });
+                this.addLog(
+                    'info',
+                    `Loaded ${inserted} bundled SOP training prototype(s) into local knowledge base.`,
+                    null,
+                    { module: 'storage' }
+                );
             }
             return inserted;
-        } catch {
+        } catch (err) {
+            this.addLog(
+                'warn',
+                `Failed to load bundled SOP seed (${seedFilePath}): ${err?.message || err}`,
+                null,
+                { module: 'storage' }
+            );
             return 0;
         }
     }
@@ -360,15 +373,9 @@ class StateStorage {
                         p.validatedAt || null,
                         p.validatedFolder || null,
                         p.validatedFilePath || null,
-                        p.photoLat !== null && p.photoLat !== undefined && p.photoLat !== '' && Number.isFinite(Number(p.photoLat))
-                            ? Number(p.photoLat)
-                            : null,
-                        p.photoLng !== null && p.photoLng !== undefined && p.photoLng !== '' && Number.isFinite(Number(p.photoLng))
-                            ? Number(p.photoLng)
-                            : null,
-                        p.photoAccuracyM !== null && p.photoAccuracyM !== undefined && p.photoAccuracyM !== '' && Number.isFinite(Number(p.photoAccuracyM))
-                            ? Number(p.photoAccuracyM)
-                            : null,
+                        toFiniteOrNull(p.photoLat),
+                        toFiniteOrNull(p.photoLng),
+                        toFiniteOrNull(p.photoAccuracyM),
                         p.photoCapturedAt || null,
                         p.district || null,
                         p.village || null,
@@ -378,9 +385,7 @@ class StateStorage {
                         p.validationError || null,
                         p.ocrText || null,
                         p.sopCategory || null,
-                        p.sopConfidence !== null && p.sopConfidence !== undefined && Number.isFinite(Number(p.sopConfidence))
-                            ? Number(p.sopConfidence)
-                            : null,
+                        toFiniteOrNull(p.sopConfidence),
                         p.sopSource || null,
                         p.sopReason || null,
                         p.docAudit ? JSON.stringify(p.docAudit) : null,
@@ -1133,22 +1138,10 @@ class StateStorage {
         const cleanSenderName = String(senderName || '').trim();
         const cleanSenderNumber = String(senderNumber || '').trim();
         const effValStatus = validationStatus || 'pending';
-        const effSopConf =
-            sopConfidence !== null && sopConfidence !== undefined && Number.isFinite(Number(sopConfidence))
-                ? Number(sopConfidence)
-                : null;
-        const effLat =
-            photoLat !== null && photoLat !== undefined && photoLat !== '' && Number.isFinite(Number(photoLat))
-                ? Number(photoLat)
-                : null;
-        const effLng =
-            photoLng !== null && photoLng !== undefined && photoLng !== '' && Number.isFinite(Number(photoLng))
-                ? Number(photoLng)
-                : null;
-        const effAcc =
-            photoAccuracyM !== null && photoAccuracyM !== undefined && photoAccuracyM !== '' && Number.isFinite(Number(photoAccuracyM))
-                ? Number(photoAccuracyM)
-                : null;
+        const effSopConf = toFiniteOrNull(sopConfidence);
+        const effLat = toFiniteOrNull(photoLat);
+        const effLng = toFiniteOrNull(photoLng);
+        const effAcc = toFiniteOrNull(photoAccuracyM);
 
         let insertedHash = false;
         if (effValStatus !== 'rejected' && !this.state.hashes[hashKey]) {
@@ -1450,6 +1443,14 @@ class StateStorage {
         return queryInspectorPhotos(this.db, path.resolve(this.state.settings.driveSyncFolder), filters);
     }
 
+    getRejectedPhotoByFilename(filename) {
+        return queryRejectedPhotoByFilename(
+            this.db,
+            path.resolve(this.state.settings.driveSyncFolder),
+            filename
+        );
+    }
+
     async markPhotosSheetExported(updates = []) {
         if (!Array.isArray(updates) || updates.length === 0) return 0;
         const now = new Date().toISOString();
@@ -1545,18 +1546,9 @@ class StateStorage {
         preserveExistingLocation = false,
     }) {
         const ts = validatedAt || new Date().toISOString();
-        const latVal =
-            photoLat !== null && photoLat !== undefined && photoLat !== '' && Number.isFinite(Number(photoLat))
-                ? Number(photoLat)
-                : null;
-        const lngVal =
-            photoLng !== null && photoLng !== undefined && photoLng !== '' && Number.isFinite(Number(photoLng))
-                ? Number(photoLng)
-                : null;
-        const accVal =
-            photoAccuracyM !== null && photoAccuracyM !== undefined && photoAccuracyM !== '' && Number.isFinite(Number(photoAccuracyM))
-                ? Number(photoAccuracyM)
-                : null;
+        const latVal = toFiniteOrNull(photoLat);
+        const lngVal = toFiniteOrNull(photoLng);
+        const accVal = toFiniteOrNull(photoAccuracyM);
         const hasReviewUpdate = reviewedAt !== undefined || reviewNote !== undefined;
         const hasSopUpdate =
             sopCategory !== undefined ||
@@ -1564,10 +1556,7 @@ class StateStorage {
             sopSource !== undefined ||
             sopReason !== undefined ||
             docAudit !== undefined;
-        const sopConfVal =
-            sopConfidence !== undefined && sopConfidence !== null && Number.isFinite(Number(sopConfidence))
-                ? Number(sopConfidence)
-                : null;
+        const sopConfVal = toFiniteOrNull(sopConfidence);
 
         if (this.db) {
             this._runTransaction(() => {

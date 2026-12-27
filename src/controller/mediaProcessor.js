@@ -9,6 +9,7 @@ const {
 } = require('../services/batcher');
 const {
     REJECTED_FOLDER_KEY,
+    writeBufferToRejectedFolder,
     writeValidatedManifest,
 } = require('../services/photoValidator');
 const {
@@ -111,19 +112,12 @@ async function saveExtractedPhoto(
         // If pre-save SOP gate rejected this photo, quarantine directly to rejected/<batchFolder>/
         if (sopResult && sopResult.decision === 'reject') {
             const rejectedRootDir = controller.storage.resolveRejectedRootDir();
-            const safeBatchSubdir = String(batch.folderName || '')
-                .trim()
-                .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
-                .replace(/^\.+|\.+$/g, '')
-                .slice(0, 120);
-            const destDir = safeBatchSubdir
-                ? path.resolve(rejectedRootDir, safeBatchSubdir)
-                : path.resolve(rejectedRootDir);
-            await fsp.mkdir(destDir, { recursive: true });
-            const destPath = path.join(destDir, filename);
-            const partPath = path.join(destDir, `.${filename}.part`);
-            await fsp.writeFile(partPath, extracted.buffer);
-            await fsp.rename(partPath, destPath);
+            const { rejectedFilePath: destPath, relativeSubpath } = await writeBufferToRejectedFolder({
+                buffer: extracted.buffer,
+                filename,
+                batchFolderName: batch.folderName,
+                rejectedRootDir,
+            });
 
             await controller.storage.recordSavedPhoto({
                 batch,
@@ -163,7 +157,7 @@ async function saveExtractedPhoto(
 
             controller.emitLog(
                 'warn',
-                `Quarantined non-SOP photo to ${path.basename(rejectedRootDir)}/${safeBatchSubdir}/${filename}: ${sopResult.reason}`,
+                `Quarantined non-SOP photo to ${path.basename(rejectedRootDir)}/${relativeSubpath}: ${sopResult.reason}`,
                 { sopCategory: NON_SOP_CATEGORY_ID, confidence: sopResult.confidence, source: sopResult.source },
                 { module: 'ocr' }
             );

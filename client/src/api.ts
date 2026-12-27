@@ -20,20 +20,57 @@ import type {
     WhatsAppCategory,
 } from './types';
 
-async function apiRequest<T>(url: string, options: RequestInit = {}): Promise<T> {
-    const res = await fetch(url, {
-        headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-        ...options,
-    });
+const DEFAULT_API_TIMEOUT_MS = 30_000;
+const LONG_API_TIMEOUT_MS = 300_000;
+
+async function apiRequest<T>(
+    url: string,
+    options: RequestInit & { timeoutMs?: number } = {}
+): Promise<T> {
+    const { timeoutMs, signal: externalSignal, ...fetchOpts } = options;
+    const isLongRoute =
+        /\/api\/(validation\/run|inspector\/photos\/(bulk|reanalyze)|inspector\/test-local|sop\/(model\/warmup|train-folder)|sheets\/export|system\/factory-reset)/.test(
+            url
+        );
+    const effectiveTimeout = timeoutMs ?? (isLongRoute ? LONG_API_TIMEOUT_MS : DEFAULT_API_TIMEOUT_MS);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), effectiveTimeout);
+
+    if (externalSignal) {
+        if (externalSignal.aborted) controller.abort();
+        else externalSignal.addEventListener('abort', () => controller.abort(), { once: true });
+    }
+
+    let res: Response;
+    try {
+        res = await fetch(url, {
+            headers: { 'Content-Type': 'application/json', ...(fetchOpts.headers || {}) },
+            ...fetchOpts,
+            signal: controller.signal,
+        });
+    } catch (err: unknown) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+            throw new Error(`Request timed out after ${Math.round(effectiveTimeout / 1000)}s (${url}).`);
+        }
+        throw err;
+    } finally {
+        window.clearTimeout(timer);
+    }
+
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-        const rawErr = (data as { error?: string }).error || `Request failed (${res.status})`;
+        if (res.status === 401 && url !== '/api/auth/login' && url !== '/api/auth/status') {
+            window.dispatchEvent(new CustomEvent('wa:auth-expired'));
+        }
+        const errPayload = data as { error?: string; code?: string; requestId?: string };
+        const rawErr = errPayload.error || `Request failed (${res.status})`;
         if (res.status === 404 && /API endpoint not found:/i.test(rawErr)) {
             throw new Error(
                 `${rawErr} (Backend server may be outdated — restart "npm start" or run "npm run dev:server".)`
             );
         }
-        throw new Error(rawErr);
+        const suffix = errPayload.requestId ? ` [req:${errPayload.requestId}]` : '';
+        throw new Error(`${rawErr}${suffix}`);
     }
     return data as T;
 }
@@ -212,8 +249,9 @@ export async function fetchBatchDetail(batchId: string): Promise<BatchDetail> {
     return res.batch;
 }
 
-export function getBatchPhotoUrl(batchId: string, filename: string): string {
-    return `/api/batches/${encodeURIComponent(batchId)}/photos/${encodeURIComponent(filename)}`;
+export function getBatchPhotoUrl(batchId: string, filename: string, opts?: { thumb?: boolean }): string {
+    const base = `/api/batches/${encodeURIComponent(batchId)}/photos/${encodeURIComponent(filename)}`;
+    return opts?.thumb ? `${base}?thumb=1` : base;
 }
 
 export function syncBatchesWithDisk(): Promise<{
@@ -342,28 +380,9 @@ export async function fetchValidatedFolderDetail(folderName: string): Promise<{
     return { photos: res.photos || [], sopChecklist: res.sopChecklist };
 }
 
-export function getValidatedPhotoUrl(folderName: string, filename: string): string {
-    return `/api/validation/folders/${encodeURIComponent(folderName)}/photos/${encodeURIComponent(filename)}`;
-}
-
-export function manualValidatePhoto(payload: {
-    batchId: string;
-    filename: string;
-    district?: string;
-    village?: string;
-    lat?: number | string | null;
-    lng?: number | string | null;
-}): Promise<{
-    ok: boolean;
-    validatedFolder: string;
-    district: string;
-    village: string;
-    message: string;
-}> {
-    return apiRequest('/api/validation/manual', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-    });
+export function getValidatedPhotoUrl(folderName: string, filename: string, opts?: { thumb?: boolean }): string {
+    const base = `/api/validation/folders/${encodeURIComponent(folderName)}/photos/${encodeURIComponent(filename)}`;
+    return opts?.thumb ? `${base}?thumb=1` : base;
 }
 
 export function openValidatedFolder(folderName?: string): Promise<{ ok: boolean; path: string }> {
@@ -404,26 +423,6 @@ export function fetchSopSpec(): Promise<{
     modelStatus: SopModelStatus | null;
 }> {
     return apiRequest('/api/sop/spec');
-}
-
-export function labelPhotoSop(payload: {
-    batchId: string;
-    filename: string;
-    categoryId: string;
-    trainModel?: boolean;
-}): Promise<{
-    ok: boolean;
-    categoryId: string;
-    rescued?: boolean;
-    quarantined?: boolean;
-    trained?: boolean;
-    modelStatus?: SopModelStatus | null;
-    message: string;
-}> {
-    return apiRequest('/api/sop/label', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-    });
 }
 
 export function trainSopFromFolder(folderPath: string): Promise<{
@@ -523,8 +522,9 @@ export function submitInspectorDecision(payload: {
 }
 
 export function bulkInspectorAction(payload: {
-    items: Array<{ batchId: string; filename: string }>;
-    action: 'approve' | 'reject' | 'needs_review' | 'revalidate';
+    items?: Array<{ batchId: string; filename: string }>;
+    action: 'approve' | 'reject' | 'needs_review' | 'revalidate' | 'reclassify';
+    reclassifyPending?: boolean;
     reviewNote?: string;
     sopCategory?: string;
     district?: string;

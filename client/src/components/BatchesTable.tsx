@@ -154,7 +154,7 @@ function BatchPhotosExpandPanel({ batch, onInspectPhoto }: BatchPhotosExpandPane
             </Typography>
             <Grid container spacing={1.5}>
                 {photos.map((photo: PhotoEntry, idx: number) => {
-                    const imgUrl = getBatchPhotoUrl(batch.batchId, photo.filename);
+                    const imgUrl = getBatchPhotoUrl(batch.batchId, photo.filename, { thumb: true });
                     const valChip = getValidationStatusChip(photo.validationStatus);
                     const sopLabel = getSopCategoryShortLabel(photo.sopCategory);
                     const hasDocWarn = Boolean(photo.docAudit?.issues && photo.docAudit.issues.length > 0);

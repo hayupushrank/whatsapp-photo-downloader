@@ -345,6 +345,7 @@ async function postToAppsScript(webAppUrl, payload, fetchImpl = globalThis.fetch
             'Content-Type': 'application/json',
         },
         body: JSON.stringify(payload),
+        ...(typeof AbortSignal?.timeout === 'function' ? { signal: AbortSignal.timeout(25000) } : {}),
     });
 
     const text = await res.text();

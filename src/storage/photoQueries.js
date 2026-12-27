@@ -356,107 +356,161 @@ function queryInspectorPhotos(
         };
     }
 
-    const allRows = db
-        .prepare(`${PHOTO_JOIN_SELECT} ORDER BY COALESCE(NULLIF(p.timestamp, ''), p.downloaded_at) DESC, p.id DESC`)
-        .all()
-        .map((r) => {
-            const mapped = mapJoinedPhotoRow(r, defaultDriveRoot);
-            const hasDocWarnings = Boolean(
-                mapped.docAudit && Array.isArray(mapped.docAudit.issues) && mapped.docAudit.issues.length > 0
-            );
-            let imageUrl = `/api/batches/${encodeURIComponent(mapped.batchId)}/photos/${encodeURIComponent(mapped.filename)}`;
-            if (mapped.validationStatus === 'rejected') {
-                imageUrl = `/api/validation/folders/${encodeURIComponent(REJECTED_FOLDER_KEY)}/photos/${encodeURIComponent(mapped.validatedFilename || mapped.filename)}`;
-            } else if (mapped.validatedFolder && mapped.validatedFolder !== REJECTED_FOLDER_KEY) {
-                imageUrl = `/api/validation/folders/${encodeURIComponent(mapped.validatedFolder)}/photos/${encodeURIComponent(mapped.validatedFilename || mapped.filename)}`;
-            }
-            return {
-                ...mapped,
-                hasDocWarnings,
-                imageUrl,
-            };
-        });
-
     const normGroup = String(group || '').trim();
     const normBatch = String(batchId || '').trim();
     const normValFolder = String(validatedFolder || '').trim();
     const normSop = String(sopCategory || '').trim();
     const normSearch = String(search || '').trim().toLowerCase();
 
-    // Pre-filter by group / batch / folder / sop / search so status counts reflect active scope
-    const scoped = allRows.filter((p) => {
-        if (normGroup && p.groupName !== normGroup) return false;
-        if (normBatch && p.batchId !== normBatch) return false;
-        if (normValFolder && p.validatedFolder !== normValFolder) return false;
-        if (normSop) {
-            if (normSop === 'unclassified') {
-                if (p.sopCategory) return false;
-            } else if (p.sopCategory !== normSop) {
-                return false;
-            }
-        }
-        if (normSearch) {
-            const hay = [
-                p.filename,
-                p.folderName,
-                p.groupName,
-                p.sender,
-                p.senderName,
-                p.senderNumber,
-                p.district,
-                p.village,
-                p.validatedFolder,
-                p.caption,
-                p.sopCategory,
-                p.reviewNote,
-            ]
-                .join(' ')
-                .toLowerCase();
-            if (!hay.includes(normSearch)) return false;
-        }
-        return true;
-    });
+    // Push scope filters directly into SQL so large DBs avoid full-table JS deserialization
+    const scopeClauses = [];
+    const scopeParams = [];
 
-    const counts = {
-        all: scoped.length,
-        pending: 0,
-        needs_review: 0,
-        rejected: 0,
-        validated: 0,
-        doc_warnings: 0,
-        unreviewed: 0,
-    };
-
-    for (const p of scoped) {
-        const st = p.validationStatus || 'pending';
-        if (st === 'validated') counts.validated += 1;
-        else if (st === 'needs_review') counts.needs_review += 1;
-        else if (st === 'rejected') counts.rejected += 1;
-        else counts.pending += 1;
-        if (p.hasDocWarnings) counts.doc_warnings += 1;
-        if (!p.reviewedAt) counts.unreviewed += 1;
+    if (normGroup) {
+        scopeClauses.push("COALESCE(NULLIF(p.group_name, ''), b.group_name, '') = ?");
+        scopeParams.push(normGroup);
+    }
+    if (normBatch) {
+        scopeClauses.push('p.batch_id = ?');
+        scopeParams.push(normBatch);
+    }
+    if (normValFolder) {
+        scopeClauses.push('p.validated_folder = ?');
+        scopeParams.push(normValFolder);
+    }
+    if (normSop) {
+        if (normSop === 'unclassified') {
+            scopeClauses.push("(p.sop_category IS NULL OR p.sop_category = '')");
+        } else {
+            scopeClauses.push('p.sop_category = ?');
+            scopeParams.push(normSop);
+        }
+    }
+    if (normSearch) {
+        const likePattern = `%${normSearch}%`;
+        scopeClauses.push(
+            `(LOWER(COALESCE(p.filename, '')) LIKE ? OR LOWER(COALESCE(b.folder_name, '')) LIKE ? OR ` +
+                `LOWER(COALESCE(NULLIF(p.group_name, ''), b.group_name, '')) LIKE ? OR ` +
+                `LOWER(COALESCE(p.sender, '')) LIKE ? OR LOWER(COALESCE(p.sender_name, '')) LIKE ? OR ` +
+                `LOWER(COALESCE(p.sender_number, '')) LIKE ? OR LOWER(COALESCE(p.district, '')) LIKE ? OR ` +
+                `LOWER(COALESCE(p.village, '')) LIKE ? OR LOWER(COALESCE(p.validated_folder, '')) LIKE ? OR ` +
+                `LOWER(COALESCE(p.caption, '')) LIKE ? OR LOWER(COALESCE(p.sop_category, '')) LIKE ? OR ` +
+                `LOWER(COALESCE(p.review_note, '')) LIKE ?)`
+        );
+        for (let i = 0; i < 12; i += 1) scopeParams.push(likePattern);
     }
 
+    const scopeWhere = scopeClauses.length > 0 ? `WHERE ${scopeClauses.join(' AND ')}` : '';
+    const hasDocWarnExpr =
+        "(p.doc_audit_json IS NOT NULL AND p.doc_audit_json != '' AND p.doc_audit_json LIKE '%\"issues\":[%' AND p.doc_audit_json NOT LIKE '%\"issues\":[]%')";
+
+    // Single SQL aggregation for all 7 tab counts in the active scope
+    const countRow = db
+        .prepare(
+            `SELECT
+                COUNT(*) AS all_cnt,
+                SUM(CASE WHEN p.validation_status = 'validated' THEN 1 ELSE 0 END) AS validated_cnt,
+                SUM(CASE WHEN p.validation_status = 'needs_review' THEN 1 ELSE 0 END) AS needs_review_cnt,
+                SUM(CASE WHEN p.validation_status = 'rejected' THEN 1 ELSE 0 END) AS rejected_cnt,
+                SUM(CASE WHEN p.validation_status IS NULL OR p.validation_status = '' OR p.validation_status IN ('pending', 'error') THEN 1 ELSE 0 END) AS pending_cnt,
+                SUM(CASE WHEN ${hasDocWarnExpr} THEN 1 ELSE 0 END) AS doc_warnings_cnt,
+                SUM(CASE WHEN p.reviewed_at IS NULL OR p.reviewed_at = '' THEN 1 ELSE 0 END) AS unreviewed_cnt
+             FROM photos p
+             JOIN batches b ON b.batch_id = p.batch_id
+             ${scopeWhere}`
+        )
+        .get(...scopeParams);
+
+    const counts = {
+        all: Number(countRow?.all_cnt) || 0,
+        pending: Number(countRow?.pending_cnt) || 0,
+        needs_review: Number(countRow?.needs_review_cnt) || 0,
+        rejected: Number(countRow?.rejected_cnt) || 0,
+        validated: Number(countRow?.validated_cnt) || 0,
+        doc_warnings: Number(countRow?.doc_warnings_cnt) || 0,
+        unreviewed: Number(countRow?.unreviewed_cnt) || 0,
+    };
+
     const normStatus = String(status || 'all').trim().toLowerCase();
-    const filtered = scoped.filter((p) => {
-        if (normStatus === 'all' || !normStatus) return true;
-        if (normStatus === 'doc_warnings') return p.hasDocWarnings;
-        if (normStatus === 'unreviewed') return !p.reviewedAt;
-        if (normStatus === 'pending') {
-            return !p.validationStatus || p.validationStatus === 'pending' || p.validationStatus === 'error';
+    const pageClauses = [...scopeClauses];
+    const pageParams = [...scopeParams];
+
+    if (normStatus && normStatus !== 'all') {
+        if (normStatus === 'doc_warnings') {
+            pageClauses.push(hasDocWarnExpr);
+        } else if (normStatus === 'unreviewed') {
+            pageClauses.push("(p.reviewed_at IS NULL OR p.reviewed_at = '')");
+        } else if (normStatus === 'pending') {
+            pageClauses.push(
+                "(p.validation_status IS NULL OR p.validation_status = '' OR p.validation_status IN ('pending', 'error'))"
+            );
+        } else {
+            pageClauses.push('p.validation_status = ?');
+            pageParams.push(normStatus);
         }
-        return p.validationStatus === normStatus;
+    }
+
+    const pageWhere = pageClauses.length > 0 ? `WHERE ${pageClauses.join(' AND ')}` : '';
+    const totalRow = db
+        .prepare(`SELECT COUNT(*) AS cnt FROM photos p JOIN batches b ON b.batch_id = p.batch_id ${pageWhere}`)
+        .get(...pageParams);
+    const total = Number(totalRow?.cnt) || 0;
+
+    // Allow internal bulk queries (e.g. reclassifyPending) up to 5000 without silent 500-item truncation
+    const safeLimit = Math.max(1, Math.min(5000, Number(limit) || 200));
+    const safeOffset = Math.max(0, Number(offset) || 0);
+
+    const pageRows = db
+        .prepare(
+            `${PHOTO_JOIN_SELECT}
+             ${pageWhere}
+             ORDER BY COALESCE(NULLIF(p.timestamp, ''), p.downloaded_at) DESC, p.id DESC
+             LIMIT ? OFFSET ?`
+        )
+        .all(...pageParams, safeLimit, safeOffset);
+
+    const page = pageRows.map((r) => {
+        const mapped = mapJoinedPhotoRow(r, defaultDriveRoot);
+        const hasDocWarnings = Boolean(
+            mapped.docAudit && Array.isArray(mapped.docAudit.issues) && mapped.docAudit.issues.length > 0
+        );
+        let imageUrl = `/api/batches/${encodeURIComponent(mapped.batchId)}/photos/${encodeURIComponent(mapped.filename)}`;
+        if (mapped.validationStatus === 'rejected') {
+            imageUrl = `/api/validation/folders/${encodeURIComponent(REJECTED_FOLDER_KEY)}/photos/${encodeURIComponent(mapped.validatedFilename || mapped.filename)}`;
+        } else if (mapped.validatedFolder && mapped.validatedFolder !== REJECTED_FOLDER_KEY) {
+            imageUrl = `/api/validation/folders/${encodeURIComponent(mapped.validatedFolder)}/photos/${encodeURIComponent(mapped.validatedFilename || mapped.filename)}`;
+        }
+        return {
+            ...mapped,
+            hasDocWarnings,
+            imageUrl,
+            thumbUrl: `${imageUrl}?thumb=1`,
+        };
     });
 
-    const safeLimit = Math.max(1, Math.min(500, Number(limit) || 200));
-    const safeOffset = Math.max(0, Number(offset) || 0);
-    const page = filtered.slice(safeOffset, safeOffset + safeLimit);
-
     return {
-        total: filtered.length,
+        total,
         counts,
         photos: page,
     };
+}
+
+/**
+ * Direct O(1)-indexed lookup for a single rejected photo by filename (eliminates N+1 full scans).
+ */
+function queryRejectedPhotoByFilename(db, defaultDriveRoot, filename) {
+    if (!db || !filename) return null;
+    const clean = path.basename(String(filename));
+    const row = db
+        .prepare(
+            `${PHOTO_JOIN_SELECT}
+             WHERE p.validation_status = 'rejected'
+               AND (p.filename = ? OR p.validated_file_path LIKE ? OR p.file_path LIKE ?)
+             ORDER BY p.id DESC
+             LIMIT 1`
+        )
+        .get(clean, `%${clean}`, `%${clean}`);
+    return row ? mapJoinedPhotoRow(row, defaultDriveRoot) : null;
 }
 
 module.exports = {
@@ -467,6 +521,7 @@ module.exports = {
     queryValidatedFolderPhotos,
     queryValidatedFolderSummaries,
     queryInspectorPhotos,
+    queryRejectedPhotoByFilename,
     getCachedGeocode,
     saveCachedGeocode,
 };

@@ -180,6 +180,16 @@ export function App() {
         };
     }, []);
 
+    useEffect(() => {
+        const handleExpired = () => {
+            setAuthState((prev) =>
+                prev.authRequired ? { ...prev, authenticated: false } : prev
+            );
+        };
+        window.addEventListener('wa:auth-expired', handleExpired);
+        return () => window.removeEventListener('wa:auth-expired', handleExpired);
+    }, []);
+
     const { snapshot, logs, streamHealth } = useWatcherStream(authState.checked && authState.authenticated);
     const theme = useMemo(() => buildAppTheme(mode), [mode]);
 

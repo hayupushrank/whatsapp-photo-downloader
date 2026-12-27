@@ -142,7 +142,7 @@ function ValidatedPhotosExpand({ folder, onInspectPhoto }: ValidatedPhotosExpand
             </Typography>
             <Grid container spacing={1.5}>
                 {photos.map((photo) => {
-                    const imgUrl = getValidatedPhotoUrl(folder.folderName, photo.validatedFilename || photo.filename);
+                    const imgUrl = getValidatedPhotoUrl(folder.folderName, photo.validatedFilename || photo.filename, { thumb: true });
                     const hasCoords = photo.photoLat !== null && photo.photoLng !== null;
                     return (
                         <Grid key={`${photo.batchId}-${photo.filename}`} size={{ xs: 6, sm: 4, md: 3, lg: 2 }}>

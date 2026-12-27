@@ -108,7 +108,7 @@ test('packaging: privacy-safe SOP seed export/auto-import and multi-res Windows 
     const dstDbPath = path.join(tmpDir, 'recipient.db');
     const seedPath = path.join(tmpDir, 'seed', 'sop_training_samples.json');
 
-    const srcStorage = new StateStorage(srcDbPath);
+    const srcStorage = new StateStorage(srcDbPath, { sopSeedFilePath: null });
     await srcStorage.init();
     srcStorage.addSopTrainingSample({
         categoryId: '02_kendaraan_tiba',

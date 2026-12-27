@@ -321,8 +321,11 @@ class AppLogger {
                     await this.pruneOldLogs(nowMs);
                 }
             })
-            .catch(() => {
-                // Non-fatal if file is momentarily locked
+            .catch((err) => {
+                if (!this._diskWriteWarned) {
+                    this._diskWriteWarned = true;
+                    console.error(`[logger] Disk log write failed (${this.logFilePath}): ${err?.message || err}`);
+                }
             });
 
         return this._writeChain;

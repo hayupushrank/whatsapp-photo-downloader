@@ -209,6 +209,11 @@ function initializeSchema(db) {
     }
     db.exec('CREATE INDEX IF NOT EXISTS idx_photos_validation_status ON photos(validation_status)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_photos_validated_folder ON photos(validated_folder)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_photos_group_name ON photos(group_name)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_photos_sop_category ON photos(sop_category)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_photos_timestamp ON photos(timestamp)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_photos_reviewed_at ON photos(reviewed_at)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_batches_group_name ON batches(group_name)');
 
     // Idempotent ALTER TABLE upgrades for smart retry classification columns
     const existingRetryCols = new Set(db.prepare('PRAGMA table_info(retry_queue)').all().map((c) => c.name));

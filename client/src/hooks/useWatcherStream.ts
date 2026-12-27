@@ -47,7 +47,14 @@ export function useWatcherStream(enabled = true) {
             return;
         }
 
-        void refresh();
+        // Rely on SSE's immediate initial `snapshot` push instead of duplicating GET /api/status on boot;
+        // only fall back to HTTP refresh if SSE hasn't connected within 2.5s.
+        let receivedInitialSnapshot = false;
+        const bootFallbackTimer = window.setTimeout(() => {
+            if (!receivedInitialSnapshot) {
+                void refresh();
+            }
+        }, 2500);
 
         const es = new EventSource('/api/events');
 
@@ -59,6 +66,8 @@ export function useWatcherStream(enabled = true) {
         es.addEventListener('snapshot', (ev: MessageEvent<string>) => {
             try {
                 const parsed = JSON.parse(ev.data) as WatcherSnapshot;
+                receivedInitialSnapshot = true;
+                window.clearTimeout(bootFallbackTimer);
                 applySnapshot(parsed);
             } catch (err) {
                 console.error('Failed to parse SSE snapshot:', err);
@@ -83,6 +92,7 @@ export function useWatcherStream(enabled = true) {
         };
 
         return () => {
+            window.clearTimeout(bootFallbackTimer);
             es.close();
             stopPolling();
         };
