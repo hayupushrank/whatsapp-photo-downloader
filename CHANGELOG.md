@@ -6,6 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Bilingual `ID | EN` Top Bar Switcher & Zero-Dependency i18n Engine**:
+  - Added typed translation tables & context (`client/src/i18n/translations.ts`, `client/src/i18n/I18nContext.tsx`) defaulting to **Bahasa Indonesia (`ID`)** with instant live `ID | EN` switching persisted in `localStorage`.
+  - Localized Top Bar, Sidebar navigation, Dashboard & Workflow Pipeline, Downloads/Batches, Photo Inspector (including 15-item SOP display labels), Validated Villages, Full-Screen Terminal Log, and Settings without changing disk/folder naming templates.
+- **Interactive 9-Step Spotlight Product Tour**:
+  - Added zero-dependency SVG cutout spotlight & viewport-clamped coach-mark tour (`client/src/components/SpotlightTour.tsx`) with inline `ID | EN` language selection on Welcome, keyboard navigation (`←`/`→`/`Enter`/`Esc`), automatic page switching across views, first-visit auto-launch (`wa-drive-batcher-tour-v1-done`), and one-click replay from Help.
+- **Top Bar Help (`?`) Menu & 3-Tab Reference Dialog**:
+  - Added `client/src/components/HelpDialog.tsx` and Top Bar `?` dropdown with **Start Product Tour**, **5-Step Workflow Cheat Sheet**, **Keyboard Shortcuts**, and **15-Item / 34-Photo SOP Quick Reference** table.
+
+### Fixed
+- **Resilient Lazy-Chunk Recovery & Asset 404 Hardening**:
+  - Updated `src/http/createApp.js` to send `Cache-Control: no-store` on `index.html` and return HTTP `404` for missing `/assets/*` files instead of `200` HTML.
+  - Added loop-guarded `lazyWithRetry()` (`client/src/utils/lazyWithRetry.ts`), `vite:preloadError` handling, and `sessionStorage` active-tab restore so open tabs seamlessly recover after an app rebuild or upgrade without showing an error screen.
+
+---
+
 ## [0.2.0-beta.1] - 2026-12-27
 
 ### Added

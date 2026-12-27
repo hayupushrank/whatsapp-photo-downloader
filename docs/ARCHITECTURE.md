@@ -78,14 +78,18 @@ whatsapp-photo-downloader/
 │       └── WhatsAppExtractor.js        # Lazy-loaded Playwright coordinator (2-tab App+WA mode, lock cleanup, interruptible launch)
 ├── client/                             # React 19 + TypeScript + Vite + MUI v7 + TanStack Table v8
 │   └── src/
+│       ├── i18n/                       # Zero-dependency bilingual ID/EN translations & I18nProvider
 │       ├── constants/defaults.ts       # Shared frontend defaults, 15-item/34-photo SOP options & filename previews
 │       ├── utils/formatters.ts         # Date/time & 24h terminal timestamp formatting utilities
 │       ├── utils/statusBadges.ts       # Shared status chip/color helpers
+│       ├── utils/lazyWithRetry.ts      # Loop-guarded React.lazy() stale-chunk auto-reload wrapper
 │       ├── hooks/useWatcherStream.ts   # Auth-gated SSE client with automatic polling fallback
 │       ├── hooks/useLeafletMap.ts      # Reusable adaptive Light/Dark Leaflet map lifecycle hook
 │       └── components/
 │           ├── ErrorBoundary.tsx       # Global React render crash boundary with recovery actions
-│           ├── TopAppBar.tsx           # Context-aware header with Watcher controls & theme toggle
+│           ├── TopAppBar.tsx           # Context-aware header with Watcher controls, ID|EN switcher, Help (?) & theme toggle
+│           ├── HelpDialog.tsx          # 3-tab bilingual Help dialog (5-step Workflow, Shortcuts, 34-Photo SOP Reference)
+│           ├── SpotlightTour.tsx       # Interactive 9-step SVG cutout spotlight product tour & coach marks
 │           ├── SidebarNav.tsx          # Pipeline-grouped collapsible left navigation sidebar
 │           ├── CompactLiveBanner.tsx   # Compact watcher/validation/QR status bar for secondary views
 │           ├── StatusProgressCard.tsx

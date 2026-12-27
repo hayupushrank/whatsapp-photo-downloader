@@ -11,6 +11,7 @@ A local-first Node.js + Playwright + React (MUI v7 + TanStack Table) desktop & w
 ## Key Features
 
 - **Zero-Install Windows App & One-Click Launchers**: Ship a single-file `WA-Drive-Batcher-Setup.exe` (~98 MB, no Node.js or Admin rights required) or portable ZIP with a native GUI `WA Drive Batcher.exe` launcher (custom icon, zero terminal window, first-launch Chromium download splash, System Tray menu), plus `Start-App.bat` / `Stop-App.bat` (Windows) and `Start-App.command` / `start-app.sh` (macOS/Linux) with a shared **2-tab Playwright browser** (Tab 1 = App, Tab 2 = WhatsApp Web).
+- **Bilingual `ID | EN` UI, Help (`?`) Guide & Interactive 9-Step Spotlight Tour**: Defaults to Bahasa Indonesia (`ID`) with a 1-click `ID | EN` switcher in the Top Bar, auto-runs a 9-step dark spotlight coach-mark product tour on first launch, and includes a Help (`?`) menu with **Replay Product Tour**, a 5-step workflow cheat sheet, keyboard shortcuts, and the 15-item / 34-photo SOP reference table.
 - **15-Item / 34-Photo Hybrid SOP AI Filter & Document Audit**: Pre-filters and classifies photos against `DOKUMENTASI_POD_KDMP.pdf` (14 required items = 34 photos + 1 optional 3-ply copy strip) and audits `AUCMA_Document_Mandatory.pdf` BAPB / Surat Jalan / Delivery Note compliance (stamps, signatures, date, overlap) using fast OCR shortcuts, local ONNX CLIP prototypes (`@huggingface/transformers`), and optional Gemini Vision fallback — with online retraining and privacy-safe training-seed portability.
 - **Zero-Scroll In-App Photo Inspector & Auto-Renaming**: Viewport-locked 3-pane desktop workspace with zoom/pan/rotate canvas, keyboard shortcuts (`A`/`R`/arrows), pinned decision bar, 3-tab right detail pane (`SOP (N/34)` clickable checklist, interactive Leaflet `Location` map, `OCR & Info`), bulk approve/reject, pure in-memory **Local Photo Tester** dry-run, and automatic content-based renaming in `validated/` folders (e.g. `05_Label_Freezer_SD616AIC_01.jpg`).
 - **Operational Workspace & Analytics Dashboard**: Pipeline-grouped collapsible sidebar (`Dashboard`, `Batches`, `Inspect & Validate`, `Validated Folders`, `Activity & Errors`, `Settings`), live workflow pipeline bar, KPI cards, Daily Activity chart, Validation/Sheets/Duplicates donuts, interactive Leaflet GPS map, District/Village coverage bar chart, dedicated 5-tab Settings page, CSV export, and one-click drill-down.
@@ -91,6 +92,7 @@ Then open **http://127.0.0.1:3000** in your browser (or double-click `Start-App.
 
 ## First-Time Workflow
 
+0. *(Optional)* Follow the built-in **9-Step Spotlight Product Tour** on first launch (or switch `ID | EN` / replay the tour anytime via the **`?`** Help button in the Top Bar).
 1. Click **Start & Scan Groups** in the top bar.
 2. Scan the WhatsApp Web QR code (displayed live inside the dashboard in headless/Docker mode, or in the Chromium window natively) via **WhatsApp → Settings → Linked Devices → Link a Device**. Your session is saved persistently in `wa_profile/`.
 3. Wait for the **Groups** tab scan to finish; optionally switch to any custom WhatsApp **List / Category** chip inside the Group Picker modal.
