@@ -2,7 +2,9 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
 const { resolveTessdataDir } = require('../utils/appPaths');
+const { callGeminiVisionJson } = require('./geminiClient');
 const { parseImageDimensions } = require('./batcher');
+const { getSopCategoryById } = require('./sopCriteria');
 
 const NEEDS_REVIEW_FOLDER = '_needs_review';
 const REJECTED_FOLDER_KEY = '_rejected';
@@ -459,12 +461,6 @@ class LocalOcrEngine {
 }
 
 async function extractWatermarkWithGemini(imageBuffer, mimeType, apiKey, fetchImpl = globalThis.fetch) {
-    const key = String(apiKey || '').trim();
-    if (!key) return null;
-
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(key)}`;
-    const b64 = imageBuffer.toString('base64');
-
     const prompt =
         'Read ONLY the camera timestamp/location watermark printed on this photo (if any). ' +
         'Return strict JSON with keys: ' +
@@ -472,34 +468,15 @@ async function extractWatermarkWithGemini(imageBuffer, mimeType, apiKey, fetchIm
         '"captureTimestamp": string|null, "district": string, "village": string, "regency": string, "province": string}. ' +
         'If there is no watermark or location text, return nulls and empty strings.';
 
-    const res = await fetchImpl(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-            contents: [
-                {
-                    parts: [
-                        { text: prompt },
-                        { inline_data: { mime_type: mimeType || 'image/jpeg', data: b64 } },
-                    ],
-                },
-            ],
-            generationConfig: {
-                responseMimeType: 'application/json',
-                temperature: 0,
-            },
-        }),
+    const parsed = await callGeminiVisionJson({
+        imageBuffer,
+        mimeType,
+        apiKey,
+        prompt,
+        fetchImpl,
+        errorLabel: 'Gemini Vision API',
     });
-
-    if (!res.ok) {
-        throw new Error(`Gemini Vision API failed (HTTP ${res.status})`);
-    }
-    const data = await res.json();
-    const text =
-        data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
-    const cleaned = text.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
-    if (!cleaned) return null;
-    const parsed = JSON.parse(cleaned);
+    if (!parsed) return null;
 
     const lat = Number.isFinite(Number(parsed.lat)) ? Number(Number(parsed.lat).toFixed(6)) : null;
     const lng = Number.isFinite(Number(parsed.lng)) ? Number(Number(parsed.lng).toFixed(6)) : null;
@@ -660,19 +637,97 @@ async function reverseGeocode({
     return result;
 }
 
-async function copyPhotoToValidatedFolder({ sourcePath, validatedRootDir, folderName, preferredFilename, sha256 }) {
+/**
+ * Build a human-readable SOP-based filename for `validated/` folders
+ * (e.g. `05_Label_Freezer_SD616AIC_01.jpg`, or `dup_02_Kendaraan_Tiba_01.jpg`).
+ * Falls back to `originalFilename` when `sopCategory` is unset/unclassified.
+ */
+function buildSopValidatedFilename({
+    sopCategory = null,
+    originalFilename = 'photo.jpg',
+    isDuplicate = false,
+    existingFilenames = new Set(),
+} = {}) {
+    const cleanOrig = path.basename(String(originalFilename || 'photo.jpg'));
+    const ext = path.extname(cleanOrig) || '.jpg';
+    const catSpec = sopCategory ? getSopCategoryById(sopCategory) : null;
+    if (!catSpec || !catSpec.filenamePrefix) {
+        return cleanOrig;
+    }
+
+    const dupPrefix = isDuplicate || /^dup_/i.test(cleanOrig) ? 'dup_' : '';
+    const basePrefix = `${dupPrefix}${catSpec.filenamePrefix}`;
+    const lowerExisting = new Set(Array.from(existingFilenames || []).map((n) => String(n).toLowerCase()));
+
+    for (let idx = 1; idx <= 999; idx += 1) {
+        const seq = String(idx).padStart(2, '0');
+        const candidate = `${basePrefix}_${seq}${ext}`;
+        if (!lowerExisting.has(candidate.toLowerCase())) {
+            return candidate;
+        }
+    }
+    return `${basePrefix}_${Date.now()}${ext}`;
+}
+
+async function copyPhotoToValidatedFolder({
+    sourcePath,
+    validatedRootDir,
+    folderName,
+    preferredFilename,
+    sha256,
+    sopCategory = null,
+    isDuplicate = false,
+    existingValidatedFilePath = null,
+}) {
     const destDir = path.resolve(validatedRootDir, folderName);
     await fsp.mkdir(destDir, { recursive: true });
 
     const ext = path.extname(preferredFilename || sourcePath) || '.jpg';
     const shortHash = String(sha256 || '').slice(0, 8);
-    let destName = path.basename(preferredFilename || sourcePath);
+    const prevResolved = existingValidatedFilePath ? path.resolve(existingValidatedFilePath) : null;
+    const prevInSameFolder =
+        prevResolved &&
+        path.dirname(prevResolved).toLowerCase() === destDir.toLowerCase() &&
+        fs.existsSync(prevResolved);
+
+    const catSpec = sopCategory ? getSopCategoryById(sopCategory) : null;
+    let destName;
+
+    if (catSpec && catSpec.filenamePrefix) {
+        const dupPrefix = isDuplicate || /^dup_/i.test(path.basename(preferredFilename || sourcePath)) ? 'dup_' : '';
+        const expectedPrefix = `${dupPrefix}${catSpec.filenamePrefix}_`.toLowerCase();
+
+        // If already in this validated folder with the right SOP prefix, keep its stable sequence slot!
+        if (prevInSameFolder && path.basename(prevResolved).toLowerCase().startsWith(expectedPrefix)) {
+            return { validatedFilePath: prevResolved, validatedFilename: path.basename(prevResolved) };
+        }
+
+        const dirEntries = await fsp.readdir(destDir).catch(() => []);
+        const occupied = new Set(
+            dirEntries.filter((name) => {
+                if (!prevInSameFolder) return true;
+                return name.toLowerCase() !== path.basename(prevResolved).toLowerCase();
+            })
+        );
+        destName = buildSopValidatedFilename({
+            sopCategory,
+            originalFilename: preferredFilename || sourcePath,
+            isDuplicate,
+            existingFilenames: occupied,
+        });
+    } else {
+        destName = path.basename(preferredFilename || sourcePath);
+    }
+
     let destPath = path.join(destDir, destName);
 
     if (fs.existsSync(destPath)) {
         const existingBuf = await fsp.readFile(destPath).catch(() => null);
         const srcBuf = await fsp.readFile(sourcePath);
         if (existingBuf && existingBuf.equals(srcBuf)) {
+            if (prevInSameFolder && prevResolved.toLowerCase() !== destPath.toLowerCase()) {
+                await fsp.rm(prevResolved, { force: true }).catch(() => {});
+            }
             return { validatedFilePath: destPath, validatedFilename: destName };
         }
         const base = path.basename(destName, ext);
@@ -688,6 +743,16 @@ async function copyPhotoToValidatedFolder({ sourcePath, validatedRootDir, folder
     const partPath = path.join(destDir, `.${destName}.part`);
     await fsp.copyFile(sourcePath, partPath);
     await fsp.rename(partPath, destPath);
+
+    // Clean up older filename in the same validated folder when auto-renaming after re-classification
+    if (
+        prevInSameFolder &&
+        prevResolved.toLowerCase() !== destPath.toLowerCase() &&
+        prevResolved.toLowerCase() !== path.resolve(sourcePath).toLowerCase()
+    ) {
+        await fsp.rm(prevResolved, { force: true }).catch(() => {});
+    }
+
     return { validatedFilePath: destPath, validatedFilename: destName };
 }
 
@@ -830,6 +895,15 @@ function buildValidatedManifest(folderName, photos = []) {
             validationStatus: p.validationStatus || 'validated',
             validationSource: p.validationSource || null,
             validationError: p.validationError || null,
+            ...(p.sopCategory ? { sopCategory: p.sopCategory } : {}),
+            ...(p.sopConfidence !== null && p.sopConfidence !== undefined
+                ? { sopConfidence: Number(p.sopConfidence) }
+                : {}),
+            ...(p.sopSource ? { sopSource: p.sopSource } : {}),
+            ...(p.sopReason ? { sopReason: p.sopReason } : {}),
+            ...(p.docAudit ? { docAudit: p.docAudit } : {}),
+            ...(p.reviewedAt ? { reviewedAt: p.reviewedAt } : {}),
+            ...(p.reviewNote ? { reviewNote: p.reviewNote } : {}),
             sha256: p.sha256 || '',
             caption: p.caption || '',
             isDuplicate: Boolean(p.isDuplicate),
@@ -889,6 +963,7 @@ module.exports = {
     LocalOcrEngine,
     extractWatermarkWithGemini,
     reverseGeocode,
+    buildSopValidatedFilename,
     copyPhotoToValidatedFolder,
     movePhotoToRejectedFolder,
     buildValidatedManifest,

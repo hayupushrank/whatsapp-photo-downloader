@@ -12,6 +12,7 @@ const {
     parseWatermarkMetadata,
     renderValidatedFolderName,
     resolveVillageScopeFolder,
+    buildSopValidatedFilename,
     hasTimestampWatermark,
     haversineMeters,
     coordinateCacheKey,
@@ -112,6 +113,50 @@ test('photoValidator: parses AUCMA GPS & Timemark printed address watermarks and
     });
     assert.equal(diffDistrict.folderName, 'KDKMP_PALIMANAN_TEGALKARANG');
     assert.equal(diffDistrict.matchedBy, 'geocoded');
+
+    // SOP content-based auto-renaming inside validated/ folders
+    assert.equal(
+        buildSopValidatedFilename({
+            sopCategory: '05_label_freezer_sd616aic',
+            originalFilename: '001_photo.jpg',
+            existingFilenames: new Set(),
+        }),
+        '05_Label_Freezer_SD616AIC_01.jpg'
+    );
+    assert.equal(
+        buildSopValidatedFilename({
+            sopCategory: '05_label_freezer_sd616aic',
+            originalFilename: '002_photo.jpg',
+            existingFilenames: new Set(['05_Label_Freezer_SD616AIC_01.jpg']),
+        }),
+        '05_Label_Freezer_SD616AIC_02.jpg'
+    );
+    assert.equal(
+        buildSopValidatedFilename({
+            sopCategory: '02_kendaraan_tiba',
+            originalFilename: 'dup_003_photo.png',
+            isDuplicate: true,
+            existingFilenames: new Set(),
+        }),
+        'dup_02_Kendaraan_Tiba_01.png'
+    );
+    assert.equal(
+        buildSopValidatedFilename({
+            sopCategory: '15_rangkap_dokumen_3_ply',
+            originalFilename: '015.jpg',
+            existingFilenames: new Set(),
+        }),
+        '15_Rangkap_3Ply_Dokumen_01.jpg'
+    );
+    // Unclassified or non_sop falls back cleanly to original filename
+    assert.equal(
+        buildSopValidatedFilename({
+            sopCategory: null,
+            originalFilename: '009_raw.jpg',
+            existingFilenames: new Set(),
+        }),
+        '009_raw.jpg'
+    );
 });
 
 test('photoValidator regression: LocalOcrEngine falls back to full-image scan when bottom crop has no GPS/address', async () => {
@@ -255,6 +300,7 @@ test('photo validation pipeline: OCR + cached reverse geocode -> validated/KDKMP
         groupName: 'Delivery KSM cirebon',
         driveSyncFolder: syncDir,
         mediaFilters: { minFileSizeKb: 0, minImageDimensionPx: 0 },
+        sopFilter: { enabled: false },
         saveDelayMinMs: 300,
         saveDelayMaxMs: 300,
     });

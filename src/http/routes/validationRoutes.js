@@ -3,9 +3,15 @@ const path = require('path');
 const express = require('express');
 
 const { isRunningInDocker } = require('../../utils/appPaths');
-const { isSafePathSegment, resolveContainedPath, isAllowedImageFilename } = require('../../utils/pathSafety');
+const {
+    isSafePathSegment,
+    resolveContainedPath,
+    resolveContainedRelativeFile,
+    isAllowedImageFilename,
+} = require('../../utils/pathSafety');
 const { openLocalFolder } = require('../../utils/osDialogs');
 const { REJECTED_FOLDER_KEY } = require('../../services/photoValidator');
+const { computeFolderSopChecklist } = require('../../services/sopCriteria');
 
 function createValidationRouter(controller) {
     const router = express.Router();
@@ -47,7 +53,12 @@ function createValidationRouter(controller) {
             return res.status(400).json({ ok: false, error: 'Invalid validated folder name.' });
         }
         const photos = controller.storage.getValidatedFolderPhotos(folderName);
-        return res.json({ ok: true, folderName, photos });
+        return res.json({
+            ok: true,
+            folderName,
+            photos,
+            sopChecklist: computeFolderSopChecklist(photos),
+        });
     });
 
     // Stream a photo file from a validated or rejected folder for thumbnails & Lightbox
@@ -68,10 +79,9 @@ function createValidationRouter(controller) {
                 (p) => p.validatedFilename === filename || p.filename === filename
             );
             const rawCandidate = matched && (matched.validatedFilePath || matched.filePath);
-            const relParts = rawCandidate
-                ? path.relative(rejectedRoot, rawCandidate).split(path.sep).filter(Boolean)
-                : [filename];
-            const safePath = resolveContainedPath(rejectedRoot, ...relParts);
+            const safePath = rawCandidate
+                ? resolveContainedRelativeFile(rejectedRoot, rawCandidate)
+                : resolveContainedPath(rejectedRoot, filename);
             if (!safePath || !fs.existsSync(safePath)) {
                 return res.status(404).json({ ok: false, error: 'Rejected photo file not found on disk.' });
             }

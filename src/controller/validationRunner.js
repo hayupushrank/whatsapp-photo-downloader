@@ -5,15 +5,12 @@ const path = require('path');
 const {
     NEEDS_REVIEW_FOLDER,
     REJECTED_FOLDER_KEY,
-    DEFAULT_VILLAGE_SNAP_RADIUS_METERS,
-    hasTimestampWatermark,
     renderValidatedFolderName,
-    resolveVillageScopeFolder,
-    extractWatermarkWithGemini,
     copyPhotoToValidatedFolder,
     movePhotoToRejectedFolder,
     writeValidatedManifest,
 } = require('../services/photoValidator');
+const { analyzePhotoWatermarkAndLocation } = require('./photoAnalysisPipeline');
 
 function createInitialValidationProgress() {
     return {
@@ -158,10 +155,6 @@ async function validatePhotos(
     const settings = controller.storage.getSettings();
     const valSettings = settings.validation || {};
     const requireTimestamp = valSettings.requireTimestampWatermark !== false;
-    const snapRadiusMeters =
-        valSettings.villageSnapRadiusMeters !== undefined && valSettings.villageSnapRadiusMeters !== null
-            ? Number(valSettings.villageSnapRadiusMeters)
-            : DEFAULT_VILLAGE_SNAP_RADIUS_METERS;
     const validatedRootDir = controller.storage.resolveValidatedRootDir();
     const rejectedRootDir = controller.storage.resolveRejectedRootDir();
     await fsp.mkdir(validatedRootDir, { recursive: true });
@@ -237,44 +230,22 @@ async function validatePhotos(
                     }
 
                     const imgBuffer = await fsp.readFile(photo.filePath);
-                    let meta = await controller.ocrEngine.extractWatermark(imgBuffer);
-                    let sourceTag = 'ocr';
-
-                    // Optional Gemini Vision fallback if local OCR missed timestamp OR location
-                    const missingTimestamp = !hasTimestampWatermark(meta);
-                    const missingLocation = meta.lat === null && !meta.district && !meta.village;
-                    if ((missingTimestamp || missingLocation) && valSettings.geminiApiKey) {
-                        try {
-                            const ext = path.extname(photo.filename).toLowerCase();
-                            const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
-                            const aiMeta = await extractWatermarkWithGemini(
-                                imgBuffer,
-                                mime,
-                                valSettings.geminiApiKey,
-                                fetchImpl
-                            );
-                            if (aiMeta) {
-                                meta = {
-                                    ...meta,
-                                    lat: aiMeta.lat !== null ? aiMeta.lat : meta.lat,
-                                    lng: aiMeta.lng !== null ? aiMeta.lng : meta.lng,
-                                    accuracyMeters: aiMeta.accuracyMeters ?? meta.accuracyMeters,
-                                    captureTimestamp: aiMeta.captureTimestamp || meta.captureTimestamp,
-                                    district: aiMeta.district || meta.district,
-                                    village: aiMeta.village || meta.village,
-                                    regency: aiMeta.regency || meta.regency,
-                                    province: aiMeta.province || meta.province,
-                                    rawText: aiMeta.rawText || meta.rawText,
-                                };
-                                sourceTag = 'gemini';
-                            }
-                        } catch (aiErr) {
-                            controller.emitLog('warn', `Gemini fallback skipped for ${photo.filename}: ${aiErr.message}`);
-                        }
-                    }
+                    const analysis = await analyzePhotoWatermarkAndLocation({
+                        imageBuffer: imgBuffer,
+                        filename: photo.filename,
+                        settings,
+                        ocrEngine: controller.ocrEngine,
+                        geocodeFn: controller.geocodeFn,
+                        storage: controller.storage,
+                        knownVillageFolders,
+                        fetchImpl,
+                        readOnlyGeocode: false,
+                        logFn: (lvl, msg) => controller.emitLog(lvl, msg, null, { module: 'ocr' }),
+                    });
+                    const { meta, sourceTag, hasTimestamp } = analysis;
 
                     // 1. Reject photos missing a camera timestamp watermark -> move to rejected/
-                    if (requireTimestamp && !hasTimestampWatermark(meta)) {
+                    if (requireTimestamp && !hasTimestamp) {
                         const rawDirBeforeMove = path.dirname(photo.filePath);
                         const staleFolder = await removeStaleValidatedCopy(photo, REJECTED_FOLDER_KEY);
                         if (staleFolder) touchedValidatedFolders.add(staleFolder);
@@ -319,56 +290,7 @@ async function validatePhotos(
                             { module: 'ocr' }
                         );
                     } else {
-                        let district = meta.district || '';
-                        let village = meta.village || '';
-                        let regency = meta.regency || '';
-                        let province = meta.province || '';
-                        let validationSource = sourceTag;
-                        let isSubVillageFallback = false;
-
-                        // Reverse geocode GPS coordinates to District (Kecamatan) & Village (Desa)
-                        if (meta.lat !== null && meta.lng !== null) {
-                            const geo = await controller.geocodeFn({
-                                lat: meta.lat,
-                                lng: meta.lng,
-                                googleMapsApiKey: valSettings.googleMapsApiKey || '',
-                                storage: controller.storage,
-                                fetchImpl,
-                            });
-                            if (geo) {
-                                if (geo.district) district = geo.district;
-                                if (geo.village) village = geo.village;
-                                if (geo.regency) regency = geo.regency;
-                                if (geo.province) province = geo.province;
-                                isSubVillageFallback = Boolean(geo.isSubVillageFallback);
-                                validationSource = `${sourceTag}+${geo.provider || 'geocode'}${geo.fromCache ? '(cached)' : ''}`;
-                            }
-                        } else if (district || village) {
-                            validationSource = `${sourceTag}-address`;
-                        }
-
-                        // Village-scope grouping (canonical village match + nearby coordinate snap within village region)
-                        const scopeMatch = resolveVillageScopeFolder({
-                            lat: meta.lat,
-                            lng: meta.lng,
-                            district,
-                            village,
-                            regency,
-                            template: valSettings.folderTemplate,
-                            existingFolders: knownVillageFolders,
-                            snapRadiusMeters,
-                            isSubVillageFallback,
-                        });
-
-                        district = scopeMatch.district || district;
-                        village = scopeMatch.village || village;
-                        regency = scopeMatch.regency || regency;
-                        if (scopeMatch.matchedBy === 'village-proximity') {
-                            validationSource = `${validationSource}+village-snap(${scopeMatch.distanceMeters}m)`;
-                        } else if (scopeMatch.matchedBy === 'village-name') {
-                            validationSource = `${validationSource}+village-merge`;
-                        }
-
+                        const { district, village, regency, province, validationSource, scopeMatch } = analysis;
                         const isResolved = Boolean(
                             scopeMatch.folderName && scopeMatch.folderName !== NEEDS_REVIEW_FOLDER
                         );
@@ -384,6 +306,9 @@ async function validatePhotos(
                             folderName: targetFolderName,
                             preferredFilename: photo.filename,
                             sha256: photo.sha256,
+                            sopCategory: photo.sopCategory || null,
+                            isDuplicate: Boolean(photo.isDuplicate),
+                            existingValidatedFilePath: photo.validatedFilePath || null,
                         });
 
                         await controller.storage.savePhotoValidationResult({
@@ -565,6 +490,9 @@ async function manualValidatePhoto(
         folderName: targetFolderName,
         preferredFilename: photo.filename,
         sha256: photo.sha256,
+        sopCategory: photo.sopCategory || null,
+        isDuplicate: Boolean(photo.isDuplicate),
+        existingValidatedFilePath: photo.validatedFilePath || null,
     });
 
     await controller.storage.savePhotoValidationResult({
@@ -611,6 +539,9 @@ async function manualValidatePhoto(
 module.exports = {
     createInitialValidationProgress,
     parseOptionalCoordinate,
+    removeStaleValidatedCopy,
+    rewriteValidatedFolders,
+    cleanupEmptyRawBatchDir,
     validatePhotos,
     cancelValidation,
     manualValidatePhoto,
