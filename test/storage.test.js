@@ -276,6 +276,7 @@ test('disk sync & delete: reconciles deleted folders/photos, guards unmounted ro
         groupName: 'Delivery KSM cirebon',
         driveSyncFolder: syncDir,
         mediaFilters: { minFileSizeKb: 0, minImageDimensionPx: 0 },
+        sopFilter: { enabled: false },
         saveDelayMinMs: 300,
         saveDelayMaxMs: 300,
     });

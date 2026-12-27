@@ -40,7 +40,15 @@ const PHOTO_JOIN_SELECT = `
         p.regency,
         p.province,
         p.validation_source AS validationSource,
-        p.validation_error AS validationError
+        p.validation_error AS validationError,
+        p.sop_category AS sopCategory,
+        p.sop_confidence AS sopConfidence,
+        p.sop_source AS sopSource,
+        p.sop_reason AS sopReason,
+        p.doc_audit_json AS docAuditJson,
+        p.ocr_text AS ocrText,
+        p.reviewed_at AS reviewedAt,
+        p.review_note AS reviewNote
     FROM photos p
     JOIN batches b ON b.batch_id = p.batch_id
 `;
@@ -58,6 +66,15 @@ function mapJoinedPhotoRow(r, defaultDriveRoot) {
 
     const lat = r.photoLat !== null && r.photoLat !== undefined ? Number(r.photoLat) : null;
     const lng = r.photoLng !== null && r.photoLng !== undefined ? Number(r.photoLng) : null;
+
+    let docAudit = null;
+    if (r.docAuditJson) {
+        try {
+            docAudit = JSON.parse(r.docAuditJson);
+        } catch {
+            docAudit = null;
+        }
+    }
 
     return {
         photoKey: r.sheetRowKey || makePhotoRowKey(r.batchId, r.filename),
@@ -95,6 +112,15 @@ function mapJoinedPhotoRow(r, defaultDriveRoot) {
         province: r.province || '',
         validationSource: r.validationSource || '',
         validationError: r.validationError || '',
+        sopCategory: r.sopCategory || '',
+        sopConfidence:
+            r.sopConfidence !== null && r.sopConfidence !== undefined ? Number(r.sopConfidence) : null,
+        sopSource: r.sopSource || '',
+        sopReason: r.sopReason || '',
+        docAudit,
+        ocrText: r.ocrText || '',
+        reviewedAt: r.reviewedAt || null,
+        reviewNote: r.reviewNote || '',
     };
 }
 
@@ -300,6 +326,139 @@ function saveCachedGeocode(db, { coordKey, lat, lng, district, village, regency,
     );
 }
 
+function queryInspectorPhotos(
+    db,
+    defaultDriveRoot,
+    {
+        status = 'all',
+        group = '',
+        batchId = '',
+        validatedFolder = '',
+        sopCategory = '',
+        search = '',
+        limit = 200,
+        offset = 0,
+    } = {}
+) {
+    if (!db) {
+        return {
+            total: 0,
+            counts: {
+                all: 0,
+                pending: 0,
+                needs_review: 0,
+                rejected: 0,
+                validated: 0,
+                doc_warnings: 0,
+                unreviewed: 0,
+            },
+            photos: [],
+        };
+    }
+
+    const allRows = db
+        .prepare(`${PHOTO_JOIN_SELECT} ORDER BY COALESCE(NULLIF(p.timestamp, ''), p.downloaded_at) DESC, p.id DESC`)
+        .all()
+        .map((r) => {
+            const mapped = mapJoinedPhotoRow(r, defaultDriveRoot);
+            const hasDocWarnings = Boolean(
+                mapped.docAudit && Array.isArray(mapped.docAudit.issues) && mapped.docAudit.issues.length > 0
+            );
+            let imageUrl = `/api/batches/${encodeURIComponent(mapped.batchId)}/photos/${encodeURIComponent(mapped.filename)}`;
+            if (mapped.validationStatus === 'rejected') {
+                imageUrl = `/api/validation/folders/${encodeURIComponent(REJECTED_FOLDER_KEY)}/photos/${encodeURIComponent(mapped.validatedFilename || mapped.filename)}`;
+            } else if (mapped.validatedFolder && mapped.validatedFolder !== REJECTED_FOLDER_KEY) {
+                imageUrl = `/api/validation/folders/${encodeURIComponent(mapped.validatedFolder)}/photos/${encodeURIComponent(mapped.validatedFilename || mapped.filename)}`;
+            }
+            return {
+                ...mapped,
+                hasDocWarnings,
+                imageUrl,
+            };
+        });
+
+    const normGroup = String(group || '').trim();
+    const normBatch = String(batchId || '').trim();
+    const normValFolder = String(validatedFolder || '').trim();
+    const normSop = String(sopCategory || '').trim();
+    const normSearch = String(search || '').trim().toLowerCase();
+
+    // Pre-filter by group / batch / folder / sop / search so status counts reflect active scope
+    const scoped = allRows.filter((p) => {
+        if (normGroup && p.groupName !== normGroup) return false;
+        if (normBatch && p.batchId !== normBatch) return false;
+        if (normValFolder && p.validatedFolder !== normValFolder) return false;
+        if (normSop) {
+            if (normSop === 'unclassified') {
+                if (p.sopCategory) return false;
+            } else if (p.sopCategory !== normSop) {
+                return false;
+            }
+        }
+        if (normSearch) {
+            const hay = [
+                p.filename,
+                p.folderName,
+                p.groupName,
+                p.sender,
+                p.senderName,
+                p.senderNumber,
+                p.district,
+                p.village,
+                p.validatedFolder,
+                p.caption,
+                p.sopCategory,
+                p.reviewNote,
+            ]
+                .join(' ')
+                .toLowerCase();
+            if (!hay.includes(normSearch)) return false;
+        }
+        return true;
+    });
+
+    const counts = {
+        all: scoped.length,
+        pending: 0,
+        needs_review: 0,
+        rejected: 0,
+        validated: 0,
+        doc_warnings: 0,
+        unreviewed: 0,
+    };
+
+    for (const p of scoped) {
+        const st = p.validationStatus || 'pending';
+        if (st === 'validated') counts.validated += 1;
+        else if (st === 'needs_review') counts.needs_review += 1;
+        else if (st === 'rejected') counts.rejected += 1;
+        else counts.pending += 1;
+        if (p.hasDocWarnings) counts.doc_warnings += 1;
+        if (!p.reviewedAt) counts.unreviewed += 1;
+    }
+
+    const normStatus = String(status || 'all').trim().toLowerCase();
+    const filtered = scoped.filter((p) => {
+        if (normStatus === 'all' || !normStatus) return true;
+        if (normStatus === 'doc_warnings') return p.hasDocWarnings;
+        if (normStatus === 'unreviewed') return !p.reviewedAt;
+        if (normStatus === 'pending') {
+            return !p.validationStatus || p.validationStatus === 'pending' || p.validationStatus === 'error';
+        }
+        return p.validationStatus === normStatus;
+    });
+
+    const safeLimit = Math.max(1, Math.min(500, Number(limit) || 200));
+    const safeOffset = Math.max(0, Number(offset) || 0);
+    const page = filtered.slice(safeOffset, safeOffset + safeLimit);
+
+    return {
+        total: filtered.length,
+        counts,
+        photos: page,
+    };
+}
+
 module.exports = {
     PHOTO_JOIN_SELECT,
     mapJoinedPhotoRow,
@@ -307,6 +466,7 @@ module.exports = {
     queryPhotosForValidation,
     queryValidatedFolderPhotos,
     queryValidatedFolderSummaries,
+    queryInspectorPhotos,
     getCachedGeocode,
     saveCachedGeocode,
 };

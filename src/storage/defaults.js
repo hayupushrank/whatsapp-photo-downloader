@@ -5,6 +5,7 @@ const {
     DEFAULT_VALIDATED_TEMPLATE,
     DEFAULT_VILLAGE_SNAP_RADIUS_METERS,
 } = require('../services/photoValidator');
+const { DEFAULT_SOP_INSTRUCTION } = require('../services/sopCriteria');
 
 const DEFAULT_MEDIA_FILTERS = {
     excludeLinkPreviews: true,
@@ -35,6 +36,16 @@ const DEFAULT_VALIDATION_SETTINGS = {
     geminiApiKey: '',
 };
 
+const DEFAULT_SOP_FILTER_SETTINGS = {
+    enabled: true,
+    useLocalModel: true,
+    useGeminiFallback: true,
+    auditDocumentCompliance: true,
+    autoDistillFromGemini: true,
+    confidenceThreshold: 0.58,
+    customInstruction: DEFAULT_SOP_INSTRUCTION,
+};
+
 const DEFAULT_SETTINGS = {
     groupName: '',
     groups: [],
@@ -48,6 +59,7 @@ const DEFAULT_SETTINGS = {
     mediaFilters: { ...DEFAULT_MEDIA_FILTERS },
     googleSheets: { ...DEFAULT_GOOGLE_SHEETS_SETTINGS },
     validation: { ...DEFAULT_VALIDATION_SETTINGS },
+    sopFilter: { ...DEFAULT_SOP_FILTER_SETTINGS },
     scrollDelayMinMs: 2000,
     scrollDelayMaxMs: 4500,
     saveDelayMinMs: 1200,
@@ -72,6 +84,7 @@ function createEmptyState() {
             mediaFilters: { ...DEFAULT_MEDIA_FILTERS },
             googleSheets: { ...DEFAULT_GOOGLE_SHEETS_SETTINGS },
             validation: { ...DEFAULT_VALIDATION_SETTINGS },
+            sopFilter: { ...DEFAULT_SOP_FILTER_SETTINGS },
         },
         hashes: {},
         processedMessageIds: {},
@@ -168,6 +181,41 @@ function normalizeValidationSettings(raw = {}, base = DEFAULT_VALIDATION_SETTING
     };
 }
 
+function normalizeSopFilterSettings(raw = {}, base = DEFAULT_SOP_FILTER_SETTINGS) {
+    const merged = {
+        ...DEFAULT_SOP_FILTER_SETTINGS,
+        ...(base && typeof base === 'object' ? base : {}),
+        ...(raw && typeof raw === 'object' ? raw : {}),
+    };
+    const rawThresh = Number(merged.confidenceThreshold ?? DEFAULT_SOP_FILTER_SETTINGS.confidenceThreshold);
+    const confidenceThreshold = Number.isFinite(rawThresh)
+        ? Math.max(0.35, Math.min(0.92, Number(rawThresh.toFixed(2))))
+        : DEFAULT_SOP_FILTER_SETTINGS.confidenceThreshold;
+    const customInstruction =
+        String(merged.customInstruction || '').trim() || DEFAULT_SOP_INSTRUCTION;
+    return {
+        enabled: merged.enabled !== undefined ? Boolean(merged.enabled) : DEFAULT_SOP_FILTER_SETTINGS.enabled,
+        useLocalModel:
+            merged.useLocalModel !== undefined
+                ? Boolean(merged.useLocalModel)
+                : DEFAULT_SOP_FILTER_SETTINGS.useLocalModel,
+        useGeminiFallback:
+            merged.useGeminiFallback !== undefined
+                ? Boolean(merged.useGeminiFallback)
+                : DEFAULT_SOP_FILTER_SETTINGS.useGeminiFallback,
+        auditDocumentCompliance:
+            merged.auditDocumentCompliance !== undefined
+                ? Boolean(merged.auditDocumentCompliance)
+                : DEFAULT_SOP_FILTER_SETTINGS.auditDocumentCompliance,
+        autoDistillFromGemini:
+            merged.autoDistillFromGemini !== undefined
+                ? Boolean(merged.autoDistillFromGemini)
+                : DEFAULT_SOP_FILTER_SETTINGS.autoDistillFromGemini,
+        confidenceThreshold,
+        customInstruction,
+    };
+}
+
 function makePhotoRowKey(batchId, filename) {
     return `${batchId}::${filename}`;
 }
@@ -176,11 +224,13 @@ module.exports = {
     DEFAULT_MEDIA_FILTERS,
     DEFAULT_GOOGLE_SHEETS_SETTINGS,
     DEFAULT_VALIDATION_SETTINGS,
+    DEFAULT_SOP_FILTER_SETTINGS,
     DEFAULT_SETTINGS,
     MAX_LOG_ENTRIES,
     createEmptyState,
     normalizeGroupsList,
     normalizeGoogleSheetsSettings,
     normalizeValidationSettings,
+    normalizeSopFilterSettings,
     makePhotoRowKey,
 };

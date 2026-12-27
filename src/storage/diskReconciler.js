@@ -1,7 +1,7 @@
 const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
-const { resolveContainedPath } = require('../utils/pathSafety');
+const { resolveContainedPath, isSameOrSubpath } = require('../utils/pathSafety');
 const { resolveGroupOutputFolder, extractPhoneDigits } = require('../services/batcher');
 
 /**
@@ -15,15 +15,7 @@ function resolveBatchDirectory(batch, defaultDriveSyncFolder) {
     return { parentRoot, batchDir };
 }
 
-/**
- * Check whether `childPath` is identical to or strictly contained inside `parentPath`.
- */
-function isSubPath(childPath, parentPath) {
-    const resolvedChild = path.resolve(childPath);
-    const resolvedParent = path.resolve(parentPath);
-    const rel = path.relative(resolvedParent, resolvedChild);
-    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-}
+const isSubPath = isSameOrSubpath;
 
 /**
  * Determine whether the storage volume / mount for `targetParentRoot` is available so we
@@ -378,11 +370,12 @@ async function reconcileStateWithDisk(storage, { rewriteManifestFn = null, allow
 
     const settings = storage.state.settings || {};
     const defaultDriveSyncFolder = settings.driveSyncFolder;
-    const validatedFolderName =
-        (settings.validation && settings.validation.validatedFolderName) || 'validated';
-    const validatedRoot = defaultDriveSyncFolder
-        ? path.resolve(defaultDriveSyncFolder, validatedFolderName)
-        : null;
+    const validatedRoot =
+        typeof storage.resolveValidatedRootDir === 'function'
+            ? storage.resolveValidatedRootDir()
+            : defaultDriveSyncFolder
+              ? path.resolve(defaultDriveSyncFolder, 'validated')
+              : null;
     const validatedRootMounted = validatedRoot
         ? isMountAvailableForPath(validatedRoot, defaultDriveSyncFolder, { allowMissingBaseDir })
         : false;

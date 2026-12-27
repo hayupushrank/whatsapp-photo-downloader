@@ -4,27 +4,31 @@ const path = require('path');
 const crypto = require('crypto');
 const { DatabaseSync } = require('node:sqlite');
 
-const { getDefaultPaths } = require('../utils/appPaths');
+const { getDefaultPaths, resolveAppInstallDir } = require('../utils/appPaths');
 const { AppLogger, normalizeLogLevel } = require('../utils/logger');
 const { cleanErrorMessage, classifyRetryError } = require('../utils/errors');
 const {
     DEFAULT_MEDIA_FILTERS,
     DEFAULT_GOOGLE_SHEETS_SETTINGS,
     DEFAULT_VALIDATION_SETTINGS,
+    DEFAULT_SOP_FILTER_SETTINGS,
     DEFAULT_SETTINGS,
     MAX_LOG_ENTRIES,
     createEmptyState,
     normalizeGroupsList,
     normalizeGoogleSheetsSettings,
     normalizeValidationSettings,
+    normalizeSopFilterSettings,
     makePhotoRowKey,
 } = require('./defaults');
+const { computeFolderSopChecklist } = require('../services/sopCriteria');
 const { initializeSchema, tryReadJson, hydrateLegacyState } = require('./schema');
 const {
     queryPhotosForSheetExport,
     queryPhotosForValidation,
     queryValidatedFolderPhotos,
     queryValidatedFolderSummaries,
+    queryInspectorPhotos,
     getCachedGeocode,
     saveCachedGeocode,
 } = require('./photoQueries');
@@ -34,6 +38,12 @@ const {
     reconcileStateWithDisk,
     deleteBatchFromStorage,
 } = require('./diskReconciler');
+
+function toFiniteOrNull(val) {
+    if (val === null || val === undefined || val === '') return null;
+    const n = Number(val);
+    return Number.isFinite(n) ? n : null;
+}
 
 /**
  * SQLite-backed state store (Node built-in `node:sqlite` DatabaseSync, WAL mode)
@@ -56,6 +66,9 @@ class StateStorage {
         this.logFilePath = options.logFilePath
             ? path.resolve(options.logFilePath)
             : path.join(path.dirname(this.dbPath), 'txt.log');
+        this.sopSeedFilePath = options.sopSeedFilePath
+            ? path.resolve(options.sopSeedFilePath)
+            : path.join(resolveAppInstallDir(), 'seed', 'sop_training_samples.json');
 
         this.db = null;
         this.state = createEmptyState();
@@ -111,15 +124,67 @@ class StateStorage {
             this.state = createEmptyState();
             this._syncAllToDb();
             this._setMeta('initialized_v3', '1');
+            this.seedSopTrainingSamplesIfEmpty();
             return this.state;
         }
 
         this._loadFromDb();
+        this.seedSopTrainingSamplesIfEmpty();
         this.logger.configure({
             level: this.state.settings.logLevel,
             retentionDays: this.state.settings.logRetentionDays,
         });
         return this.state;
+    }
+
+    /**
+     * Auto-seed bundled SOP visual training prototypes into an empty SQLite table on first boot.
+     * Strictly no-op if samples already exist or if no seed file is bundled.
+     */
+    seedSopTrainingSamplesIfEmpty(seedFilePath = this.sopSeedFilePath) {
+        if (!this.db || !seedFilePath) return 0;
+        try {
+            if (!fs.existsSync(seedFilePath)) return 0;
+            const existingRow = this.db.prepare('SELECT COUNT(*) AS cnt FROM sop_training_samples').get();
+            if ((Number(existingRow?.cnt) || 0) > 0) return 0;
+
+            const raw = fs.readFileSync(seedFilePath, 'utf8');
+            const parsed = JSON.parse(raw);
+            const samples = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.samples) ? parsed.samples : [];
+            if (samples.length === 0) return 0;
+
+            let inserted = 0;
+            const now = new Date().toISOString();
+            this._runTransaction(() => {
+                const stmt = this.db.prepare(
+                    `INSERT OR IGNORE INTO sop_training_samples (id, category_id, embedding_json, source, sample_ref, created_at)
+                     VALUES (?, ?, ?, ?, ?, ?)`
+                );
+                for (const item of samples) {
+                    const categoryId = String(item?.categoryId || '').trim();
+                    const emb = Array.isArray(item?.embedding) ? item.embedding : null;
+                    if (!categoryId || !emb || emb.length === 0) continue;
+                    const rounded = emb.map((v) => Math.round(Number(v) * 1e6) / 1e6);
+                    const id = String(item?.id || `seed-${crypto.randomBytes(6).toString('hex')}`);
+                    const source = String(item?.source || 'seeded');
+                    const createdAt = String(item?.createdAt || now);
+                    stmt.run(id, categoryId, JSON.stringify(rounded), source, 'bundled-seed', createdAt);
+                    inserted += 1;
+                }
+                if (inserted > 0) {
+                    this._setMeta('updatedAt', now);
+                }
+            });
+
+            if (inserted > 0) {
+                this.addLog('info', `Loaded ${inserted} bundled SOP training prototype(s) into local knowledge base.`, {
+                    module: 'storage',
+                });
+            }
+            return inserted;
+        } catch {
+            return 0;
+        }
     }
 
     _openDatabase() {
@@ -131,11 +196,11 @@ class StateStorage {
     close() {
         this._closed = true;
         if (this.logger) {
-            this.logger._closed = true;
             if (this.logger._flushTimer) {
                 clearTimeout(this.logger._flushTimer);
                 this.logger._flushTimer = null;
             }
+            this.logger._closed = true;
         }
         if (this.db) {
             try {
@@ -246,10 +311,12 @@ class StateStorage {
                     drive_url, drive_file_id, sheet_exported_at, sheet_row_key,
                     validation_status, validated_at, validated_folder, validated_file_path,
                     photo_lat, photo_lng, photo_accuracy_m, photo_captured_at,
-                    district, village, regency, province, validation_source, validation_error, ocr_text
+                    district, village, regency, province, validation_source, validation_error, ocr_text,
+                    sop_category, sop_confidence, sop_source, sop_reason, doc_audit_json,
+                    reviewed_at, review_note
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                 )
             `);
 
@@ -309,7 +376,16 @@ class StateStorage {
                         p.province || null,
                         p.validationSource || null,
                         p.validationError || null,
-                        p.ocrText || null
+                        p.ocrText || null,
+                        p.sopCategory || null,
+                        p.sopConfidence !== null && p.sopConfidence !== undefined && Number.isFinite(Number(p.sopConfidence))
+                            ? Number(p.sopConfidence)
+                            : null,
+                        p.sopSource || null,
+                        p.sopReason || null,
+                        p.docAudit ? JSON.stringify(p.docAudit) : null,
+                        p.reviewedAt || null,
+                        p.reviewNote || null
                     );
                 }
             });
@@ -447,6 +523,7 @@ class StateStorage {
             },
             googleSheets: normalizeGoogleSheetsSettings(rawSettings.googleSheets),
             validation: normalizeValidationSettings(rawSettings.validation),
+            sopFilter: normalizeSopFilterSettings(rawSettings.sopFilter),
         };
 
         const batchRows = this.db
@@ -463,7 +540,9 @@ class StateStorage {
                         drive_url, drive_file_id, sheet_exported_at, sheet_row_key,
                         validation_status, validated_at, validated_folder, validated_file_path,
                         photo_lat, photo_lng, photo_accuracy_m, photo_captured_at,
-                        district, village, regency, province, validation_source, validation_error, ocr_text
+                        district, village, regency, province, validation_source, validation_error, ocr_text,
+                        sop_category, sop_confidence, sop_source, sop_reason, doc_audit_json,
+                        reviewed_at, review_note
                  FROM photos ORDER BY id ASC`
             )
             .all();
@@ -506,6 +585,23 @@ class StateStorage {
                 ...(p.validation_source ? { validationSource: p.validation_source } : {}),
                 ...(p.validation_error ? { validationError: p.validation_error } : {}),
                 ...(p.ocr_text ? { ocrText: p.ocr_text } : {}),
+                ...(p.sop_category ? { sopCategory: p.sop_category } : {}),
+                ...(p.sop_confidence !== null && p.sop_confidence !== undefined
+                    ? { sopConfidence: Number(p.sop_confidence) }
+                    : {}),
+                ...(p.sop_source ? { sopSource: p.sop_source } : {}),
+                ...(p.sop_reason ? { sopReason: p.sop_reason } : {}),
+                ...(p.doc_audit_json
+                    ? (() => {
+                          try {
+                              return { docAudit: JSON.parse(p.doc_audit_json) };
+                          } catch {
+                              return {};
+                          }
+                      })()
+                    : {}),
+                ...(p.reviewed_at ? { reviewedAt: p.reviewed_at } : {}),
+                ...(p.review_note ? { reviewNote: p.review_note } : {}),
             });
         }
 
@@ -660,6 +756,7 @@ class StateStorage {
             },
             googleSheets: normalizeGoogleSheetsSettings(this.state.settings.googleSheets),
             validation: normalizeValidationSettings(this.state.settings.validation),
+            sopFilter: normalizeSopFilterSettings(this.state.settings.sopFilter),
         };
     }
 
@@ -798,6 +895,11 @@ class StateStorage {
             throw new Error('Validated folder template cannot contain path separators (/, \\) or "..".');
         }
 
+        const normalizedSopFilter = normalizeSopFilterSettings(
+            patch.sopFilter,
+            this.state.settings.sopFilter
+        );
+
         const rawBrowserChannel = String(merged.browserChannel || 'auto').trim().toLowerCase();
         const normalizedBrowserChannel = ['auto', 'chromium', 'chrome', 'msedge'].includes(rawBrowserChannel)
             ? rawBrowserChannel
@@ -823,6 +925,7 @@ class StateStorage {
             mediaFilters: normalizedMediaFilters,
             googleSheets: normalizedGoogleSheets,
             validation: normalizedValidation,
+            sopFilter: normalizedSopFilter,
             driveSyncFolder: String(merged.driveSyncFolder || '').trim() || DEFAULT_SETTINGS.driveSyncFolder,
             duplicateMode: normalizedDuplicateMode,
             folderTemplate,
@@ -1007,6 +1110,20 @@ class StateStorage {
         duplicateOf = null,
         driveUrl = null,
         driveFileId = null,
+        validationStatus = 'pending',
+        validatedFolder = null,
+        validatedFilePath = null,
+        validationError = null,
+        sopCategory = null,
+        sopConfidence = null,
+        sopSource = null,
+        sopReason = null,
+        docAudit = null,
+        photoCapturedAt = null,
+        photoLat = null,
+        photoLng = null,
+        photoAccuracyM = null,
+        ocrText = null,
     }) {
         const savedAt = new Date().toISOString();
         const effectiveGroup = String(groupName || batch.groupName || this.state.settings.groupName || '').trim();
@@ -1015,9 +1132,26 @@ class StateStorage {
         const sheetRowKey = makePhotoRowKey(batch.batchId, filename);
         const cleanSenderName = String(senderName || '').trim();
         const cleanSenderNumber = String(senderNumber || '').trim();
+        const effValStatus = validationStatus || 'pending';
+        const effSopConf =
+            sopConfidence !== null && sopConfidence !== undefined && Number.isFinite(Number(sopConfidence))
+                ? Number(sopConfidence)
+                : null;
+        const effLat =
+            photoLat !== null && photoLat !== undefined && photoLat !== '' && Number.isFinite(Number(photoLat))
+                ? Number(photoLat)
+                : null;
+        const effLng =
+            photoLng !== null && photoLng !== undefined && photoLng !== '' && Number.isFinite(Number(photoLng))
+                ? Number(photoLng)
+                : null;
+        const effAcc =
+            photoAccuracyM !== null && photoAccuracyM !== undefined && photoAccuracyM !== '' && Number.isFinite(Number(photoAccuracyM))
+                ? Number(photoAccuracyM)
+                : null;
 
         let insertedHash = false;
-        if (!this.state.hashes[hashKey]) {
+        if (effValStatus !== 'rejected' && !this.state.hashes[hashKey]) {
             this.state.hashes[hashKey] = {
                 batchId: batch.batchId,
                 groupName: effectiveGroup,
@@ -1067,7 +1201,21 @@ class StateStorage {
                 ...(driveUrl ? { driveUrl } : {}),
                 ...(driveFileId ? { driveFileId } : {}),
                 sheetRowKey,
-                validationStatus: 'pending',
+                validationStatus: effValStatus,
+                ...(effValStatus === 'rejected' ? { validatedAt: savedAt } : {}),
+                ...(validatedFolder ? { validatedFolder } : {}),
+                ...(validatedFilePath ? { validatedFilePath } : {}),
+                ...(validationError ? { validationError } : {}),
+                ...(effLat !== null ? { photoLat: effLat } : {}),
+                ...(effLng !== null ? { photoLng: effLng } : {}),
+                ...(effAcc !== null ? { photoAccuracyM: effAcc } : {}),
+                ...(photoCapturedAt ? { photoCapturedAt } : {}),
+                ...(ocrText ? { ocrText } : {}),
+                ...(sopCategory ? { sopCategory } : {}),
+                ...(effSopConf !== null ? { sopConfidence: effSopConf } : {}),
+                ...(sopSource ? { sopSource } : {}),
+                ...(sopReason ? { sopReason } : {}),
+                ...(docAudit ? { docAudit } : {}),
             });
         }
 
@@ -1096,8 +1244,12 @@ class StateStorage {
                         `INSERT OR REPLACE INTO photos (
                             batch_id, filename, file_path, group_name, sender, sender_name, sender_number,
                             timestamp, downloaded_at, caption, sha256, message_id, is_duplicate, duplicate_of,
-                            drive_url, drive_file_id, sheet_exported_at, sheet_row_key, validation_status
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 'pending')`
+                            drive_url, drive_file_id, sheet_exported_at, sheet_row_key,
+                            validation_status, validated_at, validated_folder, validated_file_path,
+                            photo_lat, photo_lng, photo_accuracy_m, photo_captured_at,
+                            validation_error, ocr_text,
+                            sop_category, sop_confidence, sop_source, sop_reason, doc_audit_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
                     )
                     .run(
                         batch.batchId,
@@ -1116,7 +1268,22 @@ class StateStorage {
                         duplicateOf || null,
                         driveUrl || null,
                         driveFileId || null,
-                        sheetRowKey
+                        sheetRowKey,
+                        effValStatus,
+                        effValStatus === 'rejected' ? savedAt : null,
+                        validatedFolder || null,
+                        validatedFilePath || null,
+                        effLat,
+                        effLng,
+                        effAcc,
+                        photoCapturedAt || null,
+                        validationError || null,
+                        ocrText || null,
+                        sopCategory || null,
+                        effSopConf,
+                        sopSource || null,
+                        sopReason || null,
+                        docAudit ? JSON.stringify(docAudit) : null
                     );
 
                 if (insertedHash) {
@@ -1279,6 +1446,10 @@ class StateStorage {
         return queryValidatedFolderSummaries(this.db);
     }
 
+    getInspectorPhotos(filters = {}) {
+        return queryInspectorPhotos(this.db, path.resolve(this.state.settings.driveSyncFolder), filters);
+    }
+
     async markPhotosSheetExported(updates = []) {
         if (!Array.isArray(updates) || updates.length === 0) return 0;
         const now = new Date().toISOString();
@@ -1364,6 +1535,13 @@ class StateStorage {
         validationSource = '',
         validationError = null,
         ocrText = null,
+        reviewedAt = undefined,
+        reviewNote = undefined,
+        sopCategory = undefined,
+        sopConfidence = undefined,
+        sopSource = undefined,
+        sopReason = undefined,
+        docAudit = undefined,
         preserveExistingLocation = false,
     }) {
         const ts = validatedAt || new Date().toISOString();
@@ -1378,6 +1556,17 @@ class StateStorage {
         const accVal =
             photoAccuracyM !== null && photoAccuracyM !== undefined && photoAccuracyM !== '' && Number.isFinite(Number(photoAccuracyM))
                 ? Number(photoAccuracyM)
+                : null;
+        const hasReviewUpdate = reviewedAt !== undefined || reviewNote !== undefined;
+        const hasSopUpdate =
+            sopCategory !== undefined ||
+            sopConfidence !== undefined ||
+            sopSource !== undefined ||
+            sopReason !== undefined ||
+            docAudit !== undefined;
+        const sopConfVal =
+            sopConfidence !== undefined && sopConfidence !== null && Number.isFinite(Number(sopConfidence))
+                ? Number(sopConfidence)
                 : null;
 
         if (this.db) {
@@ -1435,6 +1624,52 @@ class StateStorage {
                             filename
                         );
                 }
+
+                if (hasReviewUpdate) {
+                    this.db
+                        .prepare(
+                            `UPDATE photos
+                             SET reviewed_at = CASE WHEN ? = 1 THEN ? ELSE reviewed_at END,
+                                 review_note = CASE WHEN ? = 1 THEN ? ELSE review_note END
+                             WHERE batch_id = ? AND filename = ?`
+                        )
+                        .run(
+                            reviewedAt !== undefined ? 1 : 0,
+                            reviewedAt || null,
+                            reviewNote !== undefined ? 1 : 0,
+                            reviewNote ? String(reviewNote).trim() : null,
+                            batchId,
+                            filename
+                        );
+                }
+
+                if (hasSopUpdate) {
+                    this.db
+                        .prepare(
+                            `UPDATE photos
+                             SET sop_category = CASE WHEN ? = 1 THEN ? ELSE sop_category END,
+                                 sop_confidence = CASE WHEN ? = 1 THEN ? ELSE sop_confidence END,
+                                 sop_source = CASE WHEN ? = 1 THEN ? ELSE sop_source END,
+                                 sop_reason = CASE WHEN ? = 1 THEN ? ELSE sop_reason END,
+                                 doc_audit_json = CASE WHEN ? = 1 THEN ? ELSE doc_audit_json END
+                             WHERE batch_id = ? AND filename = ?`
+                        )
+                        .run(
+                            sopCategory !== undefined ? 1 : 0,
+                            sopCategory || null,
+                            sopConfidence !== undefined ? 1 : 0,
+                            sopConfVal,
+                            sopSource !== undefined ? 1 : 0,
+                            sopSource || null,
+                            sopReason !== undefined ? 1 : 0,
+                            sopReason || null,
+                            docAudit !== undefined ? 1 : 0,
+                            docAudit ? JSON.stringify(docAudit) : null,
+                            batchId,
+                            filename
+                        );
+                }
+
                 this._setMeta('updatedAt', ts);
             });
         }
@@ -1461,10 +1696,174 @@ class StateStorage {
                     photo.regency = regency || undefined;
                     photo.province = province || undefined;
                     photo.validationSource = validationSource || undefined;
+                    if (ocrText !== null && ocrText !== undefined) {
+                        photo.ocrText = ocrText;
+                    }
+                }
+                if (reviewedAt !== undefined) {
+                    photo.reviewedAt = reviewedAt || undefined;
+                }
+                if (reviewNote !== undefined) {
+                    photo.reviewNote = reviewNote ? String(reviewNote).trim() : undefined;
+                }
+                if (sopCategory !== undefined) {
+                    photo.sopCategory = sopCategory || undefined;
+                }
+                if (sopConfidence !== undefined) {
+                    photo.sopConfidence = sopConfVal !== null ? sopConfVal : undefined;
+                }
+                if (sopSource !== undefined) {
+                    photo.sopSource = sopSource || undefined;
+                }
+                if (sopReason !== undefined) {
+                    photo.sopReason = sopReason || undefined;
+                }
+                if (docAudit !== undefined) {
+                    photo.docAudit = docAudit || undefined;
                 }
             }
         }
         this.state.updatedAt = ts;
+    }
+
+    async updatePhotoInspection({
+        batchId,
+        filename,
+        photoLat = undefined,
+        photoLng = undefined,
+        photoAccuracyM = undefined,
+        photoCapturedAt = undefined,
+        district = undefined,
+        village = undefined,
+        regency = undefined,
+        province = undefined,
+        ocrText = undefined,
+        validationSource = undefined,
+        sopCategory = undefined,
+        sopConfidence = undefined,
+        sopSource = undefined,
+        sopReason = undefined,
+        docAudit = undefined,
+        reviewedAt = undefined,
+        reviewNote = undefined,
+    }) {
+        const now = new Date().toISOString();
+        const latVal =
+            photoLat !== undefined
+                ? photoLat !== null && photoLat !== '' && Number.isFinite(Number(photoLat))
+                    ? Number(photoLat)
+                    : null
+                : undefined;
+        const lngVal =
+            photoLng !== undefined
+                ? photoLng !== null && photoLng !== '' && Number.isFinite(Number(photoLng))
+                    ? Number(photoLng)
+                    : null
+                : undefined;
+        const accVal =
+            photoAccuracyM !== undefined
+                ? photoAccuracyM !== null && photoAccuracyM !== '' && Number.isFinite(Number(photoAccuracyM))
+                    ? Number(photoAccuracyM)
+                    : null
+                : undefined;
+        const confVal =
+            sopConfidence !== undefined
+                ? sopConfidence !== null && Number.isFinite(Number(sopConfidence))
+                    ? Number(sopConfidence)
+                    : null
+                : undefined;
+
+        if (this.db) {
+            this._runTransaction(() => {
+                this.db
+                    .prepare(
+                        `UPDATE photos
+                         SET photo_lat = CASE WHEN ? = 1 THEN ? ELSE photo_lat END,
+                             photo_lng = CASE WHEN ? = 1 THEN ? ELSE photo_lng END,
+                             photo_accuracy_m = CASE WHEN ? = 1 THEN ? ELSE photo_accuracy_m END,
+                             photo_captured_at = CASE WHEN ? = 1 THEN ? ELSE photo_captured_at END,
+                             district = CASE WHEN ? = 1 THEN ? ELSE district END,
+                             village = CASE WHEN ? = 1 THEN ? ELSE village END,
+                             regency = CASE WHEN ? = 1 THEN ? ELSE regency END,
+                             province = CASE WHEN ? = 1 THEN ? ELSE province END,
+                             ocr_text = CASE WHEN ? = 1 THEN ? ELSE ocr_text END,
+                             validation_source = CASE WHEN ? = 1 THEN ? ELSE validation_source END,
+                             sop_category = CASE WHEN ? = 1 THEN ? ELSE sop_category END,
+                             sop_confidence = CASE WHEN ? = 1 THEN ? ELSE sop_confidence END,
+                             sop_source = CASE WHEN ? = 1 THEN ? ELSE sop_source END,
+                             sop_reason = CASE WHEN ? = 1 THEN ? ELSE sop_reason END,
+                             doc_audit_json = CASE WHEN ? = 1 THEN ? ELSE doc_audit_json END,
+                             reviewed_at = CASE WHEN ? = 1 THEN ? ELSE reviewed_at END,
+                             review_note = CASE WHEN ? = 1 THEN ? ELSE review_note END
+                         WHERE batch_id = ? AND filename = ?`
+                    )
+                    .run(
+                        latVal !== undefined ? 1 : 0,
+                        latVal ?? null,
+                        lngVal !== undefined ? 1 : 0,
+                        lngVal ?? null,
+                        accVal !== undefined ? 1 : 0,
+                        accVal ?? null,
+                        photoCapturedAt !== undefined ? 1 : 0,
+                        photoCapturedAt || null,
+                        district !== undefined ? 1 : 0,
+                        district || null,
+                        village !== undefined ? 1 : 0,
+                        village || null,
+                        regency !== undefined ? 1 : 0,
+                        regency || null,
+                        province !== undefined ? 1 : 0,
+                        province || null,
+                        ocrText !== undefined ? 1 : 0,
+                        ocrText || null,
+                        validationSource !== undefined ? 1 : 0,
+                        validationSource || null,
+                        sopCategory !== undefined ? 1 : 0,
+                        sopCategory || null,
+                        confVal !== undefined ? 1 : 0,
+                        confVal ?? null,
+                        sopSource !== undefined ? 1 : 0,
+                        sopSource || null,
+                        sopReason !== undefined ? 1 : 0,
+                        sopReason || null,
+                        docAudit !== undefined ? 1 : 0,
+                        docAudit ? JSON.stringify(docAudit) : null,
+                        reviewedAt !== undefined ? 1 : 0,
+                        reviewedAt || null,
+                        reviewNote !== undefined ? 1 : 0,
+                        reviewNote ? String(reviewNote).trim() : null,
+                        batchId,
+                        filename
+                    );
+                this._setMeta('updatedAt', now);
+            });
+        }
+
+        const batch = this.getBatchById(batchId);
+        if (batch && Array.isArray(batch.photos)) {
+            const photo = batch.photos.find((p) => p.filename === filename);
+            if (photo) {
+                if (latVal !== undefined) photo.photoLat = latVal !== null ? latVal : undefined;
+                if (lngVal !== undefined) photo.photoLng = lngVal !== null ? lngVal : undefined;
+                if (accVal !== undefined) photo.photoAccuracyM = accVal !== null ? accVal : undefined;
+                if (photoCapturedAt !== undefined) photo.photoCapturedAt = photoCapturedAt || undefined;
+                if (district !== undefined) photo.district = district || undefined;
+                if (village !== undefined) photo.village = village || undefined;
+                if (regency !== undefined) photo.regency = regency || undefined;
+                if (province !== undefined) photo.province = province || undefined;
+                if (ocrText !== undefined) photo.ocrText = ocrText || undefined;
+                if (validationSource !== undefined) photo.validationSource = validationSource || undefined;
+                if (sopCategory !== undefined) photo.sopCategory = sopCategory || undefined;
+                if (confVal !== undefined) photo.sopConfidence = confVal !== null ? confVal : undefined;
+                if (sopSource !== undefined) photo.sopSource = sopSource || undefined;
+                if (sopReason !== undefined) photo.sopReason = sopReason || undefined;
+                if (docAudit !== undefined) photo.docAudit = docAudit || undefined;
+                if (reviewedAt !== undefined) photo.reviewedAt = reviewedAt || undefined;
+                if (reviewNote !== undefined) photo.reviewNote = reviewNote ? String(reviewNote).trim() : undefined;
+            }
+        }
+        this.state.updatedAt = now;
+        return true;
     }
 
     async reconcileWithDisk(options = {}) {
@@ -1653,6 +2052,252 @@ class StateStorage {
         return { clearedCount, logFilePath: this.logFilePath };
     }
 
+    async addSopTrainingSample({ categoryId, embedding, source = 'manual', sampleRef = '' }) {
+        if (!categoryId || !Array.isArray(embedding) || embedding.length === 0) return null;
+        const id = crypto.randomUUID();
+        const createdAt = new Date().toISOString();
+        const rounded = embedding.map((v) => Number(Number(v).toFixed(6)));
+        if (this.db) {
+            this._runTransaction(() => {
+                this.db
+                    .prepare(
+                        `INSERT INTO sop_training_samples (id, category_id, embedding_json, source, sample_ref, created_at)
+                         VALUES (?, ?, ?, ?, ?, ?)`
+                    )
+                    .run(id, categoryId, JSON.stringify(rounded), source, String(sampleRef || ''), createdAt);
+                this._setMeta('updatedAt', createdAt);
+            });
+        }
+        return { id, categoryId, source, sampleRef, createdAt };
+    }
+
+    getSopTrainingSamples() {
+        if (!this.db) return [];
+        const rows = this.db
+            .prepare('SELECT id, category_id, embedding_json, source, sample_ref, created_at FROM sop_training_samples')
+            .all();
+        const out = [];
+        for (const r of rows) {
+            try {
+                const embedding = JSON.parse(r.embedding_json);
+                if (Array.isArray(embedding) && embedding.length > 0) {
+                    out.push({
+                        id: r.id,
+                        categoryId: r.category_id,
+                        embedding,
+                        source: r.source || 'manual',
+                        sampleRef: r.sample_ref || '',
+                        createdAt: r.created_at || '',
+                    });
+                }
+            } catch {
+                // Ignore malformed sample row
+            }
+        }
+        return out;
+    }
+
+    getSopTrainingCounts() {
+        if (!this.db) return {};
+        const rows = this.db
+            .prepare('SELECT category_id, COUNT(*) AS cnt FROM sop_training_samples GROUP BY category_id')
+            .all();
+        const counts = {};
+        for (const r of rows) {
+            counts[r.category_id] = Number(r.cnt) || 0;
+        }
+        return counts;
+    }
+
+    async clearSopTrainingSamples() {
+        if (!this.db) return 0;
+        const row = this.db.prepare('SELECT COUNT(*) AS cnt FROM sop_training_samples').get();
+        const count = Number(row?.cnt) || 0;
+        this._runTransaction(() => {
+            this.db.exec('DELETE FROM sop_training_samples');
+            this._setMeta('updatedAt', new Date().toISOString());
+        });
+        return count;
+    }
+
+    getFactoryResetCounts() {
+        const batches = Array.isArray(this.state.batches) ? this.state.batches : [];
+        let photosCount = 0;
+        let validatedCount = 0;
+        let needsReviewCount = 0;
+        let rejectedCount = 0;
+        for (const b of batches) {
+            const list = Array.isArray(b.photos) ? b.photos : [];
+            photosCount += list.length;
+            for (const p of list) {
+                if (p.validationStatus === 'validated') validatedCount += 1;
+                else if (p.validationStatus === 'needs_review') needsReviewCount += 1;
+                else if (p.validationStatus === 'rejected') rejectedCount += 1;
+            }
+        }
+
+        let geocodeCacheCount = 0;
+        let trainedSamplesCount = 0;
+        let trainedCategoriesCount = 0;
+        if (this.db) {
+            try {
+                geocodeCacheCount = Number(this.db.prepare('SELECT COUNT(*) AS cnt FROM geocode_cache').get()?.cnt) || 0;
+            } catch {
+                geocodeCacheCount = 0;
+            }
+            try {
+                const counts = this.getSopTrainingCounts();
+                trainedCategoriesCount = Object.keys(counts).length;
+                trainedSamplesCount = Object.values(counts).reduce((sum, n) => sum + (Number(n) || 0), 0);
+            } catch {
+                trainedSamplesCount = 0;
+                trainedCategoriesCount = 0;
+            }
+        }
+
+        return {
+            batchesCount: batches.length,
+            photosCount,
+            validatedCount,
+            needsReviewCount,
+            rejectedCount,
+            retryCount: Array.isArray(this.state.retryQueue) ? this.state.retryQueue.length : 0,
+            hashesCount: Object.keys(this.state.hashes || {}).length,
+            processedMessagesCount: Object.keys(this.state.processedMessageIds || {}).length,
+            geocodeCacheCount,
+            trainedSamplesCount,
+            trainedCategoriesCount,
+        };
+    }
+
+    /**
+     * Reset all SQLite state, settings, groups, batches, photos, hashes, retries,
+     * and geocode cache back to factory defaults — strictly preserving `sop_training_samples`.
+     */
+    async factoryResetPreservingKnowledgeBase() {
+        await this.flush();
+
+        if (this.db) {
+            this._runTransaction(() => {
+                // Explicitly clear every user/runtime table EXCEPT sop_training_samples
+                this.db.exec('DELETE FROM photos');
+                this.db.exec('DELETE FROM batches');
+                this.db.exec('DELETE FROM hashes');
+                this.db.exec('DELETE FROM processed_messages');
+                this.db.exec('DELETE FROM albums');
+                this.db.exec('DELETE FROM retry_queue');
+                this.db.exec('DELETE FROM geocode_cache');
+                this.db.exec('DELETE FROM settings');
+                this.db.exec('DELETE FROM groups');
+                this.db.exec('DELETE FROM stats');
+                this.db.exec('DELETE FROM meta');
+            });
+        }
+
+        this.state = createEmptyState();
+        this._syncAllToDb();
+        if (this.db) {
+            this._setMeta('initialized_v3', '1');
+            try {
+                this.db.exec('VACUUM');
+            } catch {
+                // Non-fatal if SQLite busy
+            }
+        }
+
+        // Remove legacy JSON state backups so a fresh boot never re-migrates old state
+        const legacyFiles = [
+            this.legacyJsonPath,
+            this.backupFilePath,
+            `${this.legacyJsonPath}.migrated.bak`,
+        ];
+        for (const lf of legacyFiles) {
+            if (lf && fs.existsSync(lf)) {
+                await fsp.rm(lf, { force: true }).catch(() => {});
+            }
+        }
+
+        if (this.logger) {
+            this.logger.configure({
+                level: this.state.settings.logLevel,
+                retentionDays: this.state.settings.logRetentionDays,
+            });
+        }
+
+        const counts = this.getSopTrainingCounts();
+        const preservedSamplesCount = Object.values(counts).reduce((sum, n) => sum + (Number(n) || 0), 0);
+        return {
+            preservedSamplesCount,
+            preservedCategoriesCount: Object.keys(counts).length,
+        };
+    }
+
+    async updatePhotoSopLabel({
+        batchId,
+        filename,
+        sopCategory,
+        sopConfidence = 1,
+        sopSource = 'manual',
+        sopReason = 'Manually labeled by user',
+        newValidationStatus = null,
+        newFilePath = null,
+        clearRejectedFolder = false,
+    }) {
+        const now = new Date().toISOString();
+        if (this.db) {
+            this._runTransaction(() => {
+                this.db
+                    .prepare(
+                        `UPDATE photos
+                         SET sop_category = ?,
+                             sop_confidence = ?,
+                             sop_source = ?,
+                             sop_reason = ?,
+                             file_path = COALESCE(?, file_path),
+                             validation_status = COALESCE(?, validation_status),
+                             validated_folder = CASE WHEN ? = 1 THEN NULL ELSE validated_folder END,
+                             validated_file_path = CASE WHEN ? = 1 THEN NULL ELSE validated_file_path END,
+                             validation_error = CASE WHEN ? = 1 THEN NULL ELSE validation_error END
+                         WHERE batch_id = ? AND filename = ?`
+                    )
+                    .run(
+                        sopCategory || null,
+                        Number.isFinite(Number(sopConfidence)) ? Number(sopConfidence) : 1,
+                        sopSource || 'manual',
+                        sopReason || null,
+                        newFilePath || null,
+                        newValidationStatus || null,
+                        clearRejectedFolder ? 1 : 0,
+                        clearRejectedFolder ? 1 : 0,
+                        clearRejectedFolder ? 1 : 0,
+                        batchId,
+                        filename
+                    );
+                this._setMeta('updatedAt', now);
+            });
+        }
+
+        const batch = this.getBatchById(batchId);
+        if (batch && Array.isArray(batch.photos)) {
+            const photo = batch.photos.find((p) => p.filename === filename);
+            if (photo) {
+                photo.sopCategory = sopCategory || undefined;
+                photo.sopConfidence = Number.isFinite(Number(sopConfidence)) ? Number(sopConfidence) : 1;
+                photo.sopSource = sopSource || 'manual';
+                photo.sopReason = sopReason || undefined;
+                if (newFilePath) photo.filePath = newFilePath;
+                if (newValidationStatus) photo.validationStatus = newValidationStatus;
+                if (clearRejectedFolder) {
+                    delete photo.validatedFolder;
+                    delete photo.validatedFilePath;
+                    delete photo.validationError;
+                }
+            }
+        }
+        this.state.updatedAt = now;
+        return true;
+    }
+
     getDashboardStats(options = {}) {
         return queryDashboardStats(this.db, {
             ...options,
@@ -1661,6 +2306,33 @@ class StateStorage {
     }
 
     getSnapshot() {
+        // Group in-memory photos by validatedFolder in a single O(N) pass to avoid N+1 SQLite queries on every SSE broadcast
+        const photosByValidatedFolder = new Map();
+        for (const b of this.state.batches) {
+            for (const p of Array.isArray(b.photos) ? b.photos : []) {
+                if (p && p.validatedFolder) {
+                    if (!photosByValidatedFolder.has(p.validatedFolder)) {
+                        photosByValidatedFolder.set(p.validatedFolder, []);
+                    }
+                    photosByValidatedFolder.get(p.validatedFolder).push(p);
+                }
+            }
+        }
+
+        const validatedSummaries = this.getValidatedFolderSummaries().map((vf) => {
+            if (vf.status !== 'validated') return vf;
+            const folderPhotos = photosByValidatedFolder.get(vf.folderName) || [];
+            const checklist = computeFolderSopChecklist(folderPhotos);
+            return {
+                ...vf,
+                sopCompletedRequired: checklist.completedRequired,
+                sopTotalRequired: checklist.totalRequiredCategories,
+                sopCompletedPhotos: checklist.completedRequiredPhotos,
+                sopTotalRequiredPhotos: checklist.totalRequiredPhotos,
+                sopDocWarningsCount: checklist.docAuditWarnings.length,
+            };
+        });
+
         return {
             settings: this.getSettings(),
             batches: this.state.batches.map((b) => {
@@ -1669,6 +2341,8 @@ class StateStorage {
                 const driveUrlCount = photos.filter((p) => Boolean(p.driveUrl)).length;
                 const validatedCount = photos.filter((p) => p.validationStatus === 'validated').length;
                 const needsReviewCount = photos.filter((p) => p.validationStatus === 'needs_review').length;
+                const rejectedCount = photos.filter((p) => p.validationStatus === 'rejected').length;
+                const checklist = computeFolderSopChecklist(photos);
                 return {
                     batchId: b.batchId,
                     folderName: b.folderName,
@@ -1681,12 +2355,18 @@ class StateStorage {
                     driveUrlCount,
                     validatedCount,
                     needsReviewCount,
+                    rejectedCount,
+                    sopCompletedRequired: checklist.completedRequired,
+                    sopTotalRequired: checklist.totalRequiredCategories,
+                    sopCompletedPhotos: checklist.completedRequiredPhotos,
+                    sopTotalRequiredPhotos: checklist.totalRequiredPhotos,
+                    sopDocWarningsCount: checklist.docAuditWarnings.length,
                     firstTimestamp: b.firstTimestamp,
                     lastTimestamp: b.lastTimestamp,
                     status: b.status,
                 };
             }),
-            validatedFolders: this.getValidatedFolderSummaries(),
+            validatedFolders: validatedSummaries,
             retryQueue: this.state.retryQueue,
             logs: this.state.logs.slice(-200),
             stats: {
@@ -1705,4 +2385,5 @@ module.exports = {
     DEFAULT_MEDIA_FILTERS,
     DEFAULT_GOOGLE_SHEETS_SETTINGS,
     DEFAULT_VALIDATION_SETTINGS,
+    DEFAULT_SOP_FILTER_SETTINGS,
 };

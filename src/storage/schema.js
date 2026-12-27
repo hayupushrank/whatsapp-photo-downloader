@@ -160,6 +160,17 @@ function initializeSchema(db) {
             provider TEXT NOT NULL DEFAULT '',
             cached_at TEXT NOT NULL DEFAULT ''
         );
+
+        CREATE TABLE IF NOT EXISTS sop_training_samples (
+            id TEXT PRIMARY KEY,
+            category_id TEXT NOT NULL,
+            embedding_json TEXT NOT NULL,
+            source TEXT NOT NULL DEFAULT 'manual',
+            sample_ref TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_sop_training_cat ON sop_training_samples(category_id);
     `);
 
     // Idempotent ALTER TABLE upgrades for pre-validation wa_foto.db files
@@ -183,6 +194,13 @@ function initializeSchema(db) {
         ['validation_source', 'TEXT'],
         ['validation_error', 'TEXT'],
         ['ocr_text', 'TEXT'],
+        ['sop_category', 'TEXT'],
+        ['sop_confidence', 'REAL'],
+        ['sop_source', 'TEXT'],
+        ['sop_reason', 'TEXT'],
+        ['doc_audit_json', 'TEXT'],
+        ['reviewed_at', 'TEXT'],
+        ['review_note', 'TEXT'],
     ];
     for (const [col, def] of optionalColumns) {
         if (!existingCols.has(col)) {
