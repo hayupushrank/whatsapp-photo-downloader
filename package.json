@@ -1,6 +1,6 @@
 {
     "name": "whatsapp-photo-downloader",
-    "version": "0.2.0-beta.1",
+    "version": "0.2.0-beta.2",
     "description": "Local-first & Docker-ready WhatsApp Web photo collector, OCR/map location validator, and Google Drive/Sheets exporter",
     "license": "MIT",
     "repository": {
@@ -21,6 +21,8 @@
         "install:browser": "npx playwright install chromium",
         "package:win": "node scripts/package-win.js",
         "package:unix": "node scripts/package-unix.js",
+        "samples:extract": "node scripts/extract-pdf-samples.js",
+        "sop:export-seed": "node scripts/packaging/export-sop-seed.js",
         "test": "node --test test/*.test.js"
     },
     "engines": {

@@ -13,13 +13,16 @@ whatsapp-photo-downloader/
 ├── .env.example                        # Sample Docker environment variables
 ├── .github/workflows/
 │   └── docker-publish.yml              # Automated multi-arch GHCR Docker publish workflow
+├── seed/
+│   └── sop_training_samples.json       # Bundled privacy-safe 15-category CLIP prototype seed (44 vectors)
 ├── scripts/
 │   ├── dev-server.js                   # Fast debounced mtime+size auto-restarting dev server
+│   ├── extract-pdf-samples.js          # Lossless PDF SOP example extractor (37 images) & idempotent CLIP trainer
 │   ├── package-win.js                  # Zero-install Windows Setup.exe & Portable ZIP builder
 │   ├── package-unix.js                 # Clean macOS & Linux tarball release builder
 │   ├── packaging/
 │   │   ├── generate-icon.js            # Zero-dependency multi-res PNG-in-ICO icon generator
-│   │   ├── export-sop-seed.js          # Privacy-safe sop_training_samples seed exporter
+│   │   ├── export-sop-seed.js          # Privacy-safe sop_training_samples seed exporter (CLI + packaging hook)
 │   │   ├── Launcher.cs                 # Native Windows GUI launcher (Splash + Chromium setup + System Tray)
 │   │   └── Installer.cs                # Native no-Admin Windows Setup Wizard (embedded payload.zip)
 │   ├── docker-build-multiarch.sh       # Linux/macOS Docker Buildx helper
@@ -68,6 +71,7 @@ whatsapp-photo-downloader/
 │   │   ├── errors.js                   # Typed AppError hierarchy, Playwright ANSI/Call-log cleanup & retry classifier
 │   │   ├── logger.js                   # Zero-dependency buffered rotating logger (txt.log + daily .jsonl + redaction)
 │   │   ├── pathSafety.js               # Path-traversal containment, dangerous-root guard & allowed image extensions
+│   │   ├── thumbnailCache.js           # LRU resized JPEG thumbnail cache (?thumb=1 + strong ETag/304 via sharp)
 │   │   └── osDialogs.js                # Native Explorer/Notepad/FolderPicker & FS directory listing
 │   └── whatsapp/
 │       ├── selectors.js                # WhatsApp Web DOM selectors
@@ -105,7 +109,7 @@ whatsapp-photo-downloader/
 │           ├── dashboard/              # Lazy-loaded Analytics Dashboard + WorkflowPipelineBar + Leaflet GPS Map
 │           ├── inspector/              # Lazy-loaded Zero-Scroll Photo Inspector, Canvas, MiniGpsMap & Local Tester
 │           └── settings/               # Lazy-loaded 5-tab SettingsPage (Groups, Naming, Validation, SOP AI, System & Danger Zone)
-├── test/                               # Node built-in test runner suites (35 tests across 11 suites)
+├── test/                               # Node built-in test runner suites (42 tests across 12 suites)
 │   ├── helpers.js
 │   ├── batcher.test.js
 │   ├── storage.test.js
@@ -117,7 +121,8 @@ whatsapp-photo-downloader/
 │   ├── logging.test.js
 │   ├── sop.test.js
 │   ├── inspector.test.js
-│   └── factoryReset.test.js
+│   ├── factoryReset.test.js
+│   └── performance-and-errors.test.js
 └── docs/                               # Architecture, API reference, Docker & Google Sheets guides
 ```
 
@@ -141,26 +146,27 @@ flowchart LR
 
 ---
 
-## Photo Validation Pipeline
+## Photo Validation Pipeline (Strict 5-Tier Location Priority)
 
 ```mermaid
 flowchart TD
-    SRC["Downloaded Photo on Disk"] --> OCR1["Local OCR: Bottom 40% Crop (tesseract.js)"]
-    OCR1 -->|No GPS/Address| OCR2["Local OCR: Top 30% Crop"]
-    OCR2 -->|No GPS/Address| OCR3["Local OCR: Full-Image Fallback"]
-    OCR3 -->|Still empty & Gemini key set| GEM["Optional Gemini Vision Fallback"]
-    OCR1 -->|Found GPS| CACHE["Check SQLite geocode_cache (4-decimal grid ~11m)"]
-    OCR2 -->|Found GPS| CACHE
-    OCR3 -->|Found GPS| CACHE
-    GEM -->|Found GPS| CACHE
-    CACHE -->|Miss| GEO["Reverse Geocode: Google Maps OR Nominatim + BigDataCloud"]
-    GEO --> SAVEGEO["Save to SQLite geocode_cache"]
-    CACHE -->|Hit| RESOLVE["Render KDKMP_District_Village"]
-    SAVEGEO --> RESOLVE
-    OCR1 -->|Printed Address Only| RESOLVE
-    RESOLVE -->|Resolved| COPY["Copy to validated/KDKMP_District_Village/ (village-scope snap) + Write manifest.json"]
-    RESOLVE -->|Timestamp Present, Location Unreadable| REVIEW["Copy to validated/_needs_review/ for Manual Assignment"]
-    SRC -->|No Timestamp Watermark| REJECT["Move to rejected/<batchFolder>/ + Exclude from Sheets"]
+    SRC["Downloaded Photo (#01 Kopdes Front First per Batch)"] --> OCR["Multi-Worker OCR Pool (Reuses Persisted OCR or Bottom/Top/Full Scan + Optional Gemini)"]
+    OCR --> T1{"Tier 1: WhatsApp Caption Location?"}
+    T1 -->|Yes| RES["Resolve Village Scope + Fill Missing District via GPS/Forward Geocode"]
+    T1 -->|No| T2{"Tier 2: Watermark Printed Address?"}
+    T2 -->|Yes| RES
+    T2 -->|No| T3{"Tier 3: Watermark GPS?"}
+    T3 -->|Yes| GEO["Reverse Geocode (Split-Minus + Ocean Guard + Indonesian -Lat Flip + SQLite Cache)"]
+    GEO --> RES
+    T3 -->|No| T4A{"Tier 4a: Kopdes Front Wall Sign?"}
+    T4A -->|Yes| FWD["Forward Geocode Kopdes Sign + Seed Batch Ref"]
+    FWD --> RES
+    T4A -->|No| T4B{"Tier 4b: Same-Batch #01 Reference?"}
+    T4B -->|Yes| RES
+    T4B -->|No| TS{"Has Timestamp Watermark?"}
+    TS -->|Yes| REVIEW["Copy to validated/_needs_review/"]
+    TS -->|No| REJECT["Move to rejected/<batchFolder>/"]
+    RES --> COPY["Copy & Auto-Rename to validated/KDKMP_District_Village/ (+no-watermark if unwatermarked trusted tier) + manifest.json"]
 ```
 
 ---

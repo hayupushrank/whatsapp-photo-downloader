@@ -62,7 +62,7 @@ Every HTTP response includes an `X-Request-Id` correlation header. Unhandled rou
 | `POST` | `/api/batches/sync` | Reconcile SQLite batches, photos, `validated/` copies, and `retry_queue` with disk (returns `removedBatches`, `removedPhotos`, `removedRetries`, `resetValidatedPhotos`, `skippedUnmounted`). |
 | `GET` | `/api/batches/:batchId` | Return full batch detail including `photos[]`. |
 | `DELETE` | `/api/batches/:batchId` | Remove batch from SQLite and clear matching stale retries. Query/body `deleteFiles=true` (default) also deletes the folder on disk; `false` keeps files on disk. |
-| `GET` | `/api/batches/:batchId/photos/:filename` | Stream an image file safely (blocks traversal & non-image extensions; sets `Cache-Control: private, max-age=3600`). |
+| `GET` | `/api/batches/:batchId/photos/:filename` | Stream an image file safely (blocks traversal & non-image extensions; sets `Cache-Control: private, max-age=3600`). Pass `?thumb=1` (and optional `&w=320`) for a cached resized JPEG thumbnail with strong `ETag` / `304 Not Modified`. |
 | `POST` | `/api/open-folder` | Open the root sync folder or a specific batch subfolder (`{ "batchId", "folderName" }`) in the OS file explorer (in Docker, returns `{ ok: true, inDocker: true, path, message }` safely). |
 
 ---
@@ -75,7 +75,7 @@ Every HTTP response includes an `X-Request-Id` correlation header. Unhandled rou
 | `POST` | `/api/validation/stop` | Cancel active validation after the current photo finishes. |
 | `GET` | `/api/validation/folders` | List validated folder summaries (`KDKMP_*` and `_needs_review`) and `validatedRoot` path. |
 | `GET` | `/api/validation/folders/:folderName` | Return detailed validated photo entries for a validated folder. |
-| `GET` | `/api/validation/folders/:folderName/photos/:filename` | Stream a validated photo image safely (`Cache-Control: private, max-age=300`). |
+| `GET` | `/api/validation/folders/:folderName/photos/:filename` | Stream a validated or rejected (`_rejected`) photo image safely (`Cache-Control: private, max-age=300`). Supports `?thumb=1` (& optional `&w=320`) cached resized thumbnails with strong `ETag` / `304 Not Modified`. |
 | `POST` | `/api/validation/manual` | Manually assign location (`{ "batchId", "filename", "district", "village", "lat", "lng" }`), move photo to `validated/KDKMP_*`, and rewrite affected `manifest.json` files. |
 | `POST` | `/api/validation/open-folder` | Open `validated/` root or a specific subfolder (`{ "folderName" }`) in OS file explorer (returns host-path notice in Docker). |
 
@@ -88,7 +88,7 @@ Every HTTP response includes an `X-Request-Id` correlation header. Unhandled rou
 | `GET` | `/api/sop/spec` | Return the 15-category / 34-photo SOP specification (`categories`, `nonSopCategoryId`, `defaultInstruction`), trained sample counts, and local CLIP model status. |
 | `GET` | `/api/sop/checklist` | Compute 15-item / 34-photo completeness checklists (`completedRequiredPhotos`, `totalRequiredPhotos`, `photoCompletenessPct`, `missingCategories`, `docAuditWarnings`) for batches and validated folders. |
 | `POST` | `/api/sop/label` | Assign or override a photo's SOP category (`{ "batchId", "filename", "categoryId", "trainModel": true }`), rescue rejected photos when labeled as SOP, auto-rename already-validated copies in `validated/`, and retrain the local CLIP prototype head. |
-| `POST` | `/api/sop/train-folder` | Batch-import labeled sample photos from `<folderPath>/01..15/*.jpg` (or `non_sop/`) to train the local CLIP classifier. |
+| `POST` | `/api/sop/train-folder` | Batch-import labeled sample photos from either subfolder layout (`<folderPath>/01..15/*.jpg` or `non_sop/`) OR flat prefixed files (`<folderPath>/01_Lokasi_Kopdes_01.jpg`..`15_*.jpg`, honoring optional `manifest.json` `trainEligible: false` exclusions and SHA-256 deduplication). |
 | `POST` | `/api/sop/model/warmup` | Pre-load the local ONNX CLIP model into memory and build zero-shot + trained prototypes. |
 | `DELETE` | `/api/sop/training-samples` | Clear all learned `sop_training_samples` rows from SQLite and reset the local classifier back to zero-shot defaults. |
 
@@ -101,8 +101,8 @@ Every HTTP response includes an `X-Request-Id` correlation header. Unhandled rou
 | `GET` | `/api/inspector/photos` | Filterable photo inspection queue with live status badge counts (`all`, `pending`, `validated`, `needs_review`, `rejected`, `doc_warnings`, `unreviewed`). Query params: `status`, `group`, `sopCategory`, `search`, `limit`, `offset`. |
 | `POST` | `/api/inspector/photos/reanalyze` | Re-run OCR + reverse geocode + SOP classification on a single photo (`{ "batchId", "filename" }`) without moving files on disk. |
 | `POST` | `/api/inspector/photos/decision` | Apply an inspection decision (`action: "approve" \| "reject" \| "needs_review"`) with optional District/Village, GPS, SOP category, Document 1 compliance override, review note, and `trainModel`. Automatically copies/renames in `validated/` or moves to `rejected/` and updates `manifest.json`. |
-| `POST` | `/api/inspector/photos/bulk` | Bulk approve, reject, or mark `needs_review` across multiple `{ batchId, filename }` items. |
-| `POST` | `/api/inspector/test-local` | Pure in-memory dry-run (`{ "imageBase64", "filename" }`, up to `15 MB`) returning predicted verdict, watermark OCR, geocoded folder, SOP category, and Document 1 audit without mutating SQLite or disk. |
+| `POST` | `/api/inspector/photos/bulk` | Bulk action (`approve` \| `reject` \| `needs_review` \| `revalidate` \| `reclassify`) across `{ batchId, filename }` items. When `action: "reclassify"` and `reclassifyPending: true`, re-runs SOP classification across all Pending photos in place (parallel 3× concurrency) without moving files. |
+| `POST` | `/api/inspector/test-local` | Pure in-memory dry-run (`{ "imageBase64", "filename" }`, up to `10 MB`) returning predicted verdict, watermark OCR, geocoded folder, SOP category, and Document 1 audit without mutating SQLite or disk. |
 
 ---
 

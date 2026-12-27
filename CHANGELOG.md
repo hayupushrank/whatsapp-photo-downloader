@@ -8,19 +8,40 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+---
+
+## [0.2.0-beta.2] - 2026-12-27
+
 ### Added
-- **Bilingual `ID | EN` Top Bar Switcher & Zero-Dependency i18n Engine**:
-  - Added typed translation tables & context (`client/src/i18n/translations.ts`, `client/src/i18n/I18nContext.tsx`) defaulting to **Bahasa Indonesia (`ID`)** with instant live `ID | EN` switching persisted in `localStorage`.
-  - Localized Top Bar, Sidebar navigation, Dashboard & Workflow Pipeline, Downloads/Batches, Photo Inspector (including 15-item SOP display labels), Validated Villages, Full-Screen Terminal Log, and Settings without changing disk/folder naming templates.
-- **Interactive 9-Step Spotlight Product Tour**:
-  - Added zero-dependency SVG cutout spotlight & viewport-clamped coach-mark tour (`client/src/components/SpotlightTour.tsx`) with inline `ID | EN` language selection on Welcome, keyboard navigation (`←`/`→`/`Enter`/`Esc`), automatic page switching across views, first-visit auto-launch (`wa-drive-batcher-tour-v1-done`), and one-click replay from Help.
-- **Top Bar Help (`?`) Menu & 3-Tab Reference Dialog**:
-  - Added `client/src/components/HelpDialog.tsx` and Top Bar `?` dropdown with **Start Product Tour**, **5-Step Workflow Cheat Sheet**, **Keyboard Shortcuts**, and **15-Item / 34-Photo SOP Quick Reference** table.
+- **Pre-Trained 15-Category SOP Knowledge Seed (`seed/sop_training_samples.json`) & PDF Sample Extractor**:
+  - Added pure-Node lossless PDF example extractor (`scripts/extract-pdf-samples.js`, `npm run samples:extract`) that reads page content-stream `(x, y)` coordinates to extract all 37 official SOP example photos (34 required `#01`–`#14` + 3 optional `#15` 3-ply strips) from `DOKUMENTASI_POD_KDMP.pdf` into local gitignored `samples/` + `manifest.json`, with idempotent `--train` CLIP bootstrapping.
+  - Exported privacy-safe 15-category trained CLIP prototype seed (`seed/sop_training_samples.json`, 44 numeric embeddings, zero PII) via `npm run sop:export-seed` (`scripts/packaging/export-sop-seed.js`) and wired it into fresh clones, `Dockerfile`, and Windows/Unix installers.
+  - Extended `SopPhotoClassifier.trainFromDirectory()` to support both subfolder (`<dir>/01..15/*.jpg`) and flat prefixed layouts (`<dir>/01_*.jpg`..`15_*.jpg`) with `manifest.json` exclusion & SHA-256 deduplication.
+- **Strict 5-Tier Validation Location Priority Waterfall**:
+  - Implemented strict location resolution priority in `src/controller/photoAnalysisPipeline.js` & `src/controller/validationRunner.js`: **(1) WhatsApp Caption** → **(2) Watermark Printed Address** → **(3) GPS Reverse Geocode** → **(4a) Kopdes Front Wall Sign** (`KOPERASI MERAH PUTIH / DESA ...`) + **(4b) Same-Batch `#01` Reference Inheritance** → **(5) `_needs_review`**.
+  - Sorts `#01_lokasi_kopdes` photos first per batch so earlier sibling photos inherit the Kopdes Front reference; photos resolved via trusted Tier 1 Caption or Tier 4 Kopdes sign/reference without a camera timestamp watermark are validated cleanly with a `+no-watermark` tag instead of being rejected.
+- **One-Click Bulk `Re-Classify SOP` (`POST /api/inspector/photos/bulk`)**:
+  - Added `action: "reclassify"` + `reclassifyPending: true` to re-run SOP classification across all Pending photos in place, paired with a bilingual **Klasifikasi Ulang SOP / Re-Classify SOP** toolbar button in Photo Inspector.
+- **Bilingual `ID | EN` Top Bar Switcher, Help (`?`) Dialog & Interactive 9-Step Spotlight Product Tour**:
+  - Added zero-dependency bilingual i18n (`client/src/i18n/`, defaulting to **Bahasa Indonesia (`ID`)**), 3-tab Help dialog (`HelpDialog.tsx`), and 9-step interactive SVG spotlight product tour (`SpotlightTour.tsx`) with first-visit auto-launch and Help replay.
+- **Deep Performance Upgrades**:
+  - Added `ThumbnailCache` (`src/utils/thumbnailCache.js`, `sharp`-backed LRU resized `?thumb=1` JPEG thumbnails with strong `ETag` + `304 Not Modified`) across batch, validated, and Inspector grids.
+  - Upgraded `LocalOcrEngine` to a lazy **multi-worker OCR pool** (`poolSize = 2–3`), eliminated redundant OCR passes (`fullImageScanned` tracking + persisted OCR reuse during bulk Re-Classify & auto-validation), and added bounded parallel batch execution (`3×` for bulk Re-Classify, `2×` OCR/geocode pipelining for Validation with deterministic sequential village snapping).
+  - Added 5 new SQLite indexes (`photos.group_name`, `photos.sop_category`, `photos.timestamp`, `photos.reviewed_at`, `batches.group_name`), pushed `queryInspectorPhotos()` filtering & counts into SQL (removing the silent 500-item bulk truncation), added direct O(1) `getRejectedPhotoByFilename()`, throttled SSE `broadcastState()` (150 ms trailing), switched `diskReconciler.js` to async `fsp.access()` on a 15s idle interval, removed duplicate boot `/api/status` fetches, and decoupled Dashboard refetches from unrelated `updatedAt` ticks.
+- **Expanded Tests**: Added `test/performance-and-errors.test.js` and expanded `validation.test.js`, `sop.test.js`, and `inspector.test.js` (**42 passing tests** across 12 suites).
+
+### Changed
+- **Unified HTTP Error Handling, Timeouts & Logging**:
+  - Wired `asyncHandler` and typed `AppError` subclasses (`ValidationError`, `NotFoundError`, `AuthError`) across all 9 HTTP route modules (`src/http/routes/*.js`), guaranteeing uniform `{ ok: false, error, code, requestId }` JSON envelopes, automatic `cleanErrorMessage()` scrubbing, and zero unhandled Express 4 async rejections.
+  - Added `AbortSignal.timeout()` guards on Gemini Vision (`30s`), Nominatim / Google Maps / BigDataCloud geocoders (`12s`), Google Apps Script export (`25s`), and frontend `apiRequest` (`30s` default / `5m` long operations + `401` session-expiry redirect).
+  - Replaced silent `catch {}` blocks in `StateStorage.seedSopTrainingSamplesIfEmpty()`, `export-sop-seed.js`, `photoAnalysisPipeline.js`, `WatcherController.js` disk sync, and `logger.js` disk flush with structured warnings, and added explicit `{ module }` log tags + level-matched console streams.
+- **Codebase Deduplication & Dead-Code Cleanup**:
+  - Extracted shared `findBatchKopdesReference()` (`photoAnalysisPipeline.js`) and `writeBufferToRejectedFolder()` (`photoValidator.js`), consolidated numeric coercion via `toFiniteOrNull()` (`StateStorage.js`), removed redundant aliases (`isSubPath`, `normalizeForCompare`) and dead frontend API wrappers (`manualValidatePhoto`, `labelPhotoSop`).
 
 ### Fixed
-- **Resilient Lazy-Chunk Recovery & Asset 404 Hardening**:
-  - Updated `src/http/createApp.js` to send `Cache-Control: no-store` on `index.html` and return HTTP `404` for missing `/assets/*` files instead of `200` HTML.
-  - Added loop-guarded `lazyWithRetry()` (`client/src/utils/lazyWithRetry.ts`), `vite:preloadError` handling, and `sessionStorage` active-tab restore so open tabs seamlessly recover after an app rebuild or upgrade without showing an error screen.
+- **`#01 Kopdes Front` CLIP Mislabeling**: Replaced linear zero-shot/few-shot blending in `TrainablePrototypeHead` with modality-calibrated Tip-Adapter exponential kernel fusion (`exp(-16 * (1 - sim))`), added `#08` form footer OCR shortcuts (`SHEET MADE BY`, `APPROVED BY`, `EKSPEDISI / LOGISTICS`) checked before `#01`, added `#01` wall-signage OCR + Stage 2B full-image OCR check, and sharpened `#01` vs `#12` CLIP prompts.
+- **`KDKMP_LAUTSULAWESI_UNKNOWN` Geocoding Failure**: Added OCR split-minus latitude recovery (`E-\n4.290032` → `-4.290032`), water-body/ocean name rejection (`isWaterBodyName()`, including poisoned `geocode_cache` bypass), Indonesian southern-hemisphere `-lat` sign-flip recovery, caption location forward-geocoding, and strict no-`UNKNOWN` folder guard (`_needs_review`).
+- **Resilient Lazy-Chunk Recovery & Asset 404 Hardening**: Added `Cache-Control: no-store` on `index.html`, strict `404` on missing `/assets/*`, and loop-guarded `lazyWithRetry()` (`client/src/utils/lazyWithRetry.ts`) so open browser tabs seamlessly recover after upgrades.
 
 ---
 
