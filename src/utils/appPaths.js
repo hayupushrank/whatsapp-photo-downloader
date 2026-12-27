@@ -123,6 +123,39 @@ function resolveTessdataDir({ dataDir = null, env = process.env, existsFn = fs.e
 }
 
 /**
+ * Resolve local ONNX / CLIP vision model cache directory:
+ * 1. Explicit WA_MODELS_DIR env var
+ * 2. Pre-baked /opt/models if it exists (Docker)
+ * 3. <dataDir>/models (portable or AppData)
+ */
+function resolveModelsDir({ dataDir = null, env = process.env, existsFn = fs.existsSync } = {}) {
+    const explicit = String(env.WA_MODELS_DIR || '').trim();
+    if (explicit) return path.resolve(explicit);
+
+    const prebaked = '/opt/models';
+    try {
+        if (existsFn(prebaked)) {
+            return prebaked;
+        }
+    } catch {
+        // Ignore filesystem errors on Windows
+    }
+
+    const resolvedDataDir = dataDir ? path.resolve(dataDir) : path.join(resolveAppDataRoot({ env }).rootDir, 'data');
+    return path.join(resolvedDataDir, 'models');
+}
+
+/**
+ * Resolve the application installation root (where server.js, client/dist, and seed/ live).
+ * Honors WA_APP_ROOT when set (e.g. from the native Windows launcher), otherwise walks up from src/utils/.
+ */
+function resolveAppInstallDir(env = process.env) {
+    const explicit = String(env.WA_APP_ROOT || '').trim();
+    if (explicit) return path.resolve(explicit);
+    return path.resolve(__dirname, '..', '..');
+}
+
+/**
  * Compute all runtime paths consistently across storage, watcher, OCR, and WhatsApp profile.
  */
 function getDefaultPaths(options = {}) {
@@ -142,6 +175,7 @@ function getDefaultPaths(options = {}) {
         : path.join(rootDir, 'output_batches');
 
     const tessdataDir = resolveTessdataDir({ dataDir, env, existsFn: options.existsFn });
+    const modelsDir = resolveModelsDir({ dataDir, env, existsFn: options.existsFn });
 
     return {
         mode,
@@ -152,6 +186,7 @@ function getDefaultPaths(options = {}) {
         profileDir,
         outputDir,
         tessdataDir,
+        modelsDir,
     };
 }
 
@@ -161,6 +196,8 @@ module.exports = {
     resolveBindHost,
     getOsAppDataDir,
     resolveAppDataRoot,
+    resolveAppInstallDir,
     resolveTessdataDir,
+    resolveModelsDir,
     getDefaultPaths,
 };

@@ -1,7 +1,14 @@
 const fs = require('fs');
 const path = require('path');
 const fsp = require('fs/promises');
-const { chromium } = require('playwright');
+
+let cachedPlaywrightChromium = null;
+function getPlaywrightChromium() {
+    if (!cachedPlaywrightChromium) {
+        ({ chromium: cachedPlaywrightChromium } = require('playwright'));
+    }
+    return cachedPlaywrightChromium;
+}
 
 const { SELECTORS } = require('./selectors');
 const { getDefaultPaths, isHeadlessMode, isRunningInDocker } = require('../utils/appPaths');
@@ -58,21 +65,28 @@ class WhatsAppExtractor {
                 ? hasBundledChromiumFn
                 : () => {
                       try {
-                          const exe = chromium.executablePath();
+                          const exe = getPlaywrightChromium().executablePath();
                           return Boolean(exe && fs.existsSync(exe));
                       } catch {
                           return false;
                       }
                   };
         this.context = null;
+        this.appPage = null;
         this.page = null;
         this.currentGroupName = null;
         this._activeProfileDir = this.profileDir;
         this._launchAborted = false;
+        this._closingContextProgrammatically = false;
+        this._onBrowserClosed = null;
     }
 
     isOpen() {
         return Boolean(this.context && this.page && !this.page.isClosed());
+    }
+
+    isAppTabOpen() {
+        return Boolean(this.context && this.appPage && !this.appPage.isClosed());
     }
 
     abortActiveLaunch() {
@@ -140,7 +154,7 @@ class WhatsAppExtractor {
     }
 
     async resetProfile() {
-        await this.close();
+        await this.close({ closeContext: true });
         const dirs = [
             this.profileDir,
             this._getIsolatedProfileDir(null),
@@ -159,8 +173,10 @@ class WhatsAppExtractor {
         return { ok: true, removed };
     }
 
-    async launch(options = {}) {
-        if (this.isOpen()) return { launched: true, reused: true };
+    async ensureBrowserContext(options = {}) {
+        if (this.context) {
+            return { launched: true, reused: true };
+        }
 
         const shouldInterrupt =
             typeof options === 'function'
@@ -196,7 +212,7 @@ class WhatsAppExtractor {
         const baseOptions = {
             headless: this.headless,
             acceptDownloads: true,
-            viewport: { width: 1280, height: 860 },
+            viewport: null,
             timeout: this.launchTimeoutMs,
             userAgent: this.headless ? DESKTOP_CHROME_UA : undefined,
             args: launchArgs,
@@ -224,17 +240,30 @@ class WhatsAppExtractor {
 
             try {
                 const opts = ch ? { ...baseOptions, channel: ch } : baseOptions;
-                const ctx = await chromium.launchPersistentContext(targetProfileDir, opts);
+                const ctx = await getPlaywrightChromium().launchPersistentContext(targetProfileDir, opts);
 
-                // If Stop was clicked while the browser was starting, close it immediately!
                 if (isInterrupted()) {
-                    await ctx.close().catch(() => { });
+                    await ctx.close().catch(() => {});
                     this.log('info', `Aborted ${label} immediately after launch because Stop was requested.`);
                     return { launched: false, aborted: true };
                 }
 
                 this.context = ctx;
                 this._activeProfileDir = targetProfileDir;
+                if (typeof ctx.on === 'function') {
+                    ctx.on('close', () => {
+                        const wasProgrammatic = this._closingContextProgrammatically;
+                        this.context = null;
+                        this.appPage = null;
+                        this.page = null;
+                        this.currentGroupName = null;
+                        if (!wasProgrammatic && typeof this._onBrowserClosed === 'function') {
+                            const cb = this._onBrowserClosed;
+                            this._onBrowserClosed = null;
+                            cb();
+                        }
+                    });
+                }
                 this.log('info', `Launched ${label} (${modeLabel}) using ${targetProfileDir}.`);
                 lastErr = null;
                 break;
@@ -246,7 +275,7 @@ class WhatsAppExtractor {
         }
 
         if (isInterrupted()) {
-            await this.close();
+            await this.close({ closeContext: !this.appPage });
             return { launched: false, aborted: true };
         }
 
@@ -254,15 +283,74 @@ class WhatsAppExtractor {
             throw lastErr || new Error('Failed to launch any Chromium browser.');
         }
 
+        return { launched: true, reused: false };
+    }
+
+    /**
+     * Open the WA Drive Batcher web app in Tab 1 of Playwright Chromium (`Start-App.bat` flow).
+     * Tab 2 will be opened inside the same browser window when the user clicks "Start Watcher".
+     */
+    async openAppTab(appUrl, { browserChannel, onBrowserClosed = null } = {}) {
+        this._onBrowserClosed = typeof onBrowserClosed === 'function' ? onBrowserClosed : null;
+        const ctxRes = await this.ensureBrowserContext({ browserChannel });
+        if (!ctxRes.launched || !this.context) {
+            return { opened: false };
+        }
+
+        const existingPages = this.context.pages();
+        const reusable =
+            this.appPage && !this.appPage.isClosed()
+                ? this.appPage
+                : existingPages.find((p) => p !== this.page && !p.isClosed()) || null;
+
+        this.appPage = reusable || (await this.context.newPage());
+        if (!this.appPage.url().startsWith(appUrl)) {
+            await this.appPage.goto(appUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        }
+        if (typeof this.appPage.bringToFront === 'function') {
+            await this.appPage.bringToFront().catch(() => {});
+        }
+        this.log('info', `Opened WA Drive Batcher App in Playwright Tab 1 (${appUrl}).`);
+        return { opened: true, url: appUrl };
+    }
+
+    async launch(options = {}) {
+        if (this.isOpen()) return { launched: true, reused: true };
+
+        const shouldInterrupt =
+            typeof options === 'function'
+                ? options
+                : typeof options?.shouldInterrupt === 'function'
+                    ? options.shouldInterrupt
+                    : null;
+        const isInterrupted = () => Boolean(this._launchAborted || (shouldInterrupt && shouldInterrupt()));
+
+        const ctxRes = await this.ensureBrowserContext(options);
+        if (!ctxRes.launched || !this.context || isInterrupted()) {
+            return { launched: false, aborted: true };
+        }
+
+        // Keep Tab 1 (App UI) untouched when running in 2-tab mode; open WhatsApp Web in Tab 2!
+        const hasAppTab = Boolean(this.appPage && !this.appPage.isClosed());
         const pages = this.context.pages();
-        this.page = pages.length > 0 ? pages[0] : await this.context.newPage();
+        const existingWaPage = pages.find(
+            (p) => p !== this.appPage && !p.isClosed() && p.url().startsWith('https://web.whatsapp.com')
+        );
+        if (existingWaPage) {
+            this.page = existingWaPage;
+        } else if (hasAppTab) {
+            const extraNonApp = pages.find((p) => p !== this.appPage && !p.isClosed());
+            this.page = extraNonApp || (await this.context.newPage());
+        } else {
+            this.page = pages.length > 0 ? pages[0] : await this.context.newPage();
+        }
 
         if (!this.page.url().startsWith('https://web.whatsapp.com')) {
             if (isInterrupted()) {
                 await this.close();
                 return { launched: false, aborted: true };
             }
-            this.log('info', 'Navigating to https://web.whatsapp.com ...');
+            this.log('info', 'Opening WhatsApp Web in Tab 2 (https://web.whatsapp.com)...');
             try {
                 await this.page.goto('https://web.whatsapp.com', {
                     waitUntil: 'domcontentloaded',
@@ -277,16 +365,42 @@ class WhatsAppExtractor {
             }
         }
 
+        if (typeof this.page.bringToFront === 'function') {
+            await this.page.bringToFront().catch(() => {});
+        }
+
         return { launched: true, aborted: false };
     }
 
-    async close() {
+    async close({ closeContext = false } = {}) {
         this._launchAborted = true;
         this.onQrUpdate(null);
-        const ctx = this.context;
-        this.context = null;
-        this.page = null;
         this.currentGroupName = null;
+
+        const hasOpenAppTab = Boolean(this.appPage && !this.appPage.isClosed());
+
+        // When Stop Watcher is clicked in 2-tab mode, close ONLY Tab 2 (WhatsApp Web) and keep Tab 1 (App) alive!
+        if (hasOpenAppTab && !closeContext) {
+            const waTab = this.page;
+            this.page = null;
+            if (waTab && waTab !== this.appPage && !waTab.isClosed()) {
+                try {
+                    await waTab.close();
+                } catch {
+                    // Ignore already-closed tab
+                }
+            }
+            if (typeof this.appPage.bringToFront === 'function') {
+                await this.appPage.bringToFront().catch(() => {});
+            }
+            return;
+        }
+
+        const ctx = this.context;
+        this._closingContextProgrammatically = true;
+        this.context = null;
+        this.appPage = null;
+        this.page = null;
         if (ctx) {
             try {
                 await Promise.race([
@@ -295,7 +409,11 @@ class WhatsAppExtractor {
                 ]);
             } catch (err) {
                 this.log('warn', `Error while closing Chromium context: ${err.message}`);
+            } finally {
+                this._closingContextProgrammatically = false;
             }
+        } else {
+            this._closingContextProgrammatically = false;
         }
     }
 
@@ -562,14 +680,6 @@ class WhatsAppExtractor {
 
     scrollUpHistoryStep(shouldInterrupt) {
         return scrollUpHistoryStep(this.page, shouldInterrupt);
-    }
-
-    scrollUpStep() {
-        return performMainScrollAction(this.page, 'up');
-    }
-
-    scrollDownStep() {
-        return performMainScrollAction(this.page, 'down');
     }
 
     scrollToBottom() {

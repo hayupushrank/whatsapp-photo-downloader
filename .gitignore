@@ -2,18 +2,22 @@
 node_modules/
 client/node_modules/
 
-# Build output
+# Build output & release installers
 client/dist/
+dist-release/
+build-assets/
 
 # Local runtime state, SQLite database, logs, and OCR language cache
 data/*.db
 data/*.db-wal
 data/*.db-shm
+data/app.pid
 data/txt.log
 data/logs/
 data/state.json
 data/state.json.*
 data/tessdata/
+data/models/
 
 # Persistent Playwright WhatsApp Web profiles, rclone tokens & downloaded photo outputs
 wa_profile/

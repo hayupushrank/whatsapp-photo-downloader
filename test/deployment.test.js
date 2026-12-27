@@ -10,9 +10,12 @@ const {
     resolveBindHost,
     getOsAppDataDir,
     resolveAppDataRoot,
+    resolveAppInstallDir,
     resolveTessdataDir,
     getDefaultPaths,
 } = require('../src/utils/appPaths');
+const { exportSopTrainingSeed } = require('../scripts/packaging/export-sop-seed');
+const { buildMultiResIco } = require('../scripts/packaging/generate-icon');
 const { StateStorage } = require('../src/storage/StateStorage');
 const { WatcherController, createApp } = require('../server');
 const { makeTempDir, startTestServer, httpGetJson, httpPostJson } = require('./helpers');
@@ -94,6 +97,61 @@ test('appPaths: auto-detects portable vs AppData, honors Docker env overrides, a
         existsFn: (p) => String(p).includes('opt'),
     });
     assert.equal(prebaked, '/opt/tessdata');
+
+    // App install dir honors WA_APP_ROOT when set
+    assert.equal(resolveAppInstallDir({ WA_APP_ROOT: '/opt/wa-drive-batcher' }), path.resolve('/opt/wa-drive-batcher'));
+});
+
+test('packaging: privacy-safe SOP seed export/auto-import and multi-res Windows .ico generation', async () => {
+    const tmpDir = await makeTempDir('wa-pack-seed-test-');
+    const srcDbPath = path.join(tmpDir, 'source.db');
+    const dstDbPath = path.join(tmpDir, 'recipient.db');
+    const seedPath = path.join(tmpDir, 'seed', 'sop_training_samples.json');
+
+    const srcStorage = new StateStorage(srcDbPath);
+    await srcStorage.init();
+    srcStorage.addSopTrainingSample({
+        categoryId: '02_kendaraan_tiba',
+        embedding: [0.9, 0.1, 0.0, 0.0],
+        source: 'user',
+        sampleRef: 'C:\\Users\\PrivateUser\\secret_photo_01.jpg',
+    });
+    srcStorage.addSopTrainingSample({
+        categoryId: '08_dokumen_bapb_surat_jalan',
+        embedding: [0.0, 0.95, 0.05, 0.0],
+        source: 'gemini',
+        sampleRef: 'personal_bapb.jpg',
+    });
+    srcStorage.close();
+
+    // 1. Export seed and verify NO private sampleRef paths leaked
+    const exported = exportSopTrainingSeed(srcDbPath, seedPath);
+    assert.equal(exported.exported, 2);
+    const seedJson = await fsp.readFile(seedPath, 'utf8');
+    assert.equal(seedJson.includes('PrivateUser'), false);
+    assert.equal(seedJson.includes('secret_photo_01.jpg'), false);
+
+    // 2. Fresh recipient SQLite auto-seeds on init()
+    const dstStorage = new StateStorage(dstDbPath, { sopSeedFilePath: seedPath });
+    await dstStorage.init();
+    const seededSamples = dstStorage.getSopTrainingSamples();
+    assert.equal(seededSamples.length, 2);
+    assert.equal(seededSamples[0].sampleRef, 'bundled-seed');
+
+    // 3. Re-running seed when non-empty is a strict no-op (never duplicates rows)
+    const secondRun = dstStorage.seedSopTrainingSamplesIfEmpty(seedPath);
+    assert.equal(secondRun, 0);
+    assert.equal(dstStorage.getSopTrainingSamples().length, 2);
+    dstStorage.close();
+
+    // 4. Multi-res .ico binary header check (4 PNG entries: 16, 32, 48, 256)
+    const icoBuf = buildMultiResIco([16, 32, 48, 256]);
+    assert.equal(icoBuf.readUInt16LE(0), 0); // reserved
+    assert.equal(icoBuf.readUInt16LE(2), 1); // ICO type
+    assert.equal(icoBuf.readUInt16LE(4), 4); // 4 resolutions
+    assert.ok(icoBuf.length > 2000);
+
+    await fsp.rm(tmpDir, { recursive: true, force: true });
 });
 
 test('deployment HTTP: /api/health, optional APP_PASSWORD auth (cookie & Bearer), live QR state, and Docker folder fallback', async () => {

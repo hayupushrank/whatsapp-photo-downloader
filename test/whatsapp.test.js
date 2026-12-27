@@ -210,6 +210,7 @@ test('end-to-end controller: saves photos, tags duplicates with dup_, tracks mes
         driveSyncFolder: syncDir,
         captionRegex: '\\bORD-[0-9]+\\b',
         mediaFilters: { minFileSizeKb: 0, minImageDimensionPx: 0 },
+        sopFilter: { enabled: false },
         saveDelayMinMs: 300,
         saveDelayMaxMs: 300,
     });
@@ -378,6 +379,7 @@ test('controller: two-phase history scan counts undownloaded photos then downloa
         driveSyncFolder: syncDir,
         captionRegex: '\\bORD-[0-9]+\\b',
         mediaFilters: { minFileSizeKb: 0, minImageDimensionPx: 0 },
+        sopFilter: { enabled: false },
         saveDelayMinMs: 300,
         saveDelayMaxMs: 300,
     });
@@ -546,6 +548,7 @@ test('controller: hidden +N album extraction reconciles progress bar, skips vide
         groupName: 'Delivery KSM cirebon',
         driveSyncFolder: syncDir,
         mediaFilters: { minFileSizeKb: 0, minImageDimensionPx: 0 },
+        sopFilter: { enabled: false },
         saveDelayMinMs: 300,
         saveDelayMaxMs: 300,
     });
@@ -663,6 +666,7 @@ test('controller: 0-photo album is never marked completed and Retry Failed extra
         groupName: 'Delivery KSM cirebon',
         driveSyncFolder: syncDir,
         mediaFilters: { minFileSizeKb: 0, minImageDimensionPx: 0 },
+        sopFilter: { enabled: false },
         saveDelayMinMs: 300,
         saveDelayMaxMs: 300,
     });
@@ -721,6 +725,7 @@ test('multi-group: per-group output folders, per-group dup_ scoping, custom fold
             { id: 'g-c', name: 'Paused Group', enabled: false, outputFolder: '' },
         ],
         mediaFilters: { minFileSizeKb: 0, minImageDimensionPx: 0 },
+        sopFilter: { enabled: false },
         saveDelayMinMs: 300,
         saveDelayMaxMs: 300,
     });
@@ -1117,6 +1122,7 @@ test('duplicateMode: skip mode suppresses dup_ file writes while recording messa
         driveSyncFolder: syncDir,
         duplicateMode: 'skip',
         mediaFilters: { minFileSizeKb: 0, minImageDimensionPx: 0 },
+        sopFilter: { enabled: false },
         saveDelayMinMs: 300,
         saveDelayMaxMs: 300,
     });
@@ -1150,4 +1156,42 @@ test('duplicateMode: skip mode suppresses dup_ file writes while recording messa
     await storage.flush();
     storage.close();
     await fsp.rm(tmpDir, { recursive: true, force: true });
+});
+
+test('WhatsAppExtractor 2-tab mode: close() keeps Tab 1 (appPage) open and closes only Tab 2 (WhatsApp Web); close({ closeContext: true }) closes browser', async () => {
+    const extractor = new WhatsAppExtractor({
+        logFn: () => {},
+        onStatusHint: () => {},
+    });
+
+    let appClosed = false;
+    let waClosed = false;
+    let ctxClosed = false;
+
+    extractor.appPage = {
+        isClosed: () => appClosed,
+        close: async () => { appClosed = true; },
+        bringToFront: async () => {},
+    };
+    extractor.page = {
+        isClosed: () => waClosed,
+        close: async () => { waClosed = true; },
+    };
+    extractor.context = {
+        close: async () => { ctxClosed = true; },
+    };
+
+    // Stop Watcher -> close ONLY Tab 2 (WhatsApp Web), leaving Tab 1 (App UI) and context alive!
+    await extractor.close({ closeContext: false });
+    assert.equal(waClosed, true);
+    assert.equal(appClosed, false);
+    assert.equal(ctxClosed, false);
+    assert.equal(extractor.isOpen(), false); // WhatsApp tab is closed
+    assert.equal(extractor.isAppTabOpen(), true); // App tab is still open
+
+    // Stop-App.bat / full shutdown -> close entire Playwright browser context!
+    await extractor.close({ closeContext: true });
+    assert.equal(ctxClosed, true);
+    assert.equal(extractor.context, null);
+    assert.equal(extractor.appPage, null);
 });
