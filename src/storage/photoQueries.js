@@ -431,22 +431,44 @@ function queryInspectorPhotos(
         unreviewed: Number(countRow?.unreviewed_cnt) || 0,
     };
 
-    const normStatus = String(status || 'all').trim().toLowerCase();
+    const ALLOWED_STATUS_TOKENS = new Set([
+        'pending',
+        'needs_review',
+        'rejected',
+        'validated',
+        'doc_warnings',
+        'unreviewed',
+    ]);
+    const rawStatusTokens = String(status || 'all')
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+    const hasAllToken = rawStatusTokens.length === 0 || rawStatusTokens.includes('all');
+    const uniqueStatusTokens = hasAllToken
+        ? []
+        : Array.from(new Set(rawStatusTokens.filter((tok) => ALLOWED_STATUS_TOKENS.has(tok))));
+
     const pageClauses = [...scopeClauses];
     const pageParams = [...scopeParams];
 
-    if (normStatus && normStatus !== 'all') {
-        if (normStatus === 'doc_warnings') {
-            pageClauses.push(hasDocWarnExpr);
-        } else if (normStatus === 'unreviewed') {
-            pageClauses.push("(p.reviewed_at IS NULL OR p.reviewed_at = '')");
-        } else if (normStatus === 'pending') {
-            pageClauses.push(
-                "(p.validation_status IS NULL OR p.validation_status = '' OR p.validation_status IN ('pending', 'error'))"
-            );
-        } else {
-            pageClauses.push('p.validation_status = ?');
-            pageParams.push(normStatus);
+    if (uniqueStatusTokens.length > 0) {
+        const statusParts = [];
+        for (const tok of uniqueStatusTokens) {
+            if (tok === 'doc_warnings') {
+                statusParts.push(hasDocWarnExpr);
+            } else if (tok === 'unreviewed') {
+                statusParts.push("(p.reviewed_at IS NULL OR p.reviewed_at = '')");
+            } else if (tok === 'pending') {
+                statusParts.push(
+                    "(p.validation_status IS NULL OR p.validation_status = '' OR p.validation_status IN ('pending', 'error'))"
+                );
+            } else {
+                statusParts.push('p.validation_status = ?');
+                pageParams.push(tok);
+            }
+        }
+        if (statusParts.length > 0) {
+            pageClauses.push(`(${statusParts.join(' OR ')})`);
         }
     }
 

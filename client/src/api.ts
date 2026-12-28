@@ -9,6 +9,7 @@ import type {
     InspectorPhotoItem,
     InspectorPhotosResponse,
     InspectorStatusFilter,
+    InspectorStatusKey,
     LocalPhotoTestResult,
     Settings,
     SheetLinkMode,
@@ -461,7 +462,7 @@ export function clearSopTrainingSamples(): Promise<{
 }
 
 export function fetchInspectorPhotos(options?: {
-    status?: InspectorStatusFilter;
+    status?: InspectorStatusFilter | InspectorStatusKey[];
     group?: string;
     batchId?: string;
     validatedFolder?: string;
@@ -471,7 +472,11 @@ export function fetchInspectorPhotos(options?: {
     offset?: number;
 }): Promise<InspectorPhotosResponse> {
     const params = new URLSearchParams();
-    if (options?.status && options.status !== 'all') params.set('status', options.status);
+    if (Array.isArray(options?.status)) {
+        if (options.status.length > 0) params.set('status', options.status.join(','));
+    } else if (options?.status && options.status !== 'all') {
+        params.set('status', options.status);
+    }
     if (options?.group) params.set('group', options.group);
     if (options?.batchId) params.set('batchId', options.batchId);
     if (options?.validatedFolder) params.set('validatedFolder', options.validatedFolder);

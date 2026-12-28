@@ -524,14 +524,15 @@ export interface DashboardStats {
     mapClusters: MapCluster[];
 }
 
-export type InspectorStatusFilter =
-    | 'all'
+export type InspectorStatusKey =
     | 'needs_review'
     | 'rejected'
     | 'pending'
     | 'doc_warnings'
     | 'validated'
     | 'unreviewed';
+
+export type InspectorStatusFilter = 'all' | InspectorStatusKey;
 
 export interface InspectorPhotoItem extends ValidatedPhotoEntry {
     imageUrl: string;

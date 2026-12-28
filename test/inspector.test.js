@@ -284,6 +284,24 @@ test('Inspector API: queue filters, approve/rescue, Doc-1 override, reject, rean
         assert.equal(warnRes.json.photos[0].filename, '002_bapb.jpg');
         assert.equal(warnRes.json.counts.all, 3); // Counts stay scoped accurately
 
+        // Multi-status checklist union query (comma-separated)
+        const multiRes = await httpGetJson(port, '/api/inspector/photos?status=pending,rejected');
+        assert.equal(multiRes.status, 200);
+        assert.equal(multiRes.json.total, 2);
+        assert.deepEqual(
+            multiRes.json.photos.map((p) => p.filename).sort(),
+            ['001_truck.jpg', '003_rejected.jpg']
+        );
+        assert.equal(multiRes.json.counts.all, 3);
+
+        const multiDocRes = await httpGetJson(port, '/api/inspector/photos?status=pending,doc_warnings');
+        assert.equal(multiDocRes.status, 200);
+        assert.equal(multiDocRes.json.total, 2);
+        assert.deepEqual(
+            multiDocRes.json.photos.map((p) => p.filename).sort(),
+            ['001_truck.jpg', '002_bapb.jpg']
+        );
+
         const searchRes = await httpGetJson(port, '/api/inspector/photos?search=truck');
         assert.equal(searchRes.json.photos.length, 1);
         assert.equal(searchRes.json.photos[0].filename, '001_truck.jpg');
