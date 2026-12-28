@@ -51,6 +51,7 @@ Every HTTP response includes an `X-Request-Id` correlation header. Unhandled rou
 | `POST` | `/api/whatsapp/profile/reset` | Stop watcher and clear local Chromium profile folder (`wa_profile*`) so next start prompts a clean QR scan without touching SQLite or photos. |
 | `GET` | `/api/system/factory-reset/preview` | Preview what **Factory Reset** will wipe (batches, photos, folders, profiles) and confirm how many trained SOP samples will be preserved. |
 | `POST` | `/api/system/factory-reset` | Wipe runtime photos, custom folders, SQLite user tables, logs, and browser profiles while strictly preserving `sop_training_samples`, `data/models/`, and `data/tessdata/`. |
+| `POST` | `/api/system/open-app` | Loopback-only (`127.0.0.1` / `::1`) endpoint used by `Start-App.bat` / `start-app.sh` when the server is already running: opens or focuses the app in Playwright Tab 1, falling back to the default browser if Playwright cannot launch. |
 | `POST` | `/api/system/shutdown` | Loopback-only (`127.0.0.1` / `::1`) graceful shutdown used by `Stop-App.bat`, `stop-app.sh`, and the Windows System Tray to close Playwright Chromium, flush SQLite, and exit Node cleanly. |
 
 ---
@@ -100,7 +101,7 @@ Every HTTP response includes an `X-Request-Id` correlation header. Unhandled rou
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/api/inspector/photos` | Filterable photo inspection queue with live status badge counts (`all`, `pending`, `validated`, `needs_review`, `rejected`, `doc_warnings`, `unreviewed`). Query params: `status`, `group`, `sopCategory`, `search`, `limit`, `offset`. |
+| `GET` | `/api/inspector/photos` | Filterable photo inspection queue with live status badge counts (`all`, `pending`, `validated`, `needs_review`, `rejected`, `doc_warnings`, `unreviewed`). Query params: `status`, `group`, `sopCategory`, `search`, `limit`, `offset`. `status` accepts a single value or a comma-separated multi-select list (e.g. `status=pending,needs_review`) whose matches are combined with OR; omitting it or passing `all` returns every photo. |
 | `POST` | `/api/inspector/photos/reanalyze` | Re-run OCR + reverse geocode + SOP classification on a single photo (`{ "batchId", "filename" }`) without moving files on disk. |
 | `POST` | `/api/inspector/photos/decision` | Apply an inspection decision (`action: "approve" \| "reject" \| "needs_review"`) with optional District/Village, GPS, SOP category, Document 1 compliance override, review note, and `trainModel`. Automatically copies/renames in `validated/` or moves to `rejected/` and updates `manifest.json`. |
 | `POST` | `/api/inspector/photos/bulk` | Bulk action (`approve` \| `reject` \| `needs_review` \| `revalidate` \| `reclassify`) across `{ batchId, filename }` items. When `action: "reclassify"` and `reclassifyPending: true`, re-runs SOP classification across all Pending photos in place (parallel 3× concurrency) without moving files. |

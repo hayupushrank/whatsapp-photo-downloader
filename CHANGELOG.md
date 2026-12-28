@@ -10,6 +10,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.2.0-beta.3] - 2026-12-28
+
+### Added
+- **Multi-select Status filter**: `GET /api/inspector/photos` now accepts a comma-separated `status` list (e.g. `status=pending,needs_review`) and returns the combined matches. The Inspector shows it as a **Status** checklist dropdown with live counts and a one-click clear.
+- **Focus Mode in Photo Inspector**: one button hides the queue strip so the photo gets the most space; turning it off restores the previous layout.
+- **Floating Notice Dock** (`FloatingNoticeDock.tsx`): a top-right floating card for live download/validation progress, the WhatsApp QR prompt, and the "Backend Server Needs Restart" warning. It takes no page space, minimizes to a small pill, and re-opens only when a new warning arrives.
+- **Clickable breadcrumbs** in the Top Bar (`Overview › Section › Sub-context`) covering drilled-down batch/group, active Inspector photo or group, Validated Folders search, and the active Settings tab. Clicking a parent crumb goes back or clears the drill-down.
+- **`POST /api/system/open-app`** (loopback only): re-clicking `Start-App.bat` / `start-app.sh` while the server is running now opens or focuses the app in Playwright Tab 1.
+
+### Changed
+- **Inspector filter bar is now a single line**: Search, Status checklist, Group, SOP, Reset, counter, Focus, Queue toggle, and `Tools ▾` (Re-Classify SOP, Test Local Photo, Refresh, Auto-advance) replace the previous two-row tabs + filter strip.
+- **Larger, less cluttered Photo Inspector**: full-width layout, photo canvas uses 100% of its height (top toolbar and bottom footer replaced by translucent floating info and zoom/rotate pills), slimmer side panels (204 px queue, 336–356 px details), and the decision header reduced to **Approve**, **Reject**, and a `⋯` menu (Re-Analyze, Flag Review).
+- **Symmetric full-width Top Bar**: the brand column now matches the sidebar width (244 px / 68 px collapsed), and the watcher status appears once (the duplicate `Running` chip is gone).
+- Removed `CompactLiveBanner.tsx` and the inline stale-backend `<Alert>`; both are replaced by the Floating Notice Dock.
+
+### Fixed
+- **`Start-App.bat` did not open Playwright**: `cmd.exe` set `WA_OPEN_APP_IN_PLAYWRIGHT` to `"1 "` (trailing space). The variable is now quoted, and also trimmed and normalized in `server.js`. If Playwright can't launch, the app opens in the default browser instead. Covered by a regression test in `test/deployment.test.js`.
+
+---
+
 ## [0.2.0-beta.2] - 2026-12-27
 
 ### Added
