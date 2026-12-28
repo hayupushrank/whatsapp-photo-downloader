@@ -32,8 +32,9 @@ import {
     syncBatchesWithDisk,
     updateSettings,
 } from './api';
+import HomeOutlinedIcon from '@mui/icons-material/HomeOutlined';
 import { BatchesTable } from './components/BatchesTable';
-import { CompactLiveBanner } from './components/CompactLiveBanner';
+import { FloatingNoticeDock } from './components/FloatingNoticeDock';
 import { GroupPickerDialog } from './components/GroupPickerDialog';
 import { HelpDialog, type HelpDialogTab } from './components/HelpDialog';
 import { LoginGate } from './components/LoginGate';
@@ -42,7 +43,7 @@ import { SheetsExportDialog } from './components/SheetsExportDialog';
 import { SidebarNav, type NavSection } from './components/SidebarNav';
 import { SpotlightTour, TOUR_DONE_STORAGE_KEY } from './components/SpotlightTour';
 import type { SettingsTabId } from './components/settings/SettingsPage';
-import { TopAppBar } from './components/TopAppBar';
+import { TopAppBar, type BreadcrumbItem } from './components/TopAppBar';
 import { ValidatedFoldersPanel } from './components/ValidatedFoldersPanel';
 import { useWatcherStream } from './hooks/useWatcherStream';
 import { useI18n } from './i18n/I18nContext';
@@ -119,6 +120,8 @@ export function App() {
     const [inspectorTarget, setInspectorTarget] = useState<InspectorTarget>({
         nonce: 0,
     });
+    const [inspectorBreadcrumb, setInspectorBreadcrumb] = useState<{ label: string; mono?: boolean } | null>(null);
+    const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTabId>('groups');
     const [settingsNav, setSettingsNav] = useState<{ tab: SettingsTabId; nonce: number }>({
         tab: 'groups',
         nonce: 0,
@@ -470,6 +473,97 @@ export function App() {
         return false;
     }, [snapshot]);
 
+    const breadcrumbs = useMemo<BreadcrumbItem[]>(() => {
+        const homeCrumb: BreadcrumbItem = {
+            id: 'home',
+            label: t('nav.dashboard'),
+            icon: <HomeOutlinedIcon sx={{ fontSize: '0.98rem' }} />,
+            onClick: activeSection !== 'dashboard' ? () => setActiveSection('dashboard') : undefined,
+        };
+        if (activeSection === 'dashboard') {
+            return [homeCrumb];
+        }
+
+        const sectionLabels: Record<Exclude<NavSection, 'dashboard'>, string> = {
+            batches: t('nav.batches'),
+            inspector: t('nav.inspector'),
+            validated: t('nav.validated'),
+            logs: t('nav.logs'),
+            settings: t('nav.settings'),
+        };
+
+        const items: BreadcrumbItem[] = [homeCrumb];
+
+        if (activeSection === 'batches') {
+            const sub = batchDrill.group || batchDrill.search;
+            items.push({
+                id: 'batches',
+                label: sectionLabels.batches,
+                onClick: sub
+                    ? () => setBatchDrill((prev) => ({ group: '', search: '', nonce: prev.nonce + 1 }))
+                    : undefined,
+            });
+            if (sub) items.push({ id: 'batches-sub', label: sub });
+        } else if (activeSection === 'inspector') {
+            items.push({
+                id: 'inspector',
+                label: sectionLabels.inspector,
+                onClick: inspectorBreadcrumb
+                    ? () => setInspectorTarget((prev) => ({ statusFilter: 'all', nonce: prev.nonce + 1 }))
+                    : undefined,
+            });
+            if (inspectorBreadcrumb) {
+                items.push({
+                    id: 'inspector-sub',
+                    label: inspectorBreadcrumb.label,
+                    mono: inspectorBreadcrumb.mono,
+                });
+            }
+        } else if (activeSection === 'validated') {
+            const sub = validatedDrill.search;
+            items.push({
+                id: 'validated',
+                label: sectionLabels.validated,
+                onClick: sub
+                    ? () => setValidatedDrill((prev) => ({ search: '', nonce: prev.nonce + 1 }))
+                    : undefined,
+            });
+            if (sub) items.push({ id: 'validated-sub', label: sub, mono: true });
+        } else if (activeSection === 'logs') {
+            items.push({ id: 'logs', label: sectionLabels.logs });
+        } else if (activeSection === 'settings') {
+            const tabLabels: Record<SettingsTabId, string> = {
+                groups: t('settings.tab.groups'),
+                naming: t('settings.tab.naming'),
+                sop: t('settings.tab.sop'),
+                validation: t('settings.tab.validation'),
+                system: t('settings.tab.system'),
+            };
+            items.push({
+                id: 'settings',
+                label: sectionLabels.settings,
+                onClick:
+                    activeSettingsTab !== 'groups'
+                        ? () => handleOpenSettings('groups')
+                        : undefined,
+            });
+            items.push({
+                id: `settings-${activeSettingsTab}`,
+                label: tabLabels[activeSettingsTab] || activeSettingsTab,
+            });
+        }
+        return items;
+    }, [
+        activeSection,
+        activeSettingsTab,
+        batchDrill.group,
+        batchDrill.search,
+        handleOpenSettings,
+        inspectorBreadcrumb,
+        t,
+        validatedDrill.search,
+    ]);
+
     return (
         <ThemeProvider theme={theme}>
             <CssBaseline />
@@ -485,6 +579,9 @@ export function App() {
                         snapshot={snapshot}
                         streamHealth={streamHealth}
                         mode={mode}
+                        sidebarCollapsed={sidebarCollapsed}
+                        breadcrumbs={breadcrumbs}
+                        onNavigateHome={() => setActiveSection('dashboard')}
                         onToggleTheme={handleToggleTheme}
                         onToggleMobileNav={() => setMobileNavOpen((prev) => !prev)}
                         onOpenGroupPicker={() => setGroupPickerOpen(true)}
@@ -539,18 +636,17 @@ export function App() {
                                 maxWidth={false}
                                 sx={{
                                     maxWidth:
-                                        activeSection === 'logs'
+                                        activeSection === 'logs' || activeSection === 'inspector'
                                             ? '100%'
-                                            : activeSection === 'inspector'
-                                              ? 1720
-                                              : 1600,
-                                    px: activeSection === 'logs' ? { xs: 1, sm: 1.5 } : undefined,
+                                            : 1600,
+                                    px:
+                                        activeSection === 'logs' || activeSection === 'inspector'
+                                            ? { xs: 1, sm: 1.25 }
+                                            : undefined,
                                     py:
-                                        activeSection === 'logs'
+                                        activeSection === 'logs' || activeSection === 'inspector'
                                             ? 1
-                                            : activeSection === 'inspector'
-                                              ? 1.25
-                                              : 2.5,
+                                            : 2.5,
                                     ...(activeSection === 'inspector' || activeSection === 'logs'
                                         ? {
                                               flex: 1,
@@ -564,11 +660,9 @@ export function App() {
                             >
                                 <Stack
                                     spacing={
-                                        activeSection === 'logs'
+                                        activeSection === 'logs' || activeSection === 'inspector'
                                             ? 1
-                                            : activeSection === 'inspector'
-                                              ? 1.25
-                                              : 2.25
+                                            : 2.25
                                     }
                                     sx={
                                         activeSection === 'inspector' || activeSection === 'logs'
@@ -576,20 +670,6 @@ export function App() {
                                             : undefined
                                     }
                                 >
-                                    {isBackendStale && (
-                                        <Alert severity="warning">
-                                            <strong>{t('banner.staleTitle')}</strong> {t('banner.staleBody')}
-                                        </Alert>
-                                    )}
-
-                                    {activeSection !== 'dashboard' && (
-                                        <CompactLiveBanner
-                                            snapshot={snapshot}
-                                            onGoToDashboard={() => setActiveSection('dashboard')}
-                                            onOpenGroupPicker={() => setGroupPickerOpen(true)}
-                                        />
-                                    )}
-
                                     {activeSection === 'dashboard' && (
                                         <Suspense
                                             fallback={
@@ -668,6 +748,7 @@ export function App() {
                                                 snapshot={snapshot}
                                                 target={inspectorTarget}
                                                 onNotify={showToast}
+                                                onBreadcrumbContextChange={setInspectorBreadcrumb}
                                             />
                                         </Suspense>
                                     )}
@@ -701,6 +782,7 @@ export function App() {
                                                 settings={snapshot?.settings ?? null}
                                                 initialTab={settingsNav.tab}
                                                 tabNonce={settingsNav.nonce}
+                                                onTabChange={setActiveSettingsTab}
                                                 onSave={handleSaveSettings}
                                                 onOpenGroupPicker={() => setGroupPickerOpen(true)}
                                                 onNotify={showToast}
@@ -744,6 +826,14 @@ export function App() {
                         open={tourOpen}
                         onClose={() => setTourOpen(false)}
                         onNavigateSection={setActiveSection}
+                    />
+
+                    <FloatingNoticeDock
+                        snapshot={snapshot}
+                        isBackendStale={isBackendStale}
+                        activeSection={activeSection}
+                        onGoToDashboard={() => setActiveSection('dashboard')}
+                        onOpenGroupPicker={() => setGroupPickerOpen(true)}
                     />
 
                     <Snackbar

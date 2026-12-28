@@ -12,6 +12,9 @@ import {
     IconButton,
     InputLabel,
     LinearProgress,
+    ListItemIcon,
+    ListItemText,
+    Menu,
     MenuItem,
     Paper,
     Select,
@@ -29,6 +32,7 @@ import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import DriveFileRenameOutlineIcon from '@mui/icons-material/DriveFileRenameOutline';
 import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 import FlagOutlinedIcon from '@mui/icons-material/FlagOutlined';
+import MoreVertIcon from '@mui/icons-material/MoreVert';
 import PhotoLibraryOutlinedIcon from '@mui/icons-material/PhotoLibraryOutlined';
 import PlaceOutlinedIcon from '@mui/icons-material/PlaceOutlined';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
@@ -157,6 +161,7 @@ export function InspectorDetailPane({
     };
 
     const [sampleLightboxOpen, setSampleLightboxOpen] = useState(false);
+    const [moreMenuAnchor, setMoreMenuAnchor] = useState<HTMLElement | null>(null);
     const { samples: allSopSamples, available: hasSopSamples } = useSopSamples(Boolean(photo));
 
     // Compute live 15-item / 34-photo checklist for the active photo's folder/batch
@@ -220,10 +225,10 @@ export function InspectorDetailPane({
                 overflow: 'hidden',
             }}
         >
-            {/* Pinned Primary Action Header (Always visible — zero scrolling needed!) */}
-            <Box sx={{ p: 1.25, borderBottom: 1, borderColor: 'divider', flexShrink: 0 }}>
-                <Stack spacing={0.85}>
-                    <Stack direction="row" spacing={0.75}>
+            {/* Pinned Primary Action Header — Only 2 primary buttons + ⋯ menu (zero clutter!) */}
+            <Box sx={{ p: 1, borderBottom: 1, borderColor: 'divider', flexShrink: 0 }}>
+                <Stack spacing={0.75}>
+                    <Stack direction="row" spacing={0.75} alignItems="center">
                         <Button
                             fullWidth
                             size="small"
@@ -232,6 +237,7 @@ export function InspectorDetailPane({
                             startIcon={busy ? <CircularProgress size={14} color="inherit" /> : <CheckCircleOutlineIcon />}
                             disabled={busy || reanalyzing}
                             onClick={() => onDecision('approve', draft)}
+                            sx={{ py: 0.6 }}
                         >
                             {t('inspector.action.approve')} (A)
                         </Button>
@@ -243,37 +249,77 @@ export function InspectorDetailPane({
                             startIcon={<CloseIcon />}
                             disabled={busy || reanalyzing}
                             onClick={() => onDecision('reject', draft)}
+                            sx={{ py: 0.6 }}
                         >
                             {t('inspector.action.reject')} (R)
                         </Button>
+                        <Tooltip title={t('inspector.moreActions')} arrow>
+                            <span>
+                                <IconButton
+                                    size="small"
+                                    disabled={busy || reanalyzing}
+                                    onClick={(e) => setMoreMenuAnchor(e.currentTarget)}
+                                    sx={{
+                                        border: 1,
+                                        borderColor: 'divider',
+                                        borderRadius: 1.5,
+                                        width: 34,
+                                        height: 34,
+                                        flexShrink: 0,
+                                    }}
+                                >
+                                    {reanalyzing ? (
+                                        <CircularProgress size={15} />
+                                    ) : (
+                                        <MoreVertIcon fontSize="small" />
+                                    )}
+                                </IconButton>
+                            </span>
+                        </Tooltip>
                     </Stack>
-                    <Stack direction="row" spacing={0.75}>
-                        <Button
-                            fullWidth
-                            size="small"
-                            variant="outlined"
-                            startIcon={
-                                reanalyzing ? <CircularProgress size={13} color="inherit" /> : <AutoFixHighOutlinedIcon />
-                            }
+
+                    <Menu
+                        anchorEl={moreMenuAnchor}
+                        open={Boolean(moreMenuAnchor)}
+                        onClose={() => setMoreMenuAnchor(null)}
+                        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+                        transformOrigin={{ vertical: 'top', horizontal: 'right' }}
+                        slotProps={{ paper: { sx: { mt: 0.5, minWidth: 210, borderRadius: 2, boxShadow: 6 } } }}
+                    >
+                        <MenuItem
                             disabled={busy || reanalyzing}
-                            onClick={onReanalyze}
-                            sx={{ fontSize: '0.73rem' }}
+                            onClick={() => {
+                                setMoreMenuAnchor(null);
+                                onReanalyze();
+                            }}
+                            sx={{ py: 0.75 }}
                         >
-                            {reanalyzing ? t('common.loading') : t('inspector.action.reanalyze')}
-                        </Button>
-                        <Button
-                            fullWidth
-                            size="small"
-                            variant="outlined"
-                            color="warning"
-                            startIcon={<FlagOutlinedIcon />}
+                            <ListItemIcon>
+                                <AutoFixHighOutlinedIcon fontSize="small" color="primary" />
+                            </ListItemIcon>
+                            <ListItemText
+                                primary={t('inspector.action.reanalyze')}
+                                primaryTypographyProps={{ fontSize: '0.82rem', fontWeight: 600 }}
+                            />
+                        </MenuItem>
+                        <MenuItem
                             disabled={busy || reanalyzing}
-                            onClick={() => onDecision('needs_review', draft)}
-                            sx={{ fontSize: '0.73rem' }}
+                            onClick={() => {
+                                setMoreMenuAnchor(null);
+                                onDecision('needs_review', draft);
+                            }}
+                            sx={{ py: 0.75 }}
                         >
-                            {t('inspector.action.needsReview')}
-                        </Button>
-                    </Stack>
+                            <ListItemIcon>
+                                <FlagOutlinedIcon fontSize="small" color="warning" />
+                            </ListItemIcon>
+                            <ListItemText
+                                primary={t('inspector.action.needsReview')}
+                                primaryTypographyProps={{ fontSize: '0.82rem', fontWeight: 600 }}
+                            />
+                        </MenuItem>
+                    </Menu>
+
                     {photo.validationError && (
                         <Alert
                             severity={photo.validationStatus === 'rejected' ? 'error' : 'warning'}

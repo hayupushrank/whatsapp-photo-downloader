@@ -2,31 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     Alert,
     Box,
-    Button,
     Checkbox,
-    Chip,
     CircularProgress,
-    FormControl,
     FormControlLabel,
-    IconButton,
-    InputAdornment,
-    InputLabel,
-    MenuItem,
     Paper,
-    Select,
     Stack,
-    Switch,
-    TextField,
-    Tooltip,
     Typography,
 } from '@mui/material';
-import AutoFixHighOutlinedIcon from '@mui/icons-material/AutoFixHighOutlined';
-import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
-import CloseIcon from '@mui/icons-material/Close';
-import RefreshIcon from '@mui/icons-material/Refresh';
-import ScienceOutlinedIcon from '@mui/icons-material/ScienceOutlined';
-import SearchIcon from '@mui/icons-material/Search';
-import ViewSidebarOutlinedIcon from '@mui/icons-material/ViewSidebarOutlined';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import {
     bulkInspectorAction,
@@ -34,14 +16,12 @@ import {
     reanalyzeInspectorPhoto,
     submitInspectorDecision,
 } from '../../api';
-import { getSopCategoryShortLabel, SOP_CATEGORY_OPTIONS } from '../../constants/defaults';
-import { useI18n } from '../../i18n/I18nContext';
-import type { TranslationKey } from '../../i18n/translations';
+import { getSopCategoryShortLabel } from '../../constants/defaults';
 import { MONO_FONT } from '../../theme';
 import type {
     InspectorPhotoItem,
     InspectorPhotosCounts,
-    InspectorStatusFilter,
+    InspectorStatusKey,
     InspectorTarget,
     WatcherSnapshot,
 } from '../../types';
@@ -50,6 +30,7 @@ import {
     InspectorDetailPane,
     type InspectorDraftValues,
 } from './InspectorDetailPane';
+import { InspectorFilterBar } from './InspectorFilterBar';
 import { LocalPhotoTesterDialog } from './LocalPhotoTesterDialog';
 import { PhotoCanvasViewer } from './PhotoCanvasViewer';
 
@@ -57,6 +38,7 @@ interface InspectorPageProps {
     snapshot: WatcherSnapshot | null;
     target?: InspectorTarget | null;
     onNotify: (message: string, severity?: 'success' | 'error' | 'info') => void;
+    onBreadcrumbContextChange?: (ctx: { label: string; mono?: boolean } | null) => void;
 }
 
 const EMPTY_COUNTS: InspectorPhotosCounts = {
@@ -69,36 +51,29 @@ const EMPTY_COUNTS: InspectorPhotosCounts = {
     unreviewed: 0,
 };
 
-const FILTER_CHIPS: Array<{
-    id: InspectorStatusFilter;
-    label: string;
-    color?: 'default' | 'primary' | 'success' | 'warning' | 'error' | 'info';
-}> = [
-    { id: 'all', label: 'All', color: 'primary' },
-    { id: 'needs_review', label: 'Needs Review', color: 'warning' },
-    { id: 'rejected', label: 'Rejected', color: 'error' },
-    { id: 'pending', label: 'Pending', color: 'default' },
-    { id: 'doc_warnings', label: 'Doc-1', color: 'warning' },
-    { id: 'validated', label: 'Validated', color: 'success' },
-    { id: 'unreviewed', label: 'Unreviewed', color: 'info' },
-];
-
 function photoKey(p: { batchId: string; filename: string }): string {
     return `${p.batchId}::${p.filename}`;
 }
 
-export function InspectorPage({ snapshot, target, onNotify }: InspectorPageProps) {
-    const { t, sopLabel } = useI18n();
-    const [statusFilter, setStatusFilter] = useState<InspectorStatusFilter>('all');
+export function InspectorPage({
+    snapshot,
+    target,
+    onNotify,
+    onBreadcrumbContextChange,
+}: InspectorPageProps) {
+    const [selectedStatuses, setSelectedStatuses] = useState<InspectorStatusKey[]>([]);
     const [groupFilter, setGroupFilter] = useState<string>('');
     const [sopFilter, setSopFilter] = useState<string>('');
     const [searchText, setSearchText] = useState<string>('');
     const [debouncedSearch, setDebouncedSearch] = useState<string>('');
     const [autoAdvance, setAutoAdvance] = useState<boolean>(true);
     const [queueOpen, setQueueOpen] = useState<boolean>(true);
+    const [focusMode, setFocusMode] = useState<boolean>(false);
+    const queueBeforeFocusRef = useRef<boolean>(true);
     const [testerOpen, setTesterOpen] = useState<boolean>(false);
 
     const [photos, setPhotos] = useState<InspectorPhotoItem[]>([]);
+    const [totalMatches, setTotalMatches] = useState<number>(0);
     const [counts, setCounts] = useState<InspectorPhotosCounts>(EMPTY_COUNTS);
     const [loading, setLoading] = useState<boolean>(true);
     const [error, setError] = useState<string | null>(null);
@@ -122,9 +97,9 @@ export function InspectorPage({ snapshot, target, onNotify }: InspectorPageProps
     useEffect(() => {
         if (!target || target.nonce === 0) return;
         if (target.statusFilter) {
-            setStatusFilter(target.statusFilter);
+            setSelectedStatuses(target.statusFilter === 'all' ? [] : [target.statusFilter]);
         } else if (target.batchId && target.filename) {
-            setStatusFilter('all');
+            setSelectedStatuses([]);
         }
         if (target.batchId && target.filename) {
             setGroupFilter('');
@@ -150,13 +125,14 @@ export function InspectorPage({ snapshot, target, onNotify }: InspectorPageProps
             if (showSpinner) setLoading(true);
             try {
                 const res = await fetchInspectorPhotos({
-                    status: statusFilter,
+                    status: selectedStatuses.length > 0 ? selectedStatuses : 'all',
                     group: groupFilter || undefined,
                     sopCategory: sopFilter || undefined,
                     search: debouncedSearch || undefined,
                     limit: 500,
                 });
                 setPhotos(res.photos);
+                setTotalMatches(typeof res.total === 'number' ? res.total : res.photos.length);
                 setCounts(res.counts || EMPTY_COUNTS);
                 setError(null);
 
@@ -177,7 +153,7 @@ export function InspectorPage({ snapshot, target, onNotify }: InspectorPageProps
                 setLoading(false);
             }
         },
-        [statusFilter, groupFilter, sopFilter, debouncedSearch]
+        [selectedStatuses, groupFilter, sopFilter, debouncedSearch]
     );
 
     useEffect(() => {
@@ -373,6 +349,42 @@ export function InspectorPage({ snapshot, target, onNotify }: InspectorPageProps
         return () => window.removeEventListener('keydown', onKeyDown);
     }, [testerOpen, selectedIndex, selectIndex, activePhoto, handleDecision]);
 
+    useEffect(() => {
+        if (!onBreadcrumbContextChange) return;
+        if (activePhoto) {
+            onBreadcrumbContextChange({
+                label: activePhoto.validatedFilename || activePhoto.filename,
+                mono: true,
+            });
+        } else if (groupFilter) {
+            onBreadcrumbContextChange({ label: groupFilter, mono: false });
+        } else {
+            onBreadcrumbContextChange(null);
+        }
+    }, [activePhoto, groupFilter, onBreadcrumbContextChange]);
+
+    const handleToggleFocusMode = useCallback(() => {
+        setFocusMode((prev) => {
+            const next = !prev;
+            if (next) {
+                queueBeforeFocusRef.current = queueOpen;
+                setQueueOpen(false);
+            } else {
+                setQueueOpen(queueBeforeFocusRef.current);
+            }
+            return next;
+        });
+    }, [queueOpen]);
+
+    const handleToggleQueue = useCallback(() => {
+        if (focusMode) {
+            setFocusMode(false);
+            setQueueOpen(true);
+            return;
+        }
+        setQueueOpen((v) => !v);
+    }, [focusMode]);
+
     return (
         <Box
             sx={{
@@ -380,209 +392,37 @@ export function InspectorPage({ snapshot, target, onNotify }: InspectorPageProps
                 minHeight: 0,
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 1.25,
+                gap: 1,
                 overflow: { md: 'hidden' },
             }}
         >
-            {/* Compact Top Filter & Utility Bar (zero vertical bloat) */}
-            <Paper variant="outlined" sx={{ px: 1.5, py: 1, borderRadius: 2, flexShrink: 0 }}>
-                <Stack spacing={0.85}>
-                    <Stack
-                        direction="row"
-                        alignItems="center"
-                        justifyContent="space-between"
-                        spacing={1}
-                        flexWrap="wrap"
-                        useFlexGap
-                    >
-                        {/* Status Filter Chips */}
-                        <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap alignItems="center">
-                            {FILTER_CHIPS.map((chip) => {
-                                const count = counts[chip.id] ?? 0;
-                                const active = statusFilter === chip.id;
-                                return (
-                                    <Chip
-                                        key={chip.id}
-                                        size="small"
-                                        clickable
-                                        color={active ? chip.color || 'primary' : 'default'}
-                                        variant={active ? 'filled' : 'outlined'}
-                                        label={`${t(`inspector.filter.${chip.id}` as TranslationKey)} (${count})`}
-                                        onClick={() => setStatusFilter(chip.id)}
-                                        sx={{ height: 24, fontSize: '0.72rem', fontWeight: active ? 700 : 500 }}
-                                    />
-                                );
-                            })}
-                        </Stack>
-
-                        {/* Compact Secondary Filters + Controls */}
-                        <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
-                            <FormControl size="small" sx={{ minWidth: 130 }}>
-                                <InputLabel sx={{ fontSize: '0.78rem' }}>{t('batches.col.group')}</InputLabel>
-                                <Select
-                                    label={t('batches.col.group')}
-                                    value={groupFilter}
-                                    onChange={(e) => setGroupFilter(String(e.target.value))}
-                                    sx={{ height: 30, fontSize: '0.76rem' }}
-                                >
-                                    <MenuItem value="">{t('inspector.allGroups')}</MenuItem>
-                                    {availableGroups.map((g) => (
-                                        <MenuItem key={g} value={g}>
-                                            {g}
-                                        </MenuItem>
-                                    ))}
-                                </Select>
-                            </FormControl>
-
-                            <FormControl size="small" sx={{ minWidth: 155 }}>
-                                <InputLabel sx={{ fontSize: '0.78rem' }}>SOP (15)</InputLabel>
-                                <Select
-                                    label="SOP (15)"
-                                    value={sopFilter}
-                                    onChange={(e) => setSopFilter(String(e.target.value))}
-                                    sx={{ height: 30, fontSize: '0.76rem' }}
-                                >
-                                    <MenuItem value="">{t('inspector.allCategories')}</MenuItem>
-                                    <MenuItem value="unclassified">{t('inspector.unclassified')}</MenuItem>
-                                    {SOP_CATEGORY_OPTIONS.map((opt) => (
-                                        <MenuItem key={opt.id} value={opt.id}>
-                                            {sopLabel(opt.id)}
-                                            {opt.minExpectedCount > 0 ? ` (${opt.minExpectedCount})` : ''}
-                                        </MenuItem>
-                                    ))}
-                                </Select>
-                            </FormControl>
-
-                            <TextField
-                                size="small"
-                                placeholder={t('inspector.searchPlaceholder')}
-                                value={searchText}
-                                onChange={(e) => setSearchText(e.target.value)}
-                                sx={{ width: 165, '& .MuiInputBase-root': { height: 30, fontSize: '0.76rem' } }}
-                                InputProps={{
-                                    startAdornment: (
-                                        <InputAdornment position="start">
-                                            <SearchIcon sx={{ fontSize: '0.95rem' }} color="action" />
-                                        </InputAdornment>
-                                    ),
-                                }}
-                            />
-
-                            <FormControlLabel
-                                control={
-                                    <Switch
-                                        size="small"
-                                        checked={autoAdvance}
-                                        onChange={(e) => setAutoAdvance(e.target.checked)}
-                                    />
-                                }
-                                label={<Typography variant="caption" fontWeight={600}>Auto</Typography>}
-                                sx={{ m: 0 }}
-                            />
-
-                            <Button
-                                size="small"
-                                variant="outlined"
-                                color="secondary"
-                                startIcon={
-                                    bulkBusy ? (
-                                        <CircularProgress size={13} color="inherit" />
-                                    ) : (
-                                        <AutoFixHighOutlinedIcon sx={{ fontSize: '0.95rem !important' }} />
-                                    )
-                                }
-                                disabled={bulkBusy || (checkedKeys.size === 0 && counts.pending === 0)}
-                                onClick={() =>
-                                    void handleBulkAction('reclassify', {
-                                        reclassifyPending: checkedKeys.size === 0,
-                                    })
-                                }
-                                sx={{ height: 30, fontSize: '0.72rem', whiteSpace: 'nowrap' }}
-                            >
-                                {bulkBusy ? t('inspector.action.reclassifying') : t('inspector.action.reclassifySop')}
-                            </Button>
-
-                            <Button
-                                size="small"
-                                variant="outlined"
-                                startIcon={<ScienceOutlinedIcon sx={{ fontSize: '0.95rem !important' }} />}
-                                onClick={() => setTesterOpen(true)}
-                                sx={{ height: 30, fontSize: '0.72rem', whiteSpace: 'nowrap' }}
-                            >
-                                {t('inspector.testLocal')}
-                            </Button>
-
-                            <Tooltip title={queueOpen ? 'Hide queue strip' : 'Show queue strip'}>
-                                <IconButton size="small" onClick={() => setQueueOpen((v) => !v)}>
-                                    <ViewSidebarOutlinedIcon fontSize="small" />
-                                </IconButton>
-                            </Tooltip>
-
-                            <Tooltip title="Refresh review queue">
-                                <IconButton size="small" onClick={() => void loadQueue(true)}>
-                                    <RefreshIcon fontSize="small" />
-                                </IconButton>
-                            </Tooltip>
-                        </Stack>
-                    </Stack>
-
-                    {/* Bulk Selection Action Bar (shown only when checkboxes selected) */}
-                    {checkedKeys.size > 0 && (
-                        <Stack
-                            direction="row"
-                            spacing={0.75}
-                            alignItems="center"
-                            flexWrap="wrap"
-                            useFlexGap
-                            sx={{ px: 1.25, py: 0.5, borderRadius: 1.25, bgcolor: 'action.selected' }}
-                        >
-                            <Typography variant="caption" fontWeight={700}>
-                                {checkedKeys.size} selected
-                            </Typography>
-                            <Button
-                                size="small"
-                                variant="contained"
-                                color="success"
-                                startIcon={<CheckCircleOutlineIcon />}
-                                disabled={bulkBusy}
-                                onClick={() => void handleBulkAction('approve')}
-                                sx={{ py: 0.15, fontSize: '0.72rem' }}
-                            >
-                                Bulk Approve
-                            </Button>
-                            <Button
-                                size="small"
-                                variant="contained"
-                                color="error"
-                                startIcon={<CloseIcon />}
-                                disabled={bulkBusy}
-                                onClick={() => void handleBulkAction('reject')}
-                                sx={{ py: 0.15, fontSize: '0.72rem' }}
-                            >
-                                Bulk Reject
-                            </Button>
-                            <Button
-                                size="small"
-                                variant="outlined"
-                                startIcon={<AutoFixHighOutlinedIcon />}
-                                disabled={bulkBusy}
-                                onClick={() => void handleBulkAction('revalidate')}
-                                sx={{ py: 0.15, fontSize: '0.72rem' }}
-                            >
-                                Bulk Re-Analyze
-                            </Button>
-                            <Button
-                                size="small"
-                                onClick={() => setCheckedKeys(new Set())}
-                                disabled={bulkBusy}
-                                sx={{ py: 0.15, fontSize: '0.72rem' }}
-                            >
-                                Clear
-                            </Button>
-                        </Stack>
-                    )}
-                </Stack>
-            </Paper>
+            {/* Single-Line Filter & Minimal Utility Header */}
+            <InspectorFilterBar
+                selectedStatuses={selectedStatuses}
+                onStatusesChange={setSelectedStatuses}
+                counts={counts}
+                shownCount={photos.length}
+                totalCount={totalMatches}
+                groupFilter={groupFilter}
+                availableGroups={availableGroups}
+                onGroupChange={setGroupFilter}
+                sopFilter={sopFilter}
+                onSopChange={setSopFilter}
+                searchText={searchText}
+                onSearchChange={setSearchText}
+                autoAdvance={autoAdvance}
+                onAutoAdvanceChange={setAutoAdvance}
+                focusMode={focusMode}
+                onToggleFocusMode={handleToggleFocusMode}
+                queueOpen={queueOpen}
+                onToggleQueue={handleToggleQueue}
+                onRefresh={() => void loadQueue(true)}
+                onOpenTester={() => setTesterOpen(true)}
+                bulkBusy={bulkBusy}
+                checkedCount={checkedKeys.size}
+                onBulkAction={(action, opts) => void handleBulkAction(action, opts)}
+                onClearSelection={() => setCheckedKeys(new Set())}
+            />
 
             {error && <Alert severity="error" sx={{ flexShrink: 0 }}>{error}</Alert>}
 
@@ -611,19 +451,19 @@ export function InspectorPage({ snapshot, target, onNotify }: InspectorPageProps
                         minHeight: 0,
                         display: 'flex',
                         flexDirection: { xs: 'column', md: 'row' },
-                        gap: 1.25,
+                        gap: 1,
                         overflow: { md: 'hidden' },
                     }}
                 >
-                    {/* Left Collapsible Queue Filmstrip */}
-                    {queueOpen && (
+                    {/* Left Collapsible Queue Filmstrip (Slim 204px) */}
+                    {queueOpen && !focusMode && (
                         <Paper
                             variant="outlined"
                             sx={{
-                                width: { xs: '100%', md: 236 },
+                                width: { xs: '100%', md: 204 },
                                 flexShrink: 0,
-                                borderRadius: 2,
-                                height: { xs: 200, md: '100%' },
+                                borderRadius: 1.75,
+                                height: { xs: 190, md: '100%' },
                                 minHeight: 0,
                                 display: 'flex',
                                 flexDirection: 'column',
@@ -798,8 +638,8 @@ export function InspectorPage({ snapshot, target, onNotify }: InspectorPageProps
                         />
                     </Box>
 
-                    {/* Right Tabbed Detail Pane (fixed crisp width, 100% height, zero page scroll) */}
-                    <Box sx={{ width: { xs: '100%', md: 375, xl: 400 }, flexShrink: 0, height: { md: '100%' }, minHeight: 0 }}>
+                    {/* Right Tabbed Detail Pane (Slim 336px / 356px so Photo Canvas gets maximum room) */}
+                    <Box sx={{ width: { xs: '100%', md: 336, xl: 356 }, flexShrink: 0, height: { md: '100%' }, minHeight: 0 }}>
                         <InspectorDetailPane
                             photo={activePhoto}
                             folderPhotos={folderPhotos}
