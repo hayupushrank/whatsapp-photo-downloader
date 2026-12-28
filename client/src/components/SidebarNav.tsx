@@ -26,8 +26,8 @@ import { useI18n } from '../i18n/I18nContext';
 
 export type NavSection = 'dashboard' | 'batches' | 'inspector' | 'validated' | 'logs' | 'settings';
 
-const SIDEBAR_WIDTH_EXPANDED = 244;
-const SIDEBAR_WIDTH_COLLAPSED = 68;
+export const SIDEBAR_WIDTH_EXPANDED = 244;
+export const SIDEBAR_WIDTH_COLLAPSED = 68;
 
 interface SidebarNavProps {
     activeSection: NavSection;

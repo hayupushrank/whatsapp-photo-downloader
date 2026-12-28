@@ -53,6 +53,7 @@ interface SettingsPageProps {
     settings: Settings | null;
     initialTab?: SettingsTabId;
     tabNonce?: number;
+    onTabChange?: (tab: SettingsTabId) => void;
     onSave: (patch: Partial<Settings>) => Promise<void>;
     onOpenGroupPicker: () => void;
     onNotify: (message: string, severity?: 'success' | 'error' | 'info') => void;
@@ -87,12 +88,17 @@ export function SettingsPage({
     settings,
     initialTab = 'groups',
     tabNonce = 0,
+    onTabChange,
     onSave,
     onOpenGroupPicker,
     onNotify,
 }: SettingsPageProps) {
     const { t } = useI18n();
     const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
+
+    useEffect(() => {
+        onTabChange?.(activeTab);
+    }, [activeTab, onTabChange]);
     const [form, setForm] = useState<Settings | null>(() => (settings ? hydrateSettingsForm(settings) : null));
     const [dirty, setDirty] = useState(false);
     const [saving, setSaving] = useState(false);
