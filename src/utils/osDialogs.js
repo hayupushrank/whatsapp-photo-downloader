@@ -201,9 +201,50 @@ async function listLocalDirectories(dirPath = '') {
     };
 }
 
+/**
+ * Open a local http://127.0.0.1 or http://localhost URL in the user's default system browser
+ * (used as a fallback if Playwright Chromium cannot be auto-opened on startup).
+ */
+function openLocalUrl(url) {
+    const clean = String(url || '').trim();
+    if (!/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(clean)) {
+        return Promise.reject(new Error('Only localhost URLs can be opened automatically.'));
+    }
+    let cmd;
+    let args;
+    if (process.platform === 'win32') {
+        cmd = 'cmd.exe';
+        args = ['/c', 'start', '', clean];
+    } else if (process.platform === 'darwin') {
+        cmd = 'open';
+        args = [clean];
+    } else {
+        cmd = 'xdg-open';
+        args = [clean];
+    }
+    return new Promise((resolve, reject) => {
+        const child = spawn(cmd, args, { detached: true, stdio: 'ignore' });
+        let settled = false;
+        child.once('error', (err) => {
+            if (!settled) {
+                settled = true;
+                reject(err);
+            }
+        });
+        child.once('spawn', () => {
+            if (!settled) {
+                settled = true;
+                child.unref();
+                resolve(clean);
+            }
+        });
+    });
+}
+
 module.exports = {
     openLocalFolder,
     openLocalFile,
+    openLocalUrl,
     browseNativeFolder,
     listLocalDirectories,
 };

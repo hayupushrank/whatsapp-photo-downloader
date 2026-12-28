@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { getDefaultPaths } = require('./src/utils/appPaths');
+const { openLocalUrl } = require('./src/utils/osDialogs');
 const { WatcherController, HOST, PORT } = require('./src/controller/WatcherController');
 const { createApp } = require('./src/http/createApp');
 
@@ -48,16 +49,41 @@ async function startServer() {
         }
         console.log('Press Ctrl+C to stop gracefully.\n');
 
-        if (process.env.WA_OPEN_APP_IN_PLAYWRIGHT === '1') {
+        const handleBrowserClosed = () => {
+            console.log('\nPlaywright browser window closed — shutting down WA Drive Batcher...');
+            void gracefulShutdown('BROWSER_CLOSED');
+        };
+        controller.setAppBrowserConfig({ appUrl, onBrowserClosed: handleBrowserClosed });
+
+        const openInPlaywright = ['1', 'true', 'yes'].includes(
+            String(process.env.WA_OPEN_APP_IN_PLAYWRIGHT || '').trim().toLowerCase()
+        );
+        if (openInPlaywright) {
+            controller.emitLog('info', `Opening WA Drive Batcher in Playwright Tab 1 (${appUrl})...`, null, {
+                module: 'whatsapp',
+            });
             controller
-                .openAppBrowserTab(appUrl, {
-                    onBrowserClosed: () => {
-                        console.log('\nPlaywright browser window closed — shutting down WA Drive Batcher...');
-                        void gracefulShutdown('BROWSER_CLOSED');
-                    },
+                .openAppBrowserTab(appUrl, { onBrowserClosed: handleBrowserClosed })
+                .then((res) => {
+                    if (!res || !res.opened) {
+                        controller.emitLog(
+                            'warn',
+                            `Playwright Tab 1 did not open automatically — opening ${appUrl} in your default browser instead.`,
+                            null,
+                            { module: 'whatsapp' }
+                        );
+                        return openLocalUrl(appUrl).catch(() => {});
+                    }
+                    return undefined;
                 })
                 .catch((err) => {
-                    controller.emitLog('warn', `Could not auto-open App in Playwright: ${err.message}`);
+                    controller.emitLog(
+                        'warn',
+                        `Could not auto-open App in Playwright (${err.message}) — opening ${appUrl} in your default browser instead.`,
+                        null,
+                        { module: 'whatsapp' }
+                    );
+                    void openLocalUrl(appUrl).catch(() => {});
                 });
         }
 

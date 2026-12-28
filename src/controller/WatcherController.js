@@ -402,14 +402,23 @@ class WatcherController {
         return executeFactoryReset(this);
     }
 
-    async openAppBrowserTab(appUrl, { onBrowserClosed = null } = {}) {
+    setAppBrowserConfig({ appUrl = null, onBrowserClosed = null } = {}) {
+        if (appUrl) this._defaultAppUrl = String(appUrl);
+        if (typeof onBrowserClosed === 'function') this._defaultOnBrowserClosed = onBrowserClosed;
+    }
+
+    async openAppBrowserTab(appUrl = null, { onBrowserClosed = null } = {}) {
         if (!this.extractor || typeof this.extractor.openAppTab !== 'function') {
             return { opened: false };
         }
+        const resolvedUrl =
+            String(appUrl || this._defaultAppUrl || `http://${HOST === '0.0.0.0' ? '127.0.0.1' : HOST}:${PORT}`);
+        const resolvedCloseCb =
+            typeof onBrowserClosed === 'function' ? onBrowserClosed : this._defaultOnBrowserClosed || null;
         const settings = this.storage.getSettings();
-        return this.extractor.openAppTab(appUrl, {
+        return this.extractor.openAppTab(resolvedUrl, {
             browserChannel: settings.browserChannel,
-            onBrowserClosed,
+            onBrowserClosed: resolvedCloseCb,
         });
     }
 

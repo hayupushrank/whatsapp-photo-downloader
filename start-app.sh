@@ -38,7 +38,9 @@ fi
 
 if curl -fsS --max-time 2 http://127.0.0.1:3000/api/health >/dev/null 2>&1; then
   echo "[INFO] WA Drive Batcher is already running at http://127.0.0.1:3000"
-  if command -v open >/dev/null 2>&1; then open "http://127.0.0.1:3000"; elif command -v xdg-open >/dev/null 2>&1; then xdg-open "http://127.0.0.1:3000"; fi
+  if ! curl -fsS -X POST --max-time 10 http://127.0.0.1:3000/api/system/open-app | grep -q '"opened":true'; then
+    if command -v open >/dev/null 2>&1; then open "http://127.0.0.1:3000"; elif command -v xdg-open >/dev/null 2>&1; then xdg-open "http://127.0.0.1:3000"; fi
+  fi
   exit 0
 fi
 

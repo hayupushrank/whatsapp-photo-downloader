@@ -282,3 +282,44 @@ test('deployment HTTP: /api/health, optional APP_PASSWORD auth (cookie & Bearer)
     storage.close();
     await fsp.rm(tmpDir, { recursive: true, force: true });
 });
+
+test('Start-App.bat & /api/system/open-app: no cmd trailing-space env bug and loopback opens Playwright Tab 1', async () => {
+    const fs = require('fs');
+    const batContent = fs.readFileSync(path.resolve(__dirname, '..', 'Start-App.bat'), 'utf8');
+    assert.equal(
+        /set\s+WA_OPEN_APP_IN_PLAYWRIGHT=1\s+&&/i.test(batContent),
+        false,
+        'Start-App.bat must not have unquoted trailing space before &&'
+    );
+    assert.match(batContent, /set\s+"WA_OPEN_APP_IN_PLAYWRIGHT=1"/i);
+    assert.match(batContent, /\/api\/system\/open-app/i);
+
+    const tmpDir = await makeTempDir('wa-open-app-test-');
+    const storage = new StateStorage(path.join(tmpDir, 'wa_foto.db'), { sopSeedFilePath: null });
+    let openedWithUrl = null;
+    const mockExtractor = {
+        async openAppTab(url) {
+            openedWithUrl = url;
+            return { opened: true, url };
+        },
+        async close() {},
+    };
+    const controller = new WatcherController({ storage, extractorFactory: () => mockExtractor });
+    await controller.init();
+    controller.setAppBrowserConfig({ appUrl: 'http://127.0.0.1:3000' });
+
+    const srv = await startTestServer(createApp(controller));
+    try {
+        const res = await httpPostJson(srv.port, '/api/system/open-app', {});
+        assert.equal(res.status, 200);
+        assert.equal(res.json.ok, true);
+        assert.equal(res.json.opened, true);
+        assert.equal(openedWithUrl, 'http://127.0.0.1:3000');
+    } finally {
+        await srv.close();
+        controller.closeAllSseClients();
+        await storage.flush();
+        storage.close();
+        await fsp.rm(tmpDir, { recursive: true, force: true });
+    }
+});

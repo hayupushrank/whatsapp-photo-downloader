@@ -217,6 +217,20 @@ function createWatcherRouter(controller) {
         })
     );
 
+    // Loopback-only endpoint to open or focus Playwright Tab 1 (used when re-clicking Start-App.bat)
+    router.post(
+        '/api/system/open-app',
+        asyncHandler(async (req, res) => {
+            const remote = String(req.socket?.remoteAddress || '').trim();
+            const isLoopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+            if (!isLoopback) {
+                throw new AuthError('Open-app endpoint is restricted to localhost.', { statusCode: 403 });
+            }
+            const result = await controller.openAppBrowserTab();
+            return res.json({ ok: true, ...result });
+        })
+    );
+
     // Loopback-only graceful app shutdown endpoint (used by Stop-App.bat to close Playwright + Node cleanly)
     router.post('/api/system/shutdown', (req, res) => {
         const remote = String(req.socket?.remoteAddress || '').trim();
