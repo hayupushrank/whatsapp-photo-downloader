@@ -19,6 +19,7 @@ const {
     reorderKdmpSites,
     getKdmpExportRows,
     markKdmpExported,
+    computeKdmpAutoStatus,
 } = require('../storage/kdmpQueries');
 const { getDevConfig } = require('../config/devConfig');
 const { escapeCsvCell } = require('../utils/csv');
@@ -185,8 +186,11 @@ async function buildAndSaveKdmpCollage(controller, nikKdmp, { statusOverride = n
     if (!detail) throw new Error(`KDMP "${nikKdmp}" not found.`);
 
     const { site, photos } = detail;
+    const eligiblePhotos = photos.filter(
+        (p) => p.validationStatus !== 'rejected' && p.reviewStatus !== 'rejected'
+    );
     const items = [];
-    for (const p of photos.slice(0, 60)) {
+    for (const p of eligiblePhotos.slice(0, 60)) {
         try {
             if (p.source === 'drive' && p.driveFileId) {
                 const resolved = await resolvePhotoBuffer(controller, p);
@@ -219,6 +223,17 @@ async function validateKdmpSite(controller, { nikKdmp, status, reason = '', skip
     const db = controller.storage.db;
     const detailBefore = getKdmpDetail(db, nikKdmp);
     if (!detailBefore) throw new Error(`KDMP "${nikKdmp}" not found.`);
+
+    // Require a note/reason when manually overriding a site to Done before meeting strict 34-photo SOP quota
+    const cleanReason = String(reason || '').trim();
+    if (status === 'Done' && !cleanReason) {
+        const autoCheck = computeKdmpAutoStatus(db, detailBefore.site.nikKdmp);
+        if (autoCheck.approvedQuota < autoCheck.totalRequired) {
+            throw new Error(
+                `Manual Done requires a reason/note because only ${autoCheck.approvedQuota}/${autoCheck.totalRequired} required SOP photo(s) are approved.`
+            );
+        }
+    }
 
     const shouldSkipCollage = Boolean(skipCollage);
     let validatedSync = null;
@@ -572,6 +587,17 @@ function updateKdmpRecord(controller, currentNik, patch = {}) {
     if (cleanPatch.driveFolderUrl) {
         const extracted = extractDriveFolderId(cleanPatch.driveFolderUrl);
         if (extracted) cleanPatch.driveFolderId = extracted;
+    }
+    if (cleanPatch.status === 'Done') {
+        const effectiveReason = String(cleanPatch.reason || '').trim();
+        if (!effectiveReason) {
+            const autoCheck = computeKdmpAutoStatus(controller.storage.db, currentNik);
+            if (autoCheck.approvedQuota < autoCheck.totalRequired) {
+                throw new Error(
+                    `Manual Done requires a reason/note because only ${autoCheck.approvedQuota}/${autoCheck.totalRequired} required SOP photo(s) are approved.`
+                );
+            }
+        }
     }
     const res = updateKdmpSite(controller.storage.db, currentNik, cleanPatch);
     if (typeof controller.notifyKdmpUpdated === 'function') {

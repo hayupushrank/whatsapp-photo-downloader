@@ -270,6 +270,14 @@ function syncWhatsAppBatchPhotosToKdmp(db, batches, defaultDriveRoot, { autoCrea
         }
     }
 
+    if (indexedPhotos > 0) {
+        const invalidateCollage = db.prepare(
+            "UPDATE kdmp_sites SET collage_local_path = '', collage_updated_at = NULL WHERE nik_kdmp = ?"
+        );
+        for (const nik of touchedNiks) {
+            invalidateCollage.run(nik);
+        }
+    }
     for (const nik of touchedNiks) {
         recalcSiteCountsInDb(db, nik);
         if (autoStatus) applyAutoStatusToSite(db, nik);
@@ -434,23 +442,24 @@ function syncSingleInspectorDecisionToKdmp(
     ).run(nik, siteName || nik, siteDesa, siteKec, nextReason, now, now);
 
     const sourceKey = `${batch.batchId}::${photo.filename}`;
-    if (action === 'reject') {
-        db.prepare("DELETE FROM kdmp_photos WHERE nik_kdmp = ? AND source = 'whatsapp' AND source_key = ?").run(
-            nik,
-            sourceKey
-        );
-    } else {
-        const localPath = validatedFilePath || photo.filePath || '';
-        const filename = localPath ? path.basename(localPath) : photo.filename;
-        db.prepare(
-            `INSERT INTO kdmp_photos (
-                nik_kdmp, source, source_key, filename, local_path, drive_file_id, drive_url, mime_type, sort_order, created_at
-            ) VALUES (?, 'whatsapp', ?, ?, ?, ?, ?, 'image/jpeg', 0, ?)
-            ON CONFLICT(nik_kdmp, source, source_key) DO UPDATE SET
-                local_path = excluded.local_path,
-                filename = excluded.filename`
-        ).run(nik, sourceKey, filename, localPath, photo.driveFileId || '', photo.driveUrl || '', photo.timestamp || now);
-    }
+    const localPath = validatedFilePath || photo.filePath || '';
+    const filename = localPath ? path.basename(localPath) : photo.filename;
+    const nextReviewStatus = action === 'reject' ? 'rejected' : action === 'approve' ? 'validated' : 'needs_review';
+    // Keep rejected WA photos in kdmp_photos (consistent with KDMP Detail Modal undo behavior)
+    db.prepare(
+        `INSERT INTO kdmp_photos (
+            nik_kdmp, source, source_key, filename, local_path, drive_file_id, drive_url, mime_type, sort_order, review_status, created_at
+        ) VALUES (?, 'whatsapp', ?, ?, ?, ?, ?, 'image/jpeg', 0, ?, ?)
+        ON CONFLICT(nik_kdmp, source, source_key) DO UPDATE SET
+            local_path = excluded.local_path,
+            filename = excluded.filename,
+            review_status = excluded.review_status`
+    ).run(nik, sourceKey, filename, localPath, photo.driveFileId || '', photo.driveUrl || '', nextReviewStatus, photo.timestamp || now);
+
+    // Invalidate stale collage whenever a photo decision changes
+    db.prepare(
+        "UPDATE kdmp_sites SET collage_local_path = '', collage_updated_at = NULL WHERE nik_kdmp = ?"
+    ).run(nik);
 
     recalcSiteCountsInDb(db, nik);
     const autoRes = applyAutoStatusToSite(db, nik);
@@ -596,6 +605,14 @@ function upsertDriveFolderPhotos(db, folders) {
                 );
                 indexedPhotos += 1;
             });
+        }
+        if (indexedPhotos > 0) {
+            const invalidateCollage = db.prepare(
+                "UPDATE kdmp_sites SET collage_local_path = '', collage_updated_at = NULL WHERE nik_kdmp = ?"
+            );
+            for (const nik of touchedNiks) {
+                invalidateCollage.run(nik);
+            }
         }
         for (const nik of touchedNiks) {
             recalcSiteCountsInDb(db, nik);

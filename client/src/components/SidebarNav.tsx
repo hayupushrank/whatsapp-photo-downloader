@@ -14,6 +14,7 @@ import {
     useMediaQuery,
     useTheme,
 } from '@mui/material';
+import AssessmentOutlinedIcon from '@mui/icons-material/AssessmentOutlined';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import CloudDownloadOutlinedIcon from '@mui/icons-material/CloudDownloadOutlined';
@@ -21,12 +22,21 @@ import DashboardOutlinedIcon from '@mui/icons-material/DashboardOutlined';
 import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 import ReceiptLongOutlinedIcon from '@mui/icons-material/ReceiptLongOutlined';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
-import TableRowsOutlinedIcon from '@mui/icons-material/TableRowsOutlined';
 import VerifiedOutlinedIcon from '@mui/icons-material/VerifiedOutlined';
 import { useUiMode } from '../context/UiModeContext';
 import { useI18n } from '../i18n/I18nContext';
 
-export type NavSection = 'dashboard' | 'kdmp' | 'batches' | 'inspector' | 'validated' | 'logs' | 'settings';
+export type NavSection =
+    | 'dashboard'
+    | 'batches'
+    | 'validation'
+    | 'inspect'
+    | 'inspector'
+    | 'kdmp'
+    | 'report'
+    | 'validated'
+    | 'logs'
+    | 'settings';
 
 export const SIDEBAR_WIDTH_EXPANDED = 244;
 export const SIDEBAR_WIDTH_COLLAPSED = 68;
@@ -84,6 +94,31 @@ export function SidebarNav({
     const effectiveCollapsed = isDesktop && collapsed;
     const width = effectiveCollapsed ? SIDEBAR_WIDTH_COLLAPSED : SIDEBAR_WIDTH_EXPANDED;
 
+    const isId = t('common.cancel') === 'Batal';
+    const workflowItems: NavItemDef[] = [
+        {
+            id: 'batches',
+            label: isId ? 'Unduh' : 'Download',
+            helper: isId ? 'Unduh, jelajahi & cari foto grup WA' : 'Download, browse & search WA photos',
+            icon: <CloudDownloadOutlinedIcon />,
+            countLabel: batchesCount > 0 ? `${batchesCount}` : undefined,
+        },
+        {
+            id: 'validation',
+            label: isId ? 'Validasi' : 'Validation',
+            helper: isId ? 'Inspeksi, Validasi & Review dalam 1 proses' : 'Inspect, Validate & Review in one flow',
+            icon: <FactCheckOutlinedIcon />,
+            badgeContent: isSimple ? needsReviewCount : inspectorBadgeCount,
+            badgeColor: 'warning',
+        },
+        {
+            id: 'report',
+            label: isId ? 'Laporan' : 'Report',
+            helper: isId ? 'Ekspor Sheets, Excel, CSV & PDF' : 'Export Sheets, Excel, CSV & PDF',
+            icon: <AssessmentOutlinedIcon />,
+        },
+    ];
+
     const groups: Array<{ heading: string; items: NavItemDef[] }> = isSimple
         ? [
               {
@@ -95,21 +130,7 @@ export function SidebarNav({
                           helper: '',
                           icon: <DashboardOutlinedIcon />,
                       },
-                      {
-                          id: 'kdmp',
-                          label: 'KDMP List',
-                          helper: '',
-                          icon: <TableRowsOutlinedIcon />,
-                          badgeContent: needsReviewCount,
-                          badgeColor: 'warning',
-                      },
-                      {
-                          id: 'inspector',
-                          label: 'WhatsApp Photos',
-                          helper: '',
-                          icon: <CloudDownloadOutlinedIcon />,
-                          countLabel: batchesCount > 0 ? `${batchesCount}` : undefined,
-                      },
+                      ...workflowItems,
                       {
                           id: 'settings',
                           label: t('simple.nav.settings'),
@@ -131,46 +152,22 @@ export function SidebarNav({
                     helper: t('nav.dashboard.helper'),
                     icon: <DashboardOutlinedIcon />,
                 },
-                {
-                    id: 'kdmp',
-                    label: 'KDMP List',
-                    helper: 'Search 7,500+ KDMP rows, Drive link sync & Sheets export',
-                    icon: <TableRowsOutlinedIcon />,
-                },
             ],
         },
         {
             heading: t('nav.group.workflow'),
+            items: workflowItems,
+        },
+        {
+            heading: t('nav.group.system'),
             items: [
-                {
-                    id: 'batches',
-                    label: t('nav.batches'),
-                    helper: t('nav.batches.helper'),
-                    icon: <CloudDownloadOutlinedIcon />,
-                    countLabel: batchesCount > 0 ? `${batchesCount}` : undefined,
-                },
-                {
-                    id: 'inspector',
-                    label: t('nav.inspector'),
-                    helper: t('nav.inspector.helper'),
-                    icon: <FactCheckOutlinedIcon />,
-                    badgeContent: inspectorBadgeCount,
-                    badgeColor: 'warning',
-                },
                 {
                     id: 'validated',
                     label: t('nav.validated'),
                     helper: t('nav.validated.helper'),
                     icon: <VerifiedOutlinedIcon />,
-                    badgeContent: needsReviewCount,
-                    badgeColor: 'warning',
                     countLabel: validatedFoldersCount > 0 ? `${validatedFoldersCount}` : undefined,
                 },
-            ],
-        },
-        {
-            heading: t('nav.group.system'),
-            items: [
                 {
                     id: 'logs',
                     label: t('nav.logs'),

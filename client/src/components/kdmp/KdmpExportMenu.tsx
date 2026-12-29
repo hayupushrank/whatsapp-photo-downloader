@@ -1,12 +1,16 @@
 import { useState } from 'react';
 import {
+    Box,
     Button,
     CircularProgress,
     Divider,
+    FormControlLabel,
     ListItemIcon,
     ListItemText,
     Menu,
     MenuItem,
+    Switch,
+    Typography,
 } from '@mui/material';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import DownloadOutlinedIcon from '@mui/icons-material/DownloadOutlined';
@@ -22,7 +26,7 @@ interface KdmpExportMenuProps {
     filters: KdmpQueryFilters;
     filteredCount: number;
     exportingSheets: boolean;
-    onExportSheets: () => void;
+    onExportSheets: (doneOnly: boolean) => void;
 }
 
 export function KdmpExportMenu({
@@ -34,13 +38,16 @@ export function KdmpExportMenu({
     const { lang } = useI18n();
     const isId = lang === 'id';
     const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
+    const [doneOnly, setDoneOnly] = useState(false);
+
+    const effectiveFilters: KdmpQueryFilters = doneOnly ? { ...filters, status: 'Done' } : filters;
 
     const handleDownload = (format: 'csv' | 'xlsx' | 'pdf') => {
         setAnchorEl(null);
-        const url = buildKdmpExportUrl(format, filters);
+        const url = buildKdmpExportUrl(format, effectiveFilters);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `kdmp-verification.${format}`;
+        a.download = `kdmp-verification${doneOnly ? '-done' : ''}.${format}`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
@@ -73,13 +80,32 @@ export function KdmpExportMenu({
                 onClose={() => setAnchorEl(null)}
                 anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
                 transformOrigin={{ vertical: 'top', horizontal: 'right' }}
-                slotProps={{ paper: { sx: { mt: 0.5, minWidth: 235, borderRadius: 2, boxShadow: 6 } } }}
+                slotProps={{ paper: { sx: { mt: 0.5, minWidth: 255, borderRadius: 2, boxShadow: 6 } } }}
             >
+                <Box sx={{ px: 2, py: 0.75 }}>
+                    <FormControlLabel
+                        control={
+                            <Switch
+                                size="small"
+                                color="success"
+                                checked={doneOnly}
+                                onChange={(e) => setDoneOnly(e.target.checked)}
+                            />
+                        }
+                        label={
+                            <Typography variant="caption" fontWeight={700}>
+                                {isId ? 'Ekspor status Done saja' : 'Export Done Only'}
+                            </Typography>
+                        }
+                        sx={{ m: 0 }}
+                    />
+                </Box>
+                <Divider />
                 <MenuItem
                     disabled={exportingSheets}
                     onClick={() => {
                         setAnchorEl(null);
-                        onExportSheets();
+                        onExportSheets(doneOnly);
                     }}
                 >
                     <ListItemIcon>
@@ -88,9 +114,13 @@ export function KdmpExportMenu({
                     <ListItemText
                         primary="Google Sheets"
                         secondary={
-                            isId
-                                ? `${filteredCount.toLocaleString()} baris + kolase`
-                                : `${filteredCount.toLocaleString()} row(s) + collage`
+                            doneOnly
+                                ? isId
+                                    ? 'Hanya baris Done + kolase'
+                                    : 'Done rows only + collage'
+                                : isId
+                                  ? `${filteredCount.toLocaleString()} baris + kolase`
+                                  : `${filteredCount.toLocaleString()} row(s) + collage`
                         }
                         primaryTypographyProps={{ fontSize: '0.84rem', fontWeight: 700 }}
                         secondaryTypographyProps={{ fontSize: '0.7rem' }}

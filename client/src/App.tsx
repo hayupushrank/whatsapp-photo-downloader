@@ -61,6 +61,8 @@ import { lazyWithRetry } from './utils/lazyWithRetry';
 const DashboardPage = lazyWithRetry(() => import('./components/dashboard/DashboardPage'));
 const KdmpListPage = lazyWithRetry(() => import('./components/kdmp/KdmpListPage'));
 const InspectorPage = lazyWithRetry(() => import('./components/inspector/InspectorPage'));
+const ValidationWorkspace = lazyWithRetry(() => import('./components/validation/ValidationWorkspace'));
+const ReportPage = lazyWithRetry(() => import('./components/ReportPage'));
 const SettingsPage = lazyWithRetry(() => import('./components/settings/SettingsPage'));
 const DevConfigPage = lazyWithRetry(() => import('./components/dev/DevConfigPage'));
 
@@ -69,7 +71,18 @@ const DEV_HASH = '#/__dev';
 const THEME_STORAGE_KEY = 'wa-drive-batcher-theme-mode';
 const SIDEBAR_COLLAPSED_KEY = 'wa-drive-batcher-sidebar-collapsed';
 const ACTIVE_SECTION_KEY = 'wa-drive-batcher-active-section';
-const VALID_SECTIONS: NavSection[] = ['dashboard', 'kdmp', 'batches', 'inspector', 'validated', 'logs', 'settings'];
+const VALID_SECTIONS: NavSection[] = [
+    'dashboard',
+    'batches',
+    'validation',
+    'inspect',
+    'inspector',
+    'kdmp',
+    'report',
+    'validated',
+    'logs',
+    'settings',
+];
 
 function getInitialActiveSection(): NavSection {
     try {
@@ -122,7 +135,7 @@ export function App() {
 
     // When switching from Advanced -> Simple while on an Advanced-only route, return to Home cleanly
     useEffect(() => {
-        if (isSimple && (activeSection === 'batches' || activeSection === 'validated' || activeSection === 'logs')) {
+        if (isSimple && (activeSection === 'validated' || activeSection === 'logs')) {
             setActiveSection('dashboard');
         }
     }, [isSimple, activeSection]);
@@ -545,9 +558,12 @@ export function App() {
         }
 
         const sectionLabels: Record<Exclude<NavSection, 'dashboard'>, string> = {
-            kdmp: 'KDMP List',
-            batches: t('nav.batches'),
-            inspector: isSimple ? 'WhatsApp Photos' : t('nav.inspector'),
+            batches: 'Download',
+            validation: 'Validation',
+            inspect: 'Validation',
+            inspector: 'Validation',
+            kdmp: 'Validation',
+            report: 'Report',
             validated: isSimple ? t('simple.nav.folders') : t('nav.validated'),
             logs: t('nav.logs'),
             settings: isSimple ? t('simple.nav.settings') : t('nav.settings'),
@@ -555,8 +571,14 @@ export function App() {
 
         const items: BreadcrumbItem[] = [homeCrumb];
 
-        if (activeSection === 'kdmp') {
+        if (activeSection === 'validation') {
+            items.push({ id: 'validation', label: sectionLabels.validation });
+        } else if (activeSection === 'kdmp') {
             items.push({ id: 'kdmp', label: sectionLabels.kdmp });
+        } else if (activeSection === 'inspect') {
+            items.push({ id: 'inspect', label: sectionLabels.inspect });
+        } else if (activeSection === 'report') {
+            items.push({ id: 'report', label: sectionLabels.report });
         } else if (activeSection === 'batches') {
             const sub = batchDrill.group || batchDrill.search;
             items.push({
@@ -635,7 +657,7 @@ export function App() {
     const sheetsConfigured = Boolean(snapshot?.settings.googleSheets?.webAppUrl?.trim());
     const kdmpMasterSheetName = snapshot?.settings.googleSheets?.kdmpMasterSheetName || '';
     const kdmpDriveSourceUrl = snapshot?.settings.googleSheets?.driveSourceUrl || '';
-    const handleOpenKdmpSettings = useCallback(() => handleOpenSettings('groups'), [handleOpenSettings]);
+    const handleOpenKdmpSettings = useCallback(() => handleOpenSettings('system'), [handleOpenSettings]);
 
     return (
         <ThemeProvider theme={theme}>
@@ -708,12 +730,19 @@ export function App() {
                             onCloseMobile={() => setMobileNavOpen(false)}
                         />
 
+                        {(() => {
+                        const isViewportLocked =
+                            activeSection === 'validation' ||
+                            activeSection === 'inspect' ||
+                            activeSection === 'inspector' ||
+                            activeSection === 'logs';
+                        return (
                         <Box
                             component="main"
                             sx={{
                                 flex: 1,
                                 minWidth: 0,
-                                ...(activeSection === 'inspector' || activeSection === 'logs'
+                                ...(isViewportLocked
                                     ? {
                                           height: { md: 'calc(100vh - 64px)' },
                                           overflow: { md: 'hidden' },
@@ -728,15 +757,11 @@ export function App() {
                                 sx={{
                                     maxWidth: '100%',
                                     mx: 'auto',
-                                    px:
-                                        activeSection === 'logs' || activeSection === 'inspector'
-                                            ? { xs: 1, sm: 1.25 }
-                                            : { xs: 1.5, sm: 2.5, lg: 3.5 },
-                                    py:
-                                        activeSection === 'logs' || activeSection === 'inspector'
-                                            ? 1
-                                            : 2.5,
-                                    ...(activeSection === 'inspector' || activeSection === 'logs'
+                                    px: isViewportLocked
+                                        ? { xs: 1, sm: 1.25 }
+                                        : { xs: 1.5, sm: 2.5, lg: 3.5 },
+                                    py: isViewportLocked ? 1 : 2.5,
+                                    ...(isViewportLocked
                                         ? {
                                               flex: 1,
                                               minHeight: 0,
@@ -748,13 +773,9 @@ export function App() {
                                 }}
                             >
                                 <Stack
-                                    spacing={
-                                        activeSection === 'logs' || activeSection === 'inspector'
-                                            ? 1
-                                            : 2.25
-                                    }
+                                    spacing={isViewportLocked ? 1 : 2.25}
                                     sx={
-                                        activeSection === 'inspector' || activeSection === 'logs'
+                                        isViewportLocked
                                             ? { flex: 1, minHeight: 0, overflow: { md: 'hidden' } }
                                             : undefined
                                     }
@@ -763,18 +784,21 @@ export function App() {
                                         (isSimple ? (
                                             <SimpleHomePage
                                                 snapshot={snapshot}
+                                                pendingValidationCount={pendingValidationCount}
                                                 needCheckCount={needsReviewTotal}
                                                 villageFolderCount={
                                                     validatedFolders.filter((f) => f.status === 'validated').length
                                                 }
+                                                validating={Boolean(snapshot?.runtime.validation?.running)}
                                                 onStartWatcher={handleStart}
                                                 onOpenGroupPicker={() => setGroupPickerOpen(true)}
                                                 onOpenCaptionDownload={() => setCaptionDialogOpen(true)}
-                                                onGoToReview={() => setActiveSection('kdmp')}
+                                                onValidatePending={() => handleValidatePhotos()}
+                                                onGoToInspect={() => setActiveSection('validation')}
+                                                onGoToValidateExceptions={() => setActiveSection('validation')}
+                                                onGoToKdmp={() => setActiveSection('validation')}
                                                 onOpenValidatedFolder={() => handleOpenValidatedFolder()}
-                                                onOpenSheetsExport={() =>
-                                                    handleOpenSheetsExport({ batch: null, filteredBatchIds: [] })
-                                                }
+                                                onGoToReport={() => setActiveSection('report')}
                                                 onOpenSettings={() => handleOpenSettings('groups')}
                                                 onNotify={showToast}
                                             />
@@ -796,12 +820,38 @@ export function App() {
                                                     onDrillToBatches={handleDrillToBatches}
                                                     onDrillToInspector={() => setActiveSection('inspector')}
                                                     onDrillToValidated={handleDrillToValidated}
-                                                    onOpenSheetsExport={() =>
-                                                        handleOpenSheetsExport({ batch: null, filteredBatchIds: [] })
-                                                    }
+                                                    onDrillToKdmp={() => setActiveSection('kdmp')}
+                                                    onValidatePending={() => handleValidatePhotos()}
+                                                    validating={Boolean(snapshot?.runtime.validation?.running)}
+                                                    onOpenSheetsExport={() => setActiveSection('report')}
                                                 />
                                             </Suspense>
                                         ))}
+
+                                    {activeSection === 'validation' && (
+                                        <Suspense
+                                            fallback={
+                                                <Paper sx={{ p: 6, textAlign: 'center' }}>
+                                                    <CircularProgress size={28} />
+                                                    <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
+                                                        Loading Validation workspace…
+                                                    </Typography>
+                                                </Paper>
+                                            }
+                                        >
+                                            <ValidationWorkspace
+                                                sheetsConfigured={sheetsConfigured}
+                                                defaultMasterSheetName={kdmpMasterSheetName}
+                                                defaultDriveSourceUrl={kdmpDriveSourceUrl}
+                                                kdmpRevision={kdmpRevision}
+                                                pendingValidationCount={pendingValidationCount}
+                                                validating={Boolean(snapshot?.runtime.validation?.running)}
+                                                onValidatePending={() => handleValidatePhotos()}
+                                                onOpenSettings={handleOpenKdmpSettings}
+                                                onNotify={showToast}
+                                            />
+                                        </Suspense>
+                                    )}
 
                                     {activeSection === 'kdmp' && (
                                         <Suspense
@@ -864,7 +914,7 @@ export function App() {
                                         />
                                     )}
 
-                                    {activeSection === 'inspector' && (
+                                    {(activeSection === 'inspector' || activeSection === 'inspect') && (
                                         <Suspense
                                             fallback={
                                                 <Paper sx={{ p: 6, textAlign: 'center' }}>
@@ -876,11 +926,38 @@ export function App() {
                                             }
                                         >
                                             <InspectorPage
+                                                key={activeSection}
                                                 snapshot={snapshot}
-                                                target={inspectorTarget}
+                                                target={
+                                                    activeSection === 'inspect'
+                                                        ? { statusFilter: 'pending', nonce: 1 }
+                                                        : inspectorTarget
+                                                }
                                                 onOpenCaptionDownload={() => setCaptionDialogOpen(true)}
                                                 onNotify={showToast}
                                                 onBreadcrumbContextChange={setInspectorBreadcrumb}
+                                            />
+                                        </Suspense>
+                                    )}
+
+                                    {activeSection === 'report' && (
+                                        <Suspense
+                                            fallback={
+                                                <Paper sx={{ p: 6, textAlign: 'center' }}>
+                                                    <CircularProgress size={28} />
+                                                    <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
+                                                        Loading Report…
+                                                    </Typography>
+                                                </Paper>
+                                            }
+                                        >
+                                            <ReportPage
+                                                sheetsConfigured={sheetsConfigured}
+                                                kdmpRevision={kdmpRevision}
+                                                onOpenValidatedFolder={() => handleOpenValidatedFolder()}
+                                                onOpenKdmpList={() => setActiveSection('kdmp')}
+                                                onOpenSettings={handleOpenKdmpSettings}
+                                                onNotify={showToast}
                                             />
                                         </Suspense>
                                     )}
@@ -932,6 +1009,8 @@ export function App() {
                                 </Stack>
                             </Container>
                         </Box>
+                        );
+                        })()}
                     </Box>
 
                     <SheetsExportDialog

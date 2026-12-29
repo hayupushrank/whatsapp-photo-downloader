@@ -8,7 +8,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+---
+
+## [0.2.0-beta.6] - 2026-12-29
+
 ### Added
+- **Unified `Validation` Workspace (`client/src/components/validation/ValidationWorkspace.tsx`)**:
+  - Merged **Inspect + Validate + Review** into one viewport-locked workspace (`calc(100vh - 64px)`), eliminating stretched layouts and blank gaps.
+  - Defaults to **`Table / Bulk`** (`KdmpListPage`) and remembers your last selected view in `localStorage` (`wa-drive-batcher-validation-view-mode`).
+  - 3-column split mode provides KDMP sites queue, dark zoomable photo stage + bottom thumbnail strip with checkboxes & batch Approve/Reject, and collapsible right panel with SOP category + example preview, Village/District autocomplete, live `X/34` progress bar, KDMP site status, Remark, Collage preview, and pinned single-line `Approve (A)` / `Reject (R)`.
+- **Dedicated `Report` Hub (`client/src/components/ReportPage.tsx`)**:
+  - Focused export page showing live `Total / Done / Pending / Waiting` summary cards, **`Export Done Only`** switch (default on), **Google Sheets**, **Excel (`.xlsx`)**, **CSV**, **PDF Report**, and **Open Validated Folder**.
+- **Canonical 5-Step Workflow & `Export Done Only` Toggle**:
+  - Added shared `computeRecommendedWorkflowStep()` (`client/src/utils/workflowSteps.ts`) used by both `SimpleHomePage` and `WorkflowPipelineBar` to highlight exactly one next step (`1 → 2 → 3 → 4 → 5`) with 1-click **`Validate Pending`**.
+  - Added **`Export Done Only`** switch to `KdmpExportMenu` (`status: 'Done'` for CSV/XLSX/PDF, `onlyValidated: true` for Google Sheets).
 - **On-Demand "Download by Caption" & Fast WhatsApp In-Chat Search (`POST /api/watcher/download-by-caption`)**:
   - Added `src/whatsapp/captionMatcher.js` (`any` / `all` / `regex` modes with bidi stripping and forward/backward same-sender burst companion inheritance) and `DownloadByCaptionDialog.tsx`, accessible from Simple Home, Inspector, and Batches.
   - Added `src/whatsapp/inChatSearch.js` to jump straight to matching messages via WhatsApp Web's built-in in-chat Search drawer (falling back to scroll scan only for `regex` or when the search drawer is unavailable).
@@ -28,12 +41,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Added `<Autocomplete freeSolo>` (`LocationSuggestFields.tsx`) in both Simple and Advanced Inspector views sourced from `kdmp_sites` + `photos`, auto-filling District when a unique Village match is picked.
 
 ### Changed
+- **Clean Unnumbered 5-Item Sidebar**:
+  - Unified both Simple and Advanced modes to **Home · Download · Validation · Report · Settings** (Advanced keeps `Validated Villages` and `Activity & Retries` under System).
+- **Simple-Mode Spotlight Tour & Help Copy**:
+  - Filtered `SpotlightTour` to skip Advanced-only routes in Simple Mode, added a `KDMP` step, and updated `help.wf.step4.desc` (EN + ID) for right-panel `Approve`/`Reject`, KDMP per-photo/batch review, and non-draggable rows.
 - **Inspector Defaults to `Needs Review`**:
   - `InspectorPage.tsx` now defaults to `['needs_review']` (only photos that failed app validation and need manual human approval), keeping all other filters selectable in the dropdown.
 - **Inspector Right-Panel Action Footer**:
   - Moved **`Approve`** / **`Reject`** (`whiteSpace: 'nowrap'`, equal `36px` height, `(A)` / `(R)` in tooltips) + `⋮` overflow icon to the bottom of `InspectorDetailPane`, removed the wrapping left-queue footer, and added `pb: 1.5` breathing room in the queue list.
 
 ### Fixed
+- **Backend State Conflict & Race Fixes**:
+  - `syncKdmpPhotosWithValidatedFolder()` skips `rejected` photos during `Done` copy and `Pending`/`Waiting` moves; `buildAndSaveKdmpCollage()` excludes `rejected` photos; `applyKdmpPhotosDecision()` and sync helpers invalidate stale collages.
+  - `validateKdmpSite()` and `updateKdmpRecord()` require a non-empty reason/note when manually overriding a site to `Done` before meeting the strict 34-photo SOP quota.
+  - `syncSingleInspectorDecisionToKdmp()` keeps rejected WA photos in `kdmp_photos` with `review_status = 'rejected'` (consistent with the KDMP Detail Modal undo flow).
+  - Fixed the `autoValidateOnDownload` race in `historyScanner.js` by awaiting `validatePhotos()` before `syncWhatsAppBatchPhotosToKdmp()`.
+  - Fixed `handleOpenKdmpSettings()` routing to `'system'` (Google Sheets settings) instead of `'groups'`.
+- **Viewport-Lock Layout Fix**:
+  - Fixed missing `inspect`/`validation` entries in `App.tsx` viewport-lock logic (`calc(100vh - 64px); overflow: hidden;`).
 - **Resilient WhatsApp Web Sidebar Search Box**:
   - Broadened `SELECTORS.sidebarSearchBox` with `<input>` selectors (EN + ID) and added `sidebarSearchTrigger` click retry, `<input>` `inputValue()` clearing, `#pane-side` direct scroll fallback, and `#side` DOM diagnostics on failure.
 - **KDMP Status Overwrite & Legacy Migration Restore**:

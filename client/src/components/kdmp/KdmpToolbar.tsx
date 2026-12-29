@@ -35,7 +35,7 @@ interface KdmpToolbarProps {
     onOpenDrive: () => void;
     onSyncWa: () => void;
     onOpenColumns: (anchor: HTMLElement) => void;
-    onExportSheets: () => void;
+    onExportSheets: (doneOnly: boolean) => void;
 }
 
 export function KdmpToolbar({

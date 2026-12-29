@@ -392,7 +392,7 @@ export const KdmpListPage = memo(function KdmpListPage({
         }
     }, [deletingSite, onNotify]);
 
-    const handleExportSheets = useCallback(async () => {
+    const handleExportSheets = useCallback(async (doneOnly = false) => {
         if (!sheetsConfigured) {
             onNotify(
                 isId
@@ -405,7 +405,8 @@ export const KdmpListPage = memo(function KdmpListPage({
         }
         setExporting(true);
         try {
-            const res = await exportKdmpToSheets({ filters: activeFilters });
+            const exportFilters = doneOnly ? { ...activeFilters, status: 'Done' as const } : activeFilters;
+            const res = await exportKdmpToSheets({ filters: exportFilters, onlyValidated: doneOnly });
             onNotify(res.message, 'success');
             await loadList(false);
         } catch (err: unknown) {

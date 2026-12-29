@@ -36,6 +36,9 @@ interface DashboardPageProps {
     onDrillToBatches: (options?: { group?: string; search?: string }) => void;
     onDrillToInspector: () => void;
     onDrillToValidated: (search?: string) => void;
+    onDrillToKdmp: () => void;
+    onValidatePending?: () => void;
+    validating?: boolean;
     onOpenSheetsExport: () => void;
 }
 
@@ -46,7 +49,9 @@ export function DashboardPage({
     onDrillToBatches,
     onDrillToInspector,
     onDrillToValidated,
-    onOpenSheetsExport,
+    onDrillToKdmp,
+    onValidatePending,
+    validating = false,
 }: DashboardPageProps) {
     const { t } = useI18n();
     const [range, setRange] = useState<DashboardRange>('all');
@@ -97,14 +102,15 @@ export function DashboardPage({
 
     return (
         <Stack spacing={2.25}>
-            {/* 4-Step Operational Workflow Pipeline Bar */}
+            {/* 5-Step Chronological Automation Pipeline Bar */}
             <WorkflowPipelineBar
                 snapshot={snapshot}
                 summary={stats?.summary}
                 onGoToDownloads={() => onDrillToBatches(group ? { group } : undefined)}
                 onGoToInspector={onDrillToInspector}
-                onGoToValidated={() => onDrillToValidated()}
-                onOpenSheetsExport={onOpenSheetsExport}
+                onGoToKdmp={onDrillToKdmp}
+                onValidatePending={onValidatePending}
+                validating={validating}
                 onStartWatcher={onStartWatcher}
             />
 

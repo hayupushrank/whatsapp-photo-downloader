@@ -461,7 +461,11 @@ test('kdmp regression: standardized kdkmp_desa_kecamatan NIK, Koperasi Desa nami
         assert.equal(detail.site.namaKdmp, 'Koperasi Desa Puubunga');
         assert.equal(detail.site.status, 'Pending');
         assert.equal(detail.site.reason, 'No timestamp watermark');
-        assert.equal(detail.site.photoCount, 1);
+        assert.equal(detail.site.photoCount, 2);
+        assert.equal(
+            detail.photos.find((p) => p.waFilename === '002_reject.jpg')?.validationStatus,
+            'rejected'
+        );
         assert.equal(detail.validationLogs.length, 2);
         assert.equal(getKdmpDetail(storage.db, 'kdkmp_puubunga'), null);
 
@@ -969,6 +973,33 @@ test('kdmp per-photo & batch decision: approve/reject WA & Drive photos, keep re
         assert.equal(rejRes.photos.length, 2);
         assert.ok(rejRes.photos.every((p) => p.validationStatus === 'rejected'));
         assert.equal(rejRes.site.status, 'Pending');
+
+        // Guard: manual Done with <34 approved SOP photos and empty reason is blocked!
+        const { validateKdmpSite } = require('../src/controller/kdmpRunner');
+        await assert.rejects(
+            () =>
+                validateKdmpSite(controller, {
+                    nikKdmp: 'kdkmp_ahuawali_puriala',
+                    status: 'Done',
+                    reason: '',
+                    skipCollage: false,
+                }),
+            /Manual Done requires a reason\/note/
+        );
+
+        // With explicit reason, manual Done saves — AND MUST NOT resurrect rejected photos into validated/!
+        await validateKdmpSite(controller, {
+            nikKdmp: 'kdkmp_ahuawali_puriala',
+            status: 'Done',
+            reason: 'Client approved exception',
+            skipCollage: false,
+        });
+        const afterManualDone = getKdmpDetail(storage.db, 'kdkmp_ahuawali_puriala');
+        assert.equal(afterManualDone.site.status, 'Done');
+        assert.ok(
+            afterManualDone.photos.every((p) => p.validationStatus === 'rejected'),
+            'Previously rejected photos must remain rejected after manual Done'
+        );
 
         // Undo by approving WA photo again
         const undoRes = await decideKdmpPhotos(controller, {

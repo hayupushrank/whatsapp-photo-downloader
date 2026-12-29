@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import {
     Box,
     Button,
@@ -14,6 +14,7 @@ import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import CheckIcon from '@mui/icons-material/Check';
 import { useI18n } from '../i18n/I18nContext';
+import { useUiMode } from '../context/UiModeContext';
 import type { AppLang, TranslationKey } from '../i18n/translations';
 import type { NavSection } from './SidebarNav';
 
@@ -26,6 +27,7 @@ interface TourStepDef {
     titleKey: TranslationKey;
     bodyKey: TranslationKey;
     preferredPlacement?: 'bottom' | 'right' | 'left' | 'top' | 'center';
+    advancedOnly?: boolean;
 }
 
 const TOUR_STEPS: TourStepDef[] = [
@@ -51,6 +53,7 @@ const TOUR_STEPS: TourStepDef[] = [
         titleKey: 'tour.s3.title',
         bodyKey: 'tour.s3.body',
         preferredPlacement: 'bottom',
+        advancedOnly: true,
     },
     {
         id: 'nav-batches',
@@ -59,6 +62,7 @@ const TOUR_STEPS: TourStepDef[] = [
         titleKey: 'tour.s4.title',
         bodyKey: 'tour.s4.body',
         preferredPlacement: 'right',
+        advancedOnly: true,
     },
     {
         id: 'nav-inspector',
@@ -75,6 +79,15 @@ const TOUR_STEPS: TourStepDef[] = [
         titleKey: 'tour.s6.title',
         bodyKey: 'tour.s6.body',
         preferredPlacement: 'right',
+        advancedOnly: true,
+    },
+    {
+        id: 'nav-kdmp',
+        targetSelector: '[data-tour="nav-kdmp"]',
+        section: 'kdmp',
+        titleKey: 'tour.kdmp.title',
+        bodyKey: 'tour.kdmp.body',
+        preferredPlacement: 'right',
     },
     {
         id: 'nav-logs',
@@ -83,6 +96,7 @@ const TOUR_STEPS: TourStepDef[] = [
         titleKey: 'tour.s7.title',
         bodyKey: 'tour.s7.body',
         preferredPlacement: 'right',
+        advancedOnly: true,
     },
     {
         id: 'nav-settings',
@@ -175,11 +189,16 @@ function computeCardPosition(
 
 export function SpotlightTour({ open, onClose, onNavigateSection }: SpotlightTourProps) {
     const { lang, setLang, t } = useI18n();
+    const { isSimple } = useUiMode();
+    const activeSteps = useMemo(
+        () => (isSimple ? TOUR_STEPS.filter((s) => !s.advancedOnly) : TOUR_STEPS),
+        [isSimple]
+    );
     const [stepIndex, setStepIndex] = useState(0);
     const [rect, setRect] = useState<SpotlightRect | null>(null);
     const [vp, setVp] = useState({ w: window.innerWidth, h: window.innerHeight });
 
-    const step = TOUR_STEPS[stepIndex] || TOUR_STEPS[0];
+    const step = activeSteps[stepIndex] || activeSteps[0];
 
     const finishTour = useCallback(() => {
         try {
@@ -259,10 +278,10 @@ export function SpotlightTour({ open, onClose, onNavigateSection }: SpotlightTou
                 finishTour();
             } else if (e.key === 'ArrowRight' || e.key === 'Enter') {
                 e.preventDefault();
-                if (stepIndex >= TOUR_STEPS.length - 1) {
+                if (stepIndex >= activeSteps.length - 1) {
                     finishTour();
                 } else {
-                    setStepIndex((i) => Math.min(TOUR_STEPS.length - 1, i + 1));
+                    setStepIndex((i) => Math.min(activeSteps.length - 1, i + 1));
                 }
             } else if (e.key === 'ArrowLeft') {
                 e.preventDefault();
@@ -276,8 +295,8 @@ export function SpotlightTour({ open, onClose, onNavigateSection }: SpotlightTou
     if (!open) return null;
 
     const cardPos = computeCardPosition(rect, step.preferredPlacement, vp.w, vp.h);
-    const progressPct = Math.round(((stepIndex + 1) / TOUR_STEPS.length) * 100);
-    const isLast = stepIndex === TOUR_STEPS.length - 1;
+    const progressPct = Math.round(((stepIndex + 1) / activeSteps.length) * 100);
+    const isLast = stepIndex === activeSteps.length - 1;
 
     return (
         <Box
@@ -360,7 +379,7 @@ export function SpotlightTour({ open, onClose, onNavigateSection }: SpotlightTou
                         <Stack direction="row" alignItems="center" spacing={0.75}>
                             <AutoAwesomeIcon fontSize="small" color="primary" />
                             <Typography variant="caption" fontWeight={800} color="primary.main">
-                                {t('tour.stepCounter', { current: stepIndex + 1, total: TOUR_STEPS.length })}
+                                {t('tour.stepCounter', { current: stepIndex + 1, total: activeSteps.length })}
                             </Typography>
                         </Stack>
                         <Button size="small" color="inherit" onClick={finishTour} sx={{ minWidth: 0, px: 1, fontSize: '0.75rem' }}>
@@ -431,7 +450,7 @@ export function SpotlightTour({ open, onClose, onNavigateSection }: SpotlightTou
                                 if (isLast) {
                                     finishTour();
                                 } else {
-                                    setStepIndex((i) => Math.min(TOUR_STEPS.length - 1, i + 1));
+                                    setStepIndex((i) => Math.min(activeSteps.length - 1, i + 1));
                                 }
                             }}
                         >

@@ -315,12 +315,29 @@ async function downloadPhotoQueue(controller, pendingItems, uploader, settings, 
     }
 
     // Finalize batch status from 'Saving' -> 'Done' (unless already 'Partial/Error')
-    const touchedBatches = [];
     for (const batchId of touchedBatchIds) {
         const batch = controller.storage.getBatchById(batchId);
         if (batch && batch.status === 'Saving') {
             await controller.storage.setBatchStatus(batchId, 'Done');
         }
+    }
+
+    // Run optional auto-validation BEFORE syncing to KDMP so kdmp_photos gets post-validation paths/statuses (no race)
+    if (
+        settings.validation?.autoValidateOnDownload &&
+        touchedBatchIds.size > 0 &&
+        !controller.stopRequested &&
+        !controller.validationProgress.running
+    ) {
+        try {
+            await controller.validatePhotos({ batchIds: Array.from(touchedBatchIds) });
+        } catch (err) {
+            controller.emitLog('error', `Auto-validation error: ${err.message}`);
+        }
+    }
+
+    const touchedBatches = [];
+    for (const batchId of touchedBatchIds) {
         const refreshed = controller.storage.getBatchById(batchId);
         if (refreshed) touchedBatches.push(refreshed);
     }
@@ -369,18 +386,6 @@ async function downloadPhotoQueue(controller, pendingItems, uploader, settings, 
 
     await controller.storage.flush();
     controller.broadcastState();
-
-    // Optional auto-validate after download if enabled in Settings
-    if (
-        settings.validation?.autoValidateOnDownload &&
-        touchedBatchIds.size > 0 &&
-        !controller.stopRequested &&
-        !controller.validationProgress.running
-    ) {
-        controller.validatePhotos({ batchIds: Array.from(touchedBatchIds) }).catch((err) => {
-            controller.emitLog('error', `Auto-validation error: ${err.message}`);
-        });
-    }
 }
 
 /**

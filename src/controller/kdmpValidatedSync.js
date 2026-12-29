@@ -122,6 +122,10 @@ async function syncKdmpPhotosWithValidatedFolder(
         await fsp.mkdir(targetDir, { recursive: true });
 
         for (const p of photos) {
+            // Respect explicit per-photo rejected decisions — never resurrect rejected photos into validated/
+            if (p.validationStatus === 'rejected' || p.reviewStatus === 'rejected') {
+                continue;
+            }
             if (p.source === 'drive' && p.driveFileId) {
                 if (typeof resolveDriveBuffer !== 'function') {
                     skippedMissing += 1;
@@ -217,6 +221,10 @@ async function syncKdmpPhotosWithValidatedFolder(
     } else {
         // Pending or Waiting -> move previously validated files into validated/_needs_review/
         for (const p of photos) {
+            // Preserve explicit per-photo rejected decisions
+            if (p.validationStatus === 'rejected' || p.reviewStatus === 'rejected') {
+                continue;
+            }
             if (p.source === 'drive') {
                 if (
                     p.localPath &&
@@ -411,6 +419,11 @@ async function applyKdmpPhotosDecision(
             await removeDirIfEmpty(oldDir, validatedRootDir);
         }
     }
+
+    // Invalidate existing collage so next view/export rebuilds cleanly without rejected photos
+    db.prepare(
+        "UPDATE kdmp_sites SET collage_local_path = '', collage_updated_at = NULL WHERE nik_kdmp = ?"
+    ).run(detail.site.nikKdmp);
 
     recalcSiteCountsInDb(db, detail.site.nikKdmp);
     applyAutoStatusToSite(db, detail.site.nikKdmp);
