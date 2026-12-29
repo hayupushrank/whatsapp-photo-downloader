@@ -2,34 +2,236 @@
  * Pure, unit-testable parsing & timing helpers for WhatsApp Web extraction.
  */
 
-function parsePrePlainText(attrValue, fallbackNow = new Date()) {
+const MONTH_NAME_MAP = {
+    jan: 1, january: 1, januari: 1,
+    feb: 2, february: 2, februari: 2,
+    mar: 3, march: 3, maret: 3,
+    apr: 4, april: 4,
+    may: 5, mei: 5,
+    jun: 6, june: 6, juni: 6,
+    jul: 7, july: 7, juli: 7,
+    aug: 8, august: 8, agustus: 8, agu: 8, agt: 8,
+    sep: 9, sept: 9, september: 9,
+    oct: 10, october: 10, oktober: 10, okt: 10,
+    nov: 11, november: 11,
+    dec: 12, december: 12, desember: 12, des: 12,
+};
+
+/**
+ * Validate and normalize a local calendar date string in strict `YYYY-MM-DD` format.
+ * Returns '' for empty/nullish input. Throws when `strict` is true and input is invalid.
+ */
+function normalizeDateOnlyString(raw, { strict = false, label = 'Date' } = {}) {
+    const trimmed = String(raw ?? '').trim();
+    if (!trimmed) return '';
+    const m = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) {
+        if (strict) throw new Error(`${label} must use YYYY-MM-DD format.`);
+        return '';
+    }
+    const year = parseInt(m[1], 10);
+    const month = parseInt(m[2], 10);
+    const day = parseInt(m[3], 10);
+    const probe = new Date(year, month - 1, day, 12, 0, 0, 0);
+    if (
+        Number.isNaN(probe.getTime()) ||
+        probe.getFullYear() !== year ||
+        probe.getMonth() !== month - 1 ||
+        probe.getDate() !== day
+    ) {
+        if (strict) throw new Error(`${label} is not a valid calendar date (${trimmed}).`);
+        return '';
+    }
+    return trimmed;
+}
+
+function parseDateOnlyBounds(dateFrom, dateTo) {
+    const normFrom = normalizeDateOnlyString(dateFrom);
+    const normTo = normalizeDateOnlyString(dateTo);
+    let startMs = null;
+    let endMs = null;
+    if (normFrom) {
+        const [y, m, d] = normFrom.split('-').map(Number);
+        startMs = new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
+    }
+    if (normTo) {
+        const [y, m, d] = normTo.split('-').map(Number);
+        endMs = new Date(y, m - 1, d, 23, 59, 59, 999).getTime();
+    }
+    return { dateFrom: normFrom, dateTo: normTo, startMs, endMs };
+}
+
+/**
+ * Evaluate whether a WhatsApp message timestamp falls within an inclusive local calendar date range.
+ * Unknown/unreadable timestamps are safely included (`match: true, relation: 'unknown'`).
+ */
+function evaluateDateRange(timestampIso, dateRange = {}, { hasExplicitDate = true } = {}) {
+    const { dateFrom, dateTo, startMs, endMs } = parseDateOnlyBounds(
+        dateRange?.dateFrom,
+        dateRange?.dateTo
+    );
+    if (!dateFrom && !dateTo) {
+        return { match: true, relation: 'unbounded' };
+    }
+    if (!hasExplicitDate || !timestampIso) {
+        return { match: true, relation: 'unknown' };
+    }
+    const ms = Date.parse(String(timestampIso));
+    if (!Number.isFinite(ms)) {
+        return { match: true, relation: 'unknown' };
+    }
+    if (startMs !== null && ms < startMs) {
+        return { match: false, relation: 'before' };
+    }
+    if (endMs !== null && ms > endMs) {
+        return { match: false, relation: 'after' };
+    }
+    return { match: true, relation: 'in_range' };
+}
+
+/**
+ * Parse WhatsApp Web chat date separator pills ("TODAY", "HARI INI", "YESTERDAY", "KEMARIN",
+ * "26/12/2026", "26 December 2026", "26 Desember 2026", "December 26, 2026").
+ */
+function parseWhatsAppDateDivider(text, fallbackNow = new Date()) {
+    const raw = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!raw || raw.length > 48) return null;
+
+    if (/^(?:today|hari ini)$/i.test(raw)) {
+        return new Date(fallbackNow.getFullYear(), fallbackNow.getMonth(), fallbackNow.getDate(), 12, 0, 0, 0);
+    }
+    if (/^(?:yesterday|kemarin)$/i.test(raw)) {
+        const d = new Date(fallbackNow.getFullYear(), fallbackNow.getMonth(), fallbackNow.getDate(), 12, 0, 0, 0);
+        d.setDate(d.getDate() - 1);
+        return d;
+    }
+
+    // Numeric date: DD/MM/YYYY or MM/DD/YYYY (also supports '-')
+    const numMatch = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
+    if (numMatch) {
+        const partA = parseInt(numMatch[1], 10);
+        const partB = parseInt(numMatch[2], 10);
+        let year = parseInt(numMatch[3], 10);
+        if (year < 100) year += 2000;
+        let day = partA;
+        let month = partB;
+        if (partA <= 12 && partB > 12) {
+            month = partA;
+            day = partB;
+        }
+        const d = new Date(year, month - 1, day, 12, 0, 0, 0);
+        if (
+            !Number.isNaN(d.getTime()) &&
+            d.getFullYear() === year &&
+            d.getMonth() === month - 1 &&
+            d.getDate() === day
+        ) {
+            return d;
+        }
+        return null;
+    }
+
+    // ISO date: YYYY-MM-DD
+    const isoMatch = raw.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/);
+    if (isoMatch) {
+        const year = parseInt(isoMatch[1], 10);
+        const month = parseInt(isoMatch[2], 10);
+        const day = parseInt(isoMatch[3], 10);
+        const d = new Date(year, month - 1, day, 12, 0, 0, 0);
+        if (!Number.isNaN(d.getTime()) && d.getFullYear() === year && d.getMonth() === month - 1 && d.getDate() === day) {
+            return d;
+        }
+        return null;
+    }
+
+    // "26 December 2026" or "26 Desember 2026" or "Sabtu, 26 Desember 2026"
+    const dmyMatch = raw.match(/(?:^|,\s*)(\d{1,2})\s+([A-Za-z]+)\.?\s+(\d{4})$/);
+    if (dmyMatch) {
+        const day = parseInt(dmyMatch[1], 10);
+        const month = MONTH_NAME_MAP[dmyMatch[2].toLowerCase()];
+        const year = parseInt(dmyMatch[3], 10);
+        if (month) {
+            const d = new Date(year, month - 1, day, 12, 0, 0, 0);
+            if (!Number.isNaN(d.getTime()) && d.getDate() === day) return d;
+        }
+    }
+
+    // "December 26, 2026" or "Saturday, December 26, 2026"
+    const mdyMatch = raw.match(/(?:^|,\s*)([A-Za-z]+)\.?\s+(\d{1,2}),?\s+(\d{4})$/);
+    if (mdyMatch) {
+        const month = MONTH_NAME_MAP[mdyMatch[1].toLowerCase()];
+        const day = parseInt(mdyMatch[2], 10);
+        const year = parseInt(mdyMatch[3], 10);
+        if (month) {
+            const d = new Date(year, month - 1, day, 12, 0, 0, 0);
+            if (!Number.isNaN(d.getTime()) && d.getDate() === day) return d;
+        }
+    }
+
+    return null;
+}
+
+function parsePrePlainText(attrValue, fallbackNow = new Date(), fallbackDate = null) {
     if (!attrValue || typeof attrValue !== 'string') {
+        if (fallbackDate instanceof Date && !Number.isNaN(fallbackDate.getTime())) {
+            return {
+                sender: null,
+                timestamp: fallbackDate.toISOString(),
+                hasExplicitDate: true,
+            };
+        }
         return {
             sender: null,
             timestamp: fallbackNow.toISOString(),
+            hasExplicitDate: false,
         };
     }
 
     const trimmed = attrValue.trim();
     const match = trimmed.match(/^\[([^\]]+)\]\s*(.+?):?\s*$/);
     if (!match) {
+        if (fallbackDate instanceof Date && !Number.isNaN(fallbackDate.getTime())) {
+            return {
+                sender: trimmed.replace(/:\s*$/, '') || null,
+                timestamp: fallbackDate.toISOString(),
+                hasExplicitDate: true,
+            };
+        }
         return {
             sender: trimmed.replace(/:\s*$/, '') || null,
             timestamp: fallbackNow.toISOString(),
+            hasExplicitDate: false,
         };
     }
 
     const rawDatePart = match[1].trim();
     const sender = match[2].trim() || null;
-    const parsedDate = parseWhatsAppTimestamp(rawDatePart, fallbackNow);
+    const parsedResult = parseWhatsAppTimestamp(rawDatePart, fallbackNow, { returnMeta: true });
+    if (parsedResult.parsed) {
+        return {
+            sender,
+            timestamp: parsedResult.date.toISOString(),
+            hasExplicitDate: true,
+        };
+    }
+    if (fallbackDate instanceof Date && !Number.isNaN(fallbackDate.getTime())) {
+        return {
+            sender,
+            timestamp: fallbackDate.toISOString(),
+            hasExplicitDate: true,
+        };
+    }
 
     return {
         sender,
-        timestamp: parsedDate.toISOString(),
+        timestamp: fallbackNow.toISOString(),
+        hasExplicitDate: false,
     };
 }
 
-function parseWhatsAppTimestamp(raw, fallbackNow = new Date()) {
+function parseWhatsAppTimestamp(raw, fallbackNow = new Date(), { returnMeta = false } = {}) {
+    const finish = (date, parsed) => (returnMeta ? { date, parsed } : date);
+
     // Format 1: "HH:MM[ AM/PM], DD/MM/YYYY" or "HH.MM, DD/MM/YYYY"
     const m1 = raw.match(
         /^(\d{1,2})[:.](\d{2})(?:\s*(AM|PM))?,\s*(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/i
@@ -57,7 +259,7 @@ function parseWhatsAppTimestamp(raw, fallbackNow = new Date()) {
         }
 
         const d = new Date(year, month - 1, day, hours, minutes, 0, 0);
-        if (!Number.isNaN(d.getTime())) return d;
+        if (!Number.isNaN(d.getTime())) return finish(d, true);
     }
 
     // Format 2: "YYYY-MM-DD HH:MM" or "YYYY/MM/DD, HH:MM"
@@ -72,13 +274,13 @@ function parseWhatsAppTimestamp(raw, fallbackNow = new Date()) {
             0,
             0
         );
-        if (!Number.isNaN(d.getTime())) return d;
+        if (!Number.isNaN(d.getTime())) return finish(d, true);
     }
 
     const nativeParsed = new Date(raw);
-    if (!Number.isNaN(nativeParsed.getTime())) return nativeParsed;
+    if (!Number.isNaN(nativeParsed.getTime())) return finish(nativeParsed, true);
 
-    return fallbackNow;
+    return finish(fallbackNow, false);
 }
 
 function randomBetween(minMs, maxMs) {
@@ -346,6 +548,10 @@ function extractCleanChatTitlesFromRows(rowSnapshots) {
 }
 
 module.exports = {
+    normalizeDateOnlyString,
+    parseDateOnlyBounds,
+    evaluateDateRange,
+    parseWhatsAppDateDivider,
     parsePrePlainText,
     parseWhatsAppTimestamp,
     parseAlbumCounterCaption,

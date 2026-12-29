@@ -3,6 +3,7 @@ import {
     Alert,
     Box,
     Button,
+    Chip,
     CircularProgress,
     Divider,
     IconButton,
@@ -17,14 +18,23 @@ import AddIcon from '@mui/icons-material/Add';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import GroupsIcon from '@mui/icons-material/Groups';
+import { useI18n } from '../../i18n/I18nContext';
 import { MONO_FONT } from '../../theme';
 import type { GroupConfig } from '../../types';
+import {
+    DateRangePresetBar,
+    formatDisplayDateRange,
+    isDateRangeInvalid,
+} from '../DateRangePresetBar';
 
 interface GroupsSettingsSectionProps {
     driveSyncFolder: string;
+    downloadDateFrom: string;
+    downloadDateTo: string;
     groups: GroupConfig[];
     browsingTarget: string | null;
     onChangeDriveSyncFolder: (val: string) => void;
+    onChangeDownloadDateRange: (next: { dateFrom: string; dateTo: string }) => void;
     onChangeGroups: (groups: GroupConfig[]) => void;
     onBrowseFolder: (
         targetKey: string,
@@ -38,15 +48,24 @@ interface GroupsSettingsSectionProps {
 
 export function GroupsSettingsSection({
     driveSyncFolder,
+    downloadDateFrom,
+    downloadDateTo,
     groups,
     browsingTarget,
     onChangeDriveSyncFolder,
+    onChangeDownloadDateRange,
     onChangeGroups,
     onBrowseFolder,
     onOpenGroupPicker,
     onNotify,
 }: GroupsSettingsSectionProps) {
+    const { t } = useI18n();
     const [newGroupName, setNewGroupName] = useState('');
+    const globalRangeLabel = formatDisplayDateRange(
+        downloadDateFrom,
+        downloadDateTo,
+        t('dateRange.allDatesLabel')
+    );
 
     const handleAddGroup = () => {
         const trimmed = newGroupName.trim();
@@ -58,7 +77,7 @@ export function GroupsSettingsSection({
         }
         onChangeGroups([
             ...groups,
-            { id: crypto.randomUUID(), name: trimmed, enabled: true, outputFolder: '' },
+            { id: crypto.randomUUID(), name: trimmed, enabled: true, outputFolder: '', dateFrom: '', dateTo: '' },
         ]);
         setNewGroupName('');
     };
@@ -110,7 +129,18 @@ export function GroupsSettingsSection({
                 </Stack>
             </Box>
 
-            <Divider />
+            <Divider sx={{ my: 2 }} />
+
+            <Paper variant="outlined" sx={{ p: 1.75, borderRadius: 2, bgcolor: 'background.default' }}>
+                <DateRangePresetBar
+                    dateFrom={downloadDateFrom}
+                    dateTo={downloadDateTo}
+                    onChange={onChangeDownloadDateRange}
+                    helperText={t('dateRange.subtitle')}
+                />
+            </Paper>
+
+            <Divider sx={{ my: 2 }} />
 
             <Stack spacing={1.25}>
                 <Stack direction="row" justifyContent="space-between" alignItems="center">
@@ -249,6 +279,88 @@ export function GroupsSettingsSection({
                                             Browse
                                         </Button>
                                     </Stack>
+
+                                    {/* Optional Per-Group Date Range Override */}
+                                    {(() => {
+                                        const hasOverride = Boolean(grp.dateFrom || grp.dateTo);
+                                        const invalidOverride = isDateRangeInvalid(grp.dateFrom, grp.dateTo);
+                                        return (
+                                            <Stack
+                                                direction={{ xs: 'column', sm: 'row' }}
+                                                spacing={1}
+                                                alignItems={{ xs: 'stretch', sm: 'center' }}
+                                                sx={{ pt: 0.25 }}
+                                            >
+                                                <TextField
+                                                    type="date"
+                                                    size="small"
+                                                    label={`${t('dateRange.from')} (${t('common.optional')})`}
+                                                    value={grp.dateFrom || ''}
+                                                    error={invalidOverride}
+                                                    onChange={(e) =>
+                                                        handleUpdateGroup(grp.id, {
+                                                            dateFrom: e.target.value,
+                                                        })
+                                                    }
+                                                    slotProps={{ inputLabel: { shrink: true } }}
+                                                    sx={{ flex: '0 1 175px' }}
+                                                />
+                                                <TextField
+                                                    type="date"
+                                                    size="small"
+                                                    label={`${t('dateRange.to')} (${t('common.optional')})`}
+                                                    value={grp.dateTo || ''}
+                                                    error={invalidOverride}
+                                                    onChange={(e) =>
+                                                        handleUpdateGroup(grp.id, {
+                                                            dateTo: e.target.value,
+                                                        })
+                                                    }
+                                                    slotProps={{ inputLabel: { shrink: true } }}
+                                                    sx={{ flex: '0 1 175px' }}
+                                                />
+                                                <Stack
+                                                    direction="row"
+                                                    spacing={0.75}
+                                                    alignItems="center"
+                                                    sx={{ minWidth: 0, flex: 1 }}
+                                                >
+                                                    {invalidOverride ? (
+                                                        <Typography variant="caption" color="error.main" fontWeight={600}>
+                                                            {t('dateRange.invalidOrder')}
+                                                        </Typography>
+                                                    ) : hasOverride ? (
+                                                        <>
+                                                            <Chip
+                                                                size="small"
+                                                                color="primary"
+                                                                variant="outlined"
+                                                                label={t('dateRange.overrideActive')}
+                                                                sx={{ height: 22, fontSize: '0.68rem', fontWeight: 700 }}
+                                                            />
+                                                            <Button
+                                                                size="small"
+                                                                color="inherit"
+                                                                onClick={() =>
+                                                                    handleUpdateGroup(grp.id, {
+                                                                        dateFrom: '',
+                                                                        dateTo: '',
+                                                                    })
+                                                                }
+                                                                sx={{ fontSize: '0.7rem', py: 0.1, minWidth: 'auto' }}
+                                                            >
+                                                                {t('dateRange.resetOverride')}
+                                                            </Button>
+                                                        </>
+                                                    ) : (
+                                                        <Typography variant="caption" color="text.secondary" noWrap>
+                                                            {t('dateRange.inheritingGlobal', { range: globalRangeLabel })}
+                                                        </Typography>
+                                                    )}
+                                                </Stack>
+                                            </Stack>
+                                        );
+                                    })()}
                                 </Stack>
                             </Paper>
                         ))}

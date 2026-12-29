@@ -4,6 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 
 const { StateStorage } = require('../storage/StateStorage');
+const { resolveEffectiveDateRange } = require('../storage/defaults');
 const {
     BatchManager,
     resolveGroupOutputFolder,
@@ -1037,10 +1038,69 @@ class WatcherController {
     }
 
     /**
+     * When global or per-group download date ranges change in Settings, clear
+     * `_historyDoneGroups` for affected group(s) so the next cycle rescans cleanly.
+     */
+    invalidateHistoryForDateRangeChanges(prevSettings, nextSettings) {
+        const prevGroups = Array.isArray(prevSettings?.groups) ? prevSettings.groups : [];
+        const nextGroups = Array.isArray(nextSettings?.groups) ? nextSettings.groups : [];
+        const prevMap = new Map(prevGroups.map((g) => [g.name.trim().toLowerCase(), g]));
+        const changedGroupNames = [];
+
+        for (const ng of nextGroups) {
+            const key = ng.name.trim().toLowerCase();
+            const pg = prevMap.get(key);
+            const prevEff = resolveEffectiveDateRange(pg || null, prevSettings);
+            const nextEff = resolveEffectiveDateRange(ng, nextSettings);
+            if (prevEff.dateFrom !== nextEff.dateFrom || prevEff.dateTo !== nextEff.dateTo) {
+                this._historyDoneGroups.delete(key);
+                changedGroupNames.push(ng.name);
+            }
+        }
+
+        const globalChanged =
+            String(prevSettings?.downloadDateFrom || '') !== String(nextSettings?.downloadDateFrom || '') ||
+            String(prevSettings?.downloadDateTo || '') !== String(nextSettings?.downloadDateTo || '');
+
+        if (globalChanged) {
+            // Also clear any previously cached keys not present in nextGroups
+            for (const gKey of Array.from(this._historyDoneGroups)) {
+                const ng = nextGroups.find((g) => g.name.trim().toLowerCase() === gKey);
+                if (!ng || (!ng.dateFrom && !ng.dateTo)) {
+                    this._historyDoneGroups.delete(gKey);
+                }
+            }
+        }
+
+        if (changedGroupNames.length > 0 || globalChanged) {
+            if (this.state === 'Running') {
+                this.rescanRequested = true;
+            }
+            const label =
+                changedGroupNames.length > 0
+                    ? changedGroupNames.join(', ')
+                    : 'all groups inheriting global range';
+            this.emitLog(
+                'info',
+                `Download date range updated — queued fresh history scan for: ${label}.`,
+                null,
+                { module: 'watcher' }
+            );
+        }
+
+        return { changedGroups: changedGroupNames, globalChanged };
+    }
+
+    /**
      * Save user-selected WhatsApp group(s) into SQLite settings and optionally
      * start monitoring immediately in the already-open WhatsApp Web session.
      */
-    async confirmSelectedGroups({ groupNames = [], startMonitoring = true } = {}) {
+    async confirmSelectedGroups({
+        groupNames = [],
+        startMonitoring = true,
+        dateFrom = undefined,
+        dateTo = undefined,
+    } = {}) {
         const cleaned = [];
         const seen = new Set();
         for (const raw of Array.isArray(groupNames) ? groupNames : []) {
@@ -1076,12 +1136,19 @@ class WatcherController {
                     name,
                     enabled: true,
                     outputFolder: '',
+                    dateFrom: '',
+                    dateTo: '',
                 });
                 addedCount += 1;
             }
         }
 
-        const updatedSettings = await this.storage.updateSettings({ groups: existingGroups });
+        const settingsPatch = { groups: existingGroups };
+        if (dateFrom !== undefined) settingsPatch.downloadDateFrom = String(dateFrom || '').trim();
+        if (dateTo !== undefined) settingsPatch.downloadDateTo = String(dateTo || '').trim();
+
+        const updatedSettings = await this.storage.updateSettings(settingsPatch);
+        this.invalidateHistoryForDateRangeChanges(currentSettings, updatedSettings);
         this.emitLog(
             'success',
             `Configured ${cleaned.length} WhatsApp group(s) (${addedCount} added, ${enabledExistingCount} re-enabled): ${cleaned.join(', ')}`

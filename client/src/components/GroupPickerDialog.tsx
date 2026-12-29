@@ -30,6 +30,7 @@ import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import SearchIcon from '@mui/icons-material/Search';
 import { confirmSelectedGroups, fetchWhatsAppGroups } from '../api';
+import { DateRangePresetBar, isDateRangeInvalid } from './DateRangePresetBar';
 import type { DiscoveredChatsState, GroupConfig, WatcherState, WhatsAppCategory } from '../types';
 
 interface GroupPickerDialogProps {
@@ -38,6 +39,8 @@ interface GroupPickerDialogProps {
     statusDetail: string;
     discoveredChats?: DiscoveredChatsState;
     existingGroups: GroupConfig[];
+    defaultDateFrom?: string;
+    defaultDateTo?: string;
     onClose: () => void;
     onNotify: (message: string, severity?: 'success' | 'error' | 'info') => void;
 }
@@ -56,6 +59,8 @@ export function GroupPickerDialog({
     statusDetail,
     discoveredChats,
     existingGroups,
+    defaultDateFrom = '',
+    defaultDateTo = '',
     onClose,
     onNotify,
 }: GroupPickerDialogProps) {
@@ -63,6 +68,10 @@ export function GroupPickerDialog({
     const [selectedCategory, setSelectedCategory] = useState<string>('Groups');
     const [groups, setGroups] = useState<string[]>([]);
     const [selectedNames, setSelectedNames] = useState<string[]>([]);
+    const [dateRange, setDateRange] = useState<{ dateFrom: string; dateTo: string }>({
+        dateFrom: defaultDateFrom,
+        dateTo: defaultDateTo,
+    });
     const [search, setSearch] = useState('');
     const [loading, setLoading] = useState(false);
     const [submitting, setSubmitting] = useState(false);
@@ -120,6 +129,7 @@ export function GroupPickerDialog({
         if (!open) return;
         setSearch('');
         setError(null);
+        setDateRange({ dateFrom: defaultDateFrom, dateTo: defaultDateTo });
         if (
             (!discoveredChats || (!discoveredChats.scannedAt && !discoveredChats.scanning)) &&
             watcherState !== 'Starting' &&
@@ -161,14 +171,18 @@ export function GroupPickerDialog({
         });
     };
 
+    const dateRangeInvalid = isDateRangeInvalid(dateRange.dateFrom, dateRange.dateTo);
+
     const handleConfirm = async () => {
-        if (selectedNames.length === 0 || submitting) return;
+        if (selectedNames.length === 0 || submitting || dateRangeInvalid) return;
         setSubmitting(true);
         setError(null);
         try {
             const res = await confirmSelectedGroups({
                 groupNames: selectedNames,
                 startMonitoring: isFirstTimeSelection,
+                dateFrom: dateRange.dateFrom,
+                dateTo: dateRange.dateTo,
             });
             onNotify(res.message || `Saved ${selectedNames.length} group(s).`, 'success');
             setSelectedNames([]);
@@ -379,6 +393,16 @@ export function GroupPickerDialog({
                             </List>
                         )}
                     </Paper>
+
+                    {/* Compact Pre-Scan Download Date Range Picker */}
+                    <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 1.5, bgcolor: 'background.default' }}>
+                        <DateRangePresetBar
+                            compact
+                            dateFrom={dateRange.dateFrom}
+                            dateTo={dateRange.dateTo}
+                            onChange={setDateRange}
+                        />
+                    </Paper>
                 </Stack>
             </DialogContent>
 
@@ -392,7 +416,7 @@ export function GroupPickerDialog({
                     </Button>
                     <Button
                         variant="contained"
-                        disabled={selectedNames.length === 0 || submitting || isScanning}
+                        disabled={selectedNames.length === 0 || submitting || isScanning || dateRangeInvalid}
                         startIcon={
                             submitting ? (
                                 <CircularProgress size={16} color="inherit" />

@@ -1,6 +1,8 @@
 const { SELECTORS } = require('./selectors');
 const {
     parsePrePlainText,
+    parseWhatsAppDateDivider,
+    evaluateDateRange,
     mergeChronologicalPhotoPass,
     extractCleanChatTitlesFromRows,
     randomBetween,
@@ -289,6 +291,35 @@ async function scanVisiblePhotoMessages(page, mediaFilters = {}) {
             const results = [];
             let lastKnownSender = null;
             let lastKnownSenderNumber = null;
+
+            // Map each message row to its nearest preceding chat date separator divider (e.g. "TODAY", "26/12/2026", "26 Desember 2026")
+            const dividerByRow = new Map();
+            const DATE_DIVIDER_RE =
+                /^(?:today|hari ini|yesterday|kemarin|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|(?:[A-Za-z]+,\s*)?\d{1,2}\s+[A-Za-z]+\.?\s+\d{4}|(?:[A-Za-z]+,\s*)?[A-Za-z]+\.?\s+\d{1,2},?\s+\d{4})$/i;
+            const mainRoot = document.querySelector('#main');
+            if (mainRoot && rows.length > 0) {
+                const rowSet = new Set(rows);
+                let activeDividerText = null;
+                const walker = document.createTreeWalker(mainRoot, NodeFilter.SHOW_ELEMENT);
+                let node = walker.nextNode();
+                while (node) {
+                    if (rowSet.has(node)) {
+                        if (activeDividerText) dividerByRow.set(node, activeDividerText);
+                    } else if (
+                        node.tagName === 'SPAN' &&
+                        node.children.length === 0 &&
+                        !node.closest('[data-id]') &&
+                        !node.closest('header') &&
+                        !node.closest('footer')
+                    ) {
+                        const txt = (node.textContent || '').replace(/\s+/g, ' ').trim();
+                        if (txt.length >= 4 && txt.length <= 48 && DATE_DIVIDER_RE.test(txt)) {
+                            activeDividerText = txt;
+                        }
+                    }
+                    node = walker.nextNode();
+                }
+            }
 
             const PHONE_ONLY_RE = /^\+?\d[\d\s().-]{6,}\d$/;
             const PLUS_BADGE_RE = /^\+(\d{1,4})$/;
@@ -592,6 +623,7 @@ async function scanVisiblePhotoMessages(page, mediaFilters = {}) {
                         estimatedCount,
                         imgIndex: 0,
                         prePlainText,
+                        dividerText: dividerByRow.get(row) || null,
                         fallbackSender: resolvedSender,
                         senderNumber: resolvedSenderNumber,
                         caption,
@@ -604,6 +636,7 @@ async function scanVisiblePhotoMessages(page, mediaFilters = {}) {
                         rawMessageId,
                         imgIndex: 0,
                         prePlainText,
+                        dividerText: dividerByRow.get(row) || null,
                         fallbackSender: resolvedSender,
                         senderNumber: resolvedSenderNumber,
                         caption,
@@ -627,7 +660,8 @@ async function scanVisiblePhotoMessages(page, mediaFilters = {}) {
     );
 
     return rawItems.map((item) => {
-        const parsed = parsePrePlainText(item.prePlainText);
+        const dividerDate = item.dividerText ? parseWhatsAppDateDivider(item.dividerText) : null;
+        const parsed = parsePrePlainText(item.prePlainText, new Date(), dividerDate);
         return {
             kind: item.kind || 'photo',
             messageId: item.messageId,
@@ -640,6 +674,7 @@ async function scanVisiblePhotoMessages(page, mediaFilters = {}) {
             sender: parsed.sender || item.fallbackSender || 'UnknownSender',
             senderNumber: item.senderNumber || null,
             timestamp: parsed.timestamp,
+            hasExplicitTimestamp: Boolean(parsed.hasExplicitDate),
             caption: item.caption || '',
             thumbSrc: item.thumbSrc,
         };
@@ -651,6 +686,8 @@ async function scanFullGroupHistory(extractor, {
     isAlbumCompleted,
     getAlbumDownloadedCount,
     mediaFilters,
+    dateRange = null,
+    earlyStopBufferSteps = 2,
     onProgress,
     shouldInterrupt,
     scrollDelayMinMs = 2000,
@@ -660,6 +697,14 @@ async function scanFullGroupHistory(extractor, {
     const checkDownloaded = typeof isAlreadyDownloaded === 'function' ? isAlreadyDownloaded : () => false;
     const checkAlbumDone = typeof isAlbumCompleted === 'function' ? isAlbumCompleted : () => false;
     const countAlbumDone = typeof getAlbumDownloadedCount === 'function' ? getAlbumDownloadedCount : () => 0;
+    const hasDateFilter = Boolean(dateRange && (dateRange.dateFrom || dateRange.dateTo));
+    const hasStartDate = Boolean(dateRange && dateRange.dateFrom);
+    const stopBuffer = Math.max(1, Number(earlyStopBufferSteps) || 2);
+
+    const isItemInDateRange = (item) =>
+        evaluateDateRange(item?.timestamp, dateRange, {
+            hasExplicitDate: item?.hasExplicitTimestamp !== false,
+        });
 
     await performMainScrollAction(extractor.page, 'bottom');
     await interruptibleSleep(600, shouldInterrupt);
@@ -668,19 +713,28 @@ async function scanFullGroupHistory(extractor, {
     const itemsById = new Map();
     let scrollSteps = 0;
     let reachedTop = false;
+    let stoppedEarlyByDate = false;
+    let beforeStartStreak = 0;
     let interrupted = false;
 
     const computeCounts = () => {
         let scannedTotal = 0;
         let alreadyDownloaded = 0;
         let pendingCount = 0;
+        let skippedOutOfRangeCount = 0;
 
         for (const id of orderedIds) {
             const item = itemsById.get(id);
             if (!item) continue;
+            const est = item.kind === 'album' ? Math.max(1, Number(item.estimatedCount) || 1) : 1;
+            scannedTotal += est;
+
+            if (hasDateFilter && !isItemInDateRange(item).match) {
+                skippedOutOfRangeCount += est;
+                continue;
+            }
+
             if (item.kind === 'album') {
-                const est = Math.max(1, Number(item.estimatedCount) || 1);
-                scannedTotal += est;
                 if (checkAlbumDone(item.albumId || item.messageId)) {
                     alreadyDownloaded += est;
                 } else {
@@ -688,14 +742,27 @@ async function scanFullGroupHistory(extractor, {
                     alreadyDownloaded += doneSoFar;
                     pendingCount += Math.max(1, est - doneSoFar);
                 }
+            } else if (checkDownloaded(item.messageId)) {
+                alreadyDownloaded += 1;
             } else {
-                scannedTotal += 1;
-                if (checkDownloaded(item.messageId)) alreadyDownloaded += 1;
-                else pendingCount += 1;
+                pendingCount += 1;
             }
         }
 
-        return { scannedTotal, alreadyDownloaded, pendingCount, scrollSteps };
+        return { scannedTotal, alreadyDownloaded, pendingCount, skippedOutOfRangeCount, scrollSteps };
+    };
+
+    const checkEarlyStop = (viewportItems) => {
+        if (!hasStartDate || !Array.isArray(viewportItems) || viewportItems.length === 0) return false;
+        const explicitItems = viewportItems.filter((item) => item && item.hasExplicitTimestamp !== false);
+        if (explicitItems.length === 0) return false;
+        const allBeforeStart = explicitItems.every((item) => isItemInDateRange(item).relation === 'before');
+        if (allBeforeStart) {
+            beforeStartStreak += 1;
+        } else {
+            beforeStartStreak = 0;
+        }
+        return beforeStartStreak >= stopBuffer;
     };
 
     while (scrollSteps < maxSteps) {
@@ -710,6 +777,11 @@ async function scanFullGroupHistory(extractor, {
         if (typeof onProgress === 'function') onProgress(computeCounts());
         if (shouldInterrupt && shouldInterrupt()) {
             interrupted = true;
+            break;
+        }
+
+        if (checkEarlyStop(visiblePhotos)) {
+            stoppedEarlyByDate = true;
             break;
         }
 
@@ -734,7 +806,7 @@ async function scanFullGroupHistory(extractor, {
         }
     }
 
-    if (!interrupted) {
+    if (!interrupted && !stoppedEarlyByDate) {
         const topPhotos = await scanVisiblePhotoMessages(extractor.page, mediaFilters);
         mergeChronologicalPhotoPass(orderedIds, itemsById, topPhotos);
         if (typeof onProgress === 'function') onProgress(computeCounts());
@@ -743,6 +815,9 @@ async function scanFullGroupHistory(extractor, {
     const allPhotos = orderedIds.map((id) => itemsById.get(id)).filter(Boolean);
     const pendingPhotos = [];
     for (const item of allPhotos) {
+        // Out-of-range photos are intentionally skipped WITHOUT marking them processed
+        if (hasDateFilter && !isItemInDateRange(item).match) continue;
+
         if (item.kind === 'album') {
             const albumKey = item.albumId || item.messageId;
             if (checkAlbumDone(albumKey)) continue;
@@ -760,9 +835,11 @@ async function scanFullGroupHistory(extractor, {
         pendingPhotos,
         alreadyDownloadedCount: finalCounts.alreadyDownloaded,
         scannedTotal: finalCounts.scannedTotal,
+        skippedOutOfRangeCount: finalCounts.skippedOutOfRangeCount,
         estimatedPendingPhotos: finalCounts.pendingCount,
         scrollSteps,
         reachedTop,
+        stoppedEarlyByDate,
         interrupted,
     };
 }

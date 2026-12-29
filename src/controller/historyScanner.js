@@ -2,7 +2,19 @@ const {
     extractAnchorCode,
     resolveGroupOutputFolder,
 } = require('../services/batcher');
-const { randomBetween, interruptibleSleep } = require('../whatsapp/parsers');
+const { resolveEffectiveDateRange } = require('../storage/defaults');
+const {
+    evaluateDateRange,
+    randomBetween,
+    interruptibleSleep,
+} = require('../whatsapp/parsers');
+
+function formatDateRangeLabel(range) {
+    if (!range || (!range.dateFrom && !range.dateTo)) return '';
+    if (range.dateFrom && range.dateTo) return `${range.dateFrom} → ${range.dateTo}`;
+    if (range.dateFrom) return `from ${range.dateFrom}`;
+    return `until ${range.dateTo}`;
+}
 const {
     getMessageKey,
     saveExtractedPhoto,
@@ -336,6 +348,10 @@ async function runHistoryScanAndDownload(controller, uploader, settings, shouldI
             : settings.driveSyncFolder);
     const groupIndex = groupCtx.groupIndex || 1;
     const totalGroups = groupCtx.totalGroups || 1;
+    const dateRange =
+        groupCtx.dateRange || resolveEffectiveDateRange(groupCtx.group || null, settings);
+    const rangeLabel = formatDateRangeLabel(dateRange);
+    const rangeLogSuffix = rangeLabel ? ` (date range: ${rangeLabel})` : '';
     const maxSteps =
         settings.scanFullHistory !== false
             ? 5000
@@ -347,12 +363,12 @@ async function runHistoryScanAndDownload(controller, uploader, settings, shouldI
         currentGroup: groupName,
         groupIndex,
         totalGroups,
-        currentLabel: `Scanning chat history of "${groupName}" to count undownloaded photos...`,
+        currentLabel: `Scanning chat history of "${groupName}"${rangeLogSuffix} to count undownloaded photos...`,
     };
     controller.statusDetail = controller.progress.currentLabel;
     controller.emitLog(
         'info',
-        `Scanning group "${groupName}" from previous history to latest to count undownloaded photos...`
+        `Scanning group "${groupName}" from previous history to latest${rangeLogSuffix}...`
     );
     controller.broadcastState();
 
@@ -361,7 +377,9 @@ async function runHistoryScanAndDownload(controller, uploader, settings, shouldI
         isAlbumCompleted: (albumId) => controller.storage.isAlbumCompleted(albumId),
         getAlbumDownloadedCount: (albumId) => controller.storage.countProcessedForAlbum(albumId),
         mediaFilters: settings.mediaFilters,
-        onProgress: ({ scannedTotal, alreadyDownloaded, pendingCount, scrollSteps }) => {
+        dateRange,
+        onProgress: ({ scannedTotal, alreadyDownloaded, pendingCount, skippedOutOfRangeCount = 0, scrollSteps }) => {
+            const skipNote = skippedOutOfRangeCount > 0 ? `, ${skippedOutOfRangeCount} outside range` : '';
             controller.progress = {
                 ...controller.progress,
                 phase: 'scanning',
@@ -373,7 +391,7 @@ async function runHistoryScanAndDownload(controller, uploader, settings, shouldI
                 totalToDownload: pendingCount,
                 scrollSteps,
                 percent: 0,
-                currentLabel: `Scanning "${groupName}" (step ${scrollSteps}) — found ${scannedTotal} photo(s): ${pendingCount} not downloaded yet, ${alreadyDownloaded} already saved`,
+                currentLabel: `Scanning "${groupName}" (step ${scrollSteps}) — found ${scannedTotal} photo(s): ${pendingCount} not downloaded yet, ${alreadyDownloaded} already saved${skipNote}`,
             };
             controller.statusDetail = controller.progress.currentLabel;
             controller.broadcastState();
@@ -389,6 +407,7 @@ async function runHistoryScanAndDownload(controller, uploader, settings, shouldI
     }
 
     const pendingPhotos = scanResult.pendingPhotos || [];
+    const skippedOutOfRange = Number(scanResult.skippedOutOfRangeCount) || 0;
     const estimatedPendingTotal =
         scanResult.estimatedPendingPhotos ??
         pendingPhotos.reduce(
@@ -396,9 +415,15 @@ async function runHistoryScanAndDownload(controller, uploader, settings, shouldI
             0
         );
 
+    const outOfRangeNote =
+        skippedOutOfRange > 0 ? `, ${skippedOutOfRange} skipped outside date range` : '';
+    const earlyStopNote = scanResult.stoppedEarlyByDate
+        ? ` (stopped early past ${dateRange.dateFrom})`
+        : '';
+
     controller.emitLog(
         'info',
-        `History scan complete (${scanResult.scrollSteps} scroll step(s)): ${scanResult.scannedTotal} total photo(s) found — ${estimatedPendingTotal} to download, ${scanResult.alreadyDownloadedCount} already downloaded.`
+        `History scan complete (${scanResult.scrollSteps} scroll step(s))${earlyStopNote}: ${scanResult.scannedTotal} total photo(s) found — ${estimatedPendingTotal} to download, ${scanResult.alreadyDownloadedCount} already downloaded${outOfRangeNote}.`
     );
 
     if (pendingPhotos.length === 0) {
@@ -414,7 +439,9 @@ async function runHistoryScanAndDownload(controller, uploader, settings, shouldI
             completed: 0,
             percent: 100,
             scrollSteps: scanResult.scrollSteps,
-            currentLabel: `All ${scanResult.scannedTotal} photo(s) in "${groupName}" are already downloaded.`,
+            currentLabel: rangeLabel
+                ? `No undownloaded photos in "${groupName}" for ${rangeLabel} (${skippedOutOfRange} outside range).`
+                : `All ${scanResult.scannedTotal} photo(s) in "${groupName}" are already downloaded.`,
         };
         controller.statusDetail = controller.progress.currentLabel;
         controller.broadcastState();
@@ -512,6 +539,7 @@ async function runWatcherLoop(controller, runToken = controller._activeRunToken)
                 if (controller.stopRequested || controller.pauseRequested) break;
 
                 // PASS 1 (per group): Full History Scan -> Count -> Download All
+                const effectiveDateRange = resolveEffectiveDateRange(group, currentSettings);
                 if (!controller._historyDoneGroups.has(groupKey)) {
                     const completed = await runHistoryScanAndDownload(
                         controller,
@@ -519,10 +547,12 @@ async function runWatcherLoop(controller, runToken = controller._activeRunToken)
                         currentSettings,
                         shouldInterrupt,
                         {
+                            group,
                             groupName: group.name,
                             outputRoot: groupOutputRoot,
                             groupIndex: gIdx + 1,
                             totalGroups: enabledGroups.length,
+                            dateRange: effectiveDateRange,
                         }
                     );
                     if (controller.stopRequested || controller.pauseRequested) break;
@@ -532,10 +562,15 @@ async function runWatcherLoop(controller, runToken = controller._activeRunToken)
                         await controller.extractor.scrollToBottom();
                     }
                 } else {
-                    // PASS 2+: Gentle monitoring at the bottom for newly arrived photos & albums
+                    // PASS 2+: Gentle monitoring at the bottom for newly arrived photos & albums (still honors End/Start Date)
                     const visible = await controller.extractor.scanVisiblePhotoMessages(currentSettings.mediaFilters);
                     const pendingNew = [];
                     for (const msg of visible) {
+                        const dateCheck = evaluateDateRange(msg.timestamp, effectiveDateRange, {
+                            hasExplicitDate: msg.hasExplicitTimestamp !== false,
+                        });
+                        if (!dateCheck.match) continue;
+
                         if (msg.kind === 'album') {
                             const albumKey = msg.albumId || msg.messageId;
                             if (!controller.storage.isAlbumCompleted(albumKey)) {

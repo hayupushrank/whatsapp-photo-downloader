@@ -811,6 +811,8 @@ export function App() {
                         statusDetail={snapshot?.runtime.statusDetail ?? ''}
                         discoveredChats={snapshot?.runtime.discoveredChats}
                         existingGroups={snapshot?.settings.groups ?? []}
+                        defaultDateFrom={snapshot?.settings.downloadDateFrom ?? ''}
+                        defaultDateTo={snapshot?.settings.downloadDateTo ?? ''}
                         onClose={() => setGroupPickerOpen(false)}
                         onNotify={showToast}
                     />

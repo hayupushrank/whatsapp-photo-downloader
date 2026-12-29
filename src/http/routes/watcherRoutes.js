@@ -39,7 +39,9 @@ function createWatcherRouter(controller) {
         '/api/settings',
         asyncHandler(async (req, res) => {
             try {
+                const prevSettings = controller.storage.getSettings();
                 const updated = await controller.storage.updateSettings(req.body || {});
+                controller.invalidateHistoryForDateRangeChanges(prevSettings, updated);
                 controller.emitLog('info', 'Settings updated and saved.', null, { module: 'storage' });
                 controller.broadcastState({ immediate: true });
                 res.json({ ok: true, settings: updated });
@@ -174,8 +176,15 @@ function createWatcherRouter(controller) {
             const body = req.body && typeof req.body === 'object' ? req.body : {};
             const groupNames = Array.isArray(body.groupNames) ? body.groupNames : [];
             const startMonitoring = body.startMonitoring !== undefined ? Boolean(body.startMonitoring) : true;
+            const dateFrom = body.dateFrom !== undefined ? body.dateFrom : undefined;
+            const dateTo = body.dateTo !== undefined ? body.dateTo : undefined;
             try {
-                const result = await controller.confirmSelectedGroups({ groupNames, startMonitoring });
+                const result = await controller.confirmSelectedGroups({
+                    groupNames,
+                    startMonitoring,
+                    dateFrom,
+                    dateTo,
+                });
                 return res.json(result);
             } catch (err) {
                 throw err instanceof AppError ? err : new ValidationError(err.message);

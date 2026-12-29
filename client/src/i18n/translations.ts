@@ -252,6 +252,24 @@ export const EN_MESSAGES = {
     'settings.tab.system': 'System & Reset',
     'settings.unsavedNotice': 'You have unsaved changes',
 
+    // Download Date Range
+    'dateRange.title': 'Download Date Range',
+    'dateRange.subtitle': 'Limit which WhatsApp photos are downloaded by upload date (inclusive local days). Leave empty for all history.',
+    'dateRange.preset.all': 'All Dates',
+    'dateRange.preset.today': 'Today',
+    'dateRange.preset.7d': 'Last 7 Days',
+    'dateRange.preset.30d': 'Last 30 Days',
+    'dateRange.preset.custom': 'Custom',
+    'dateRange.from': 'From Date',
+    'dateRange.to': 'To Date',
+    'dateRange.clear': 'Clear',
+    'dateRange.invalidOrder': 'Start date cannot be after end date.',
+    'dateRange.overrideLabel': 'Date Range Override (Optional)',
+    'dateRange.inheritingGlobal': 'Inheriting global: {range}',
+    'dateRange.overrideActive': 'Override active',
+    'dateRange.resetOverride': 'Use global',
+    'dateRange.allDatesLabel': 'All dates',
+
     // Help Dialog
     'help.title': 'Help & User Guide',
     'help.subtitle': 'Quick operational workflow, keyboard shortcuts, and 15-item / 34-photo SOP checklist reference',
@@ -567,6 +585,24 @@ export const ID_MESSAGES: Record<TranslationKey, string> = {
     'settings.tab.validation': 'Validasi & Sheets',
     'settings.tab.system': 'Sistem & Reset',
     'settings.unsavedNotice': 'Ada perubahan yang belum disimpan',
+
+    // Download Date Range
+    'dateRange.title': 'Rentang Tanggal Unduhan',
+    'dateRange.subtitle': 'Batasi foto WhatsApp yang diunduh berdasarkan tanggal kirim (hari lokal inklusif). Kosongkan untuk semua riwayat.',
+    'dateRange.preset.all': 'Semua Tanggal',
+    'dateRange.preset.today': 'Hari Ini',
+    'dateRange.preset.7d': '7 Hari Terakhir',
+    'dateRange.preset.30d': '30 Hari Terakhir',
+    'dateRange.preset.custom': 'Kustom',
+    'dateRange.from': 'Dari Tanggal',
+    'dateRange.to': 'Sampai Tanggal',
+    'dateRange.clear': 'Reset',
+    'dateRange.invalidOrder': 'Tanggal mulai tidak boleh melewati tanggal akhir.',
+    'dateRange.overrideLabel': 'Override Rentang Tanggal (Opsional)',
+    'dateRange.inheritingGlobal': 'Mengikuti global: {range}',
+    'dateRange.overrideActive': 'Override aktif',
+    'dateRange.resetOverride': 'Ikuti global',
+    'dateRange.allDatesLabel': 'Semua tanggal',
 
     // Help Dialog
     'help.title': 'Bantuan & Panduan Pengguna',

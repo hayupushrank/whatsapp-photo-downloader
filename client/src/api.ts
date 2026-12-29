@@ -230,6 +230,8 @@ export function fetchWhatsAppGroups(options?: {
 export function confirmSelectedGroups(options: {
     groupNames: string[];
     startMonitoring?: boolean;
+    dateFrom?: string;
+    dateTo?: string;
 }): Promise<{
     ok: boolean;
     addedCount: number;

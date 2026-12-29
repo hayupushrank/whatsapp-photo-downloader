@@ -32,6 +32,8 @@ function initializeSchema(db) {
             name TEXT NOT NULL,
             enabled INTEGER NOT NULL DEFAULT 1,
             output_folder TEXT NOT NULL DEFAULT '',
+            date_from TEXT NOT NULL DEFAULT '',
+            date_to TEXT NOT NULL DEFAULT '',
             sort_order INTEGER NOT NULL DEFAULT 0
         );
 
@@ -172,6 +174,15 @@ function initializeSchema(db) {
 
         CREATE INDEX IF NOT EXISTS idx_sop_training_cat ON sop_training_samples(category_id);
     `);
+
+    // Idempotent ALTER TABLE upgrades for groups date range override columns
+    const existingGroupCols = new Set(db.prepare('PRAGMA table_info(groups)').all().map((c) => c.name));
+    if (!existingGroupCols.has('date_from')) {
+        db.exec("ALTER TABLE groups ADD COLUMN date_from TEXT NOT NULL DEFAULT ''");
+    }
+    if (!existingGroupCols.has('date_to')) {
+        db.exec("ALTER TABLE groups ADD COLUMN date_to TEXT NOT NULL DEFAULT ''");
+    }
 
     // Idempotent ALTER TABLE upgrades for pre-validation wa_foto.db files
     const existingCols = new Set(db.prepare('PRAGMA table_info(photos)').all().map((c) => c.name));

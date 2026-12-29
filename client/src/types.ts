@@ -216,6 +216,8 @@ export interface GroupConfig {
     name: string;
     enabled: boolean;
     outputFolder: string;
+    dateFrom?: string;
+    dateTo?: string;
 }
 
 export interface MediaFilters {
@@ -289,6 +291,8 @@ export interface Settings {
     saveDelayMaxMs: number;
     maxScrollStepsPerPass: number;
     scanFullHistory: boolean;
+    downloadDateFrom?: string;
+    downloadDateTo?: string;
     pollIntervalMs: number;
     browserChannel?: BrowserChannel;
     autoStartOnBoot?: boolean;

@@ -21,6 +21,7 @@ const {
     normalizeSopFilterSettings,
     makePhotoRowKey,
 } = require('./defaults');
+const { normalizeDateOnlyString } = require('../whatsapp/parsers');
 const { computeFolderSopChecklist } = require('../services/sopCriteria');
 const { initializeSchema, tryReadJson, hydrateLegacyState } = require('./schema');
 const {
@@ -282,11 +283,19 @@ class StateStorage {
 
         this.db.exec('DELETE FROM groups');
         const insertGroup = this.db.prepare(
-            'INSERT INTO groups (id, name, enabled, output_folder, sort_order) VALUES (?, ?, ?, ?, ?)'
+            'INSERT INTO groups (id, name, enabled, output_folder, date_from, date_to, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?)'
         );
         const groups = Array.isArray(this.state.settings.groups) ? this.state.settings.groups : [];
         groups.forEach((g, idx) => {
-            insertGroup.run(g.id, g.name, g.enabled ? 1 : 0, g.outputFolder || '', idx);
+            insertGroup.run(
+                g.id,
+                g.name,
+                g.enabled ? 1 : 0,
+                g.outputFolder || '',
+                normalizeDateOnlyString(g.dateFrom),
+                normalizeDateOnlyString(g.dateTo),
+                idx
+            );
         });
     }
 
@@ -502,7 +511,7 @@ class StateStorage {
             }
         }
         const groupRows = this.db
-            .prepare('SELECT id, name, enabled, output_folder FROM groups ORDER BY sort_order ASC')
+            .prepare('SELECT id, name, enabled, output_folder, date_from, date_to FROM groups ORDER BY sort_order ASC')
             .all();
         const groups = normalizeGroupsList(
             groupRows.map((r) => ({
@@ -510,6 +519,8 @@ class StateStorage {
                 name: r.name,
                 enabled: Boolean(r.enabled),
                 outputFolder: r.output_folder || '',
+                dateFrom: r.date_from || '',
+                dateTo: r.date_to || '',
             })),
             rawSettings.groupName || ''
         );
@@ -913,6 +924,37 @@ class StateStorage {
         const rawDupMode = String(merged.duplicateMode || 'tag').trim().toLowerCase();
         const normalizedDuplicateMode = ['tag', 'skip'].includes(rawDupMode) ? rawDupMode : 'tag';
 
+        const downloadDateFrom = normalizeDateOnlyString(merged.downloadDateFrom, {
+            strict: true,
+            label: 'Download Start Date',
+        });
+        const downloadDateTo = normalizeDateOnlyString(merged.downloadDateTo, {
+            strict: true,
+            label: 'Download End Date',
+        });
+        if (downloadDateFrom && downloadDateTo && downloadDateFrom > downloadDateTo) {
+            throw new Error('Download Start Date cannot be after Download End Date.');
+        }
+
+        // Strict validation for optional per-group date range overrides
+        const rawGroupInputs = Array.isArray(patch.groups) ? patch.groups : null;
+        if (rawGroupInputs) {
+            for (const item of rawGroupInputs) {
+                const labelName = String(item?.name || 'Group').trim() || 'Group';
+                const gFrom = normalizeDateOnlyString(item?.dateFrom, {
+                    strict: true,
+                    label: `Start Date for "${labelName}"`,
+                });
+                const gTo = normalizeDateOnlyString(item?.dateTo, {
+                    strict: true,
+                    label: `End Date for "${labelName}"`,
+                });
+                if (gFrom && gTo && gFrom > gTo) {
+                    throw new Error(`Start Date cannot be after End Date for group "${labelName}".`);
+                }
+            }
+        }
+
         const normalizedLogLevel = normalizeLogLevel(merged.logLevel, 'info');
         const logRetentionDays = Number(merged.logRetentionDays ?? DEFAULT_SETTINGS.logRetentionDays);
         if (!Number.isFinite(logRetentionDays) || logRetentionDays < 1 || logRetentionDays > 90) {
@@ -942,6 +984,8 @@ class StateStorage {
             saveDelayMaxMs: saveMax,
             maxScrollStepsPerPass: maxScrolls,
             scanFullHistory: merged.scanFullHistory !== undefined ? Boolean(merged.scanFullHistory) : true,
+            downloadDateFrom,
+            downloadDateTo,
             pollIntervalMs: pollInterval,
             browserChannel: normalizedBrowserChannel,
             autoStartOnBoot: Boolean(merged.autoStartOnBoot),

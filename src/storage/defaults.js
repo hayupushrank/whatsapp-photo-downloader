@@ -6,6 +6,7 @@ const {
     DEFAULT_VILLAGE_SNAP_RADIUS_METERS,
 } = require('../services/photoValidator');
 const { DEFAULT_SOP_INSTRUCTION } = require('../services/sopCriteria');
+const { normalizeDateOnlyString } = require('../whatsapp/parsers');
 
 const DEFAULT_MEDIA_FILTERS = {
     excludeLinkPreviews: true,
@@ -66,6 +67,8 @@ const DEFAULT_SETTINGS = {
     saveDelayMaxMs: 2500,
     maxScrollStepsPerPass: 8,
     scanFullHistory: true,
+    downloadDateFrom: '',
+    downloadDateTo: '',
     pollIntervalMs: 15000,
     browserChannel: 'auto', // 'auto' | 'chromium' | 'chrome' | 'msedge'
     autoStartOnBoot: false,
@@ -120,6 +123,10 @@ function normalizeGroupsList(rawGroups, fallbackGroupName = '') {
                 enabled: item && typeof item === 'object' && item.enabled !== undefined ? Boolean(item.enabled) : true,
                 outputFolder:
                     item && typeof item === 'object' ? String(item.outputFolder || '').trim() : '',
+                dateFrom:
+                    item && typeof item === 'object' ? normalizeDateOnlyString(item.dateFrom) : '',
+                dateTo:
+                    item && typeof item === 'object' ? normalizeDateOnlyString(item.dateTo) : '',
             });
         }
     }
@@ -131,6 +138,8 @@ function normalizeGroupsList(rawGroups, fallbackGroupName = '') {
             name: legacyName,
             enabled: true,
             outputFolder: '',
+            dateFrom: '',
+            dateTo: '',
         });
     }
 
@@ -216,6 +225,22 @@ function normalizeSopFilterSettings(raw = {}, base = DEFAULT_SOP_FILTER_SETTINGS
     };
 }
 
+/**
+ * Resolve the effective download date range for a WhatsApp group.
+ * If either `group.dateFrom` or `group.dateTo` is set, the group overrides the global range.
+ * Otherwise it inherits `settings.downloadDateFrom` / `settings.downloadDateTo`.
+ */
+function resolveEffectiveDateRange(group, settings) {
+    const gFrom = normalizeDateOnlyString(group?.dateFrom);
+    const gTo = normalizeDateOnlyString(group?.dateTo);
+    if (gFrom || gTo) {
+        return { dateFrom: gFrom, dateTo: gTo, isOverride: true };
+    }
+    const sFrom = normalizeDateOnlyString(settings?.downloadDateFrom);
+    const sTo = normalizeDateOnlyString(settings?.downloadDateTo);
+    return { dateFrom: sFrom, dateTo: sTo, isOverride: false };
+}
+
 function makePhotoRowKey(batchId, filename) {
     return `${batchId}::${filename}`;
 }
@@ -232,5 +257,6 @@ module.exports = {
     normalizeGoogleSheetsSettings,
     normalizeValidationSettings,
     normalizeSopFilterSettings,
+    resolveEffectiveDateRange,
     makePhotoRowKey,
 };

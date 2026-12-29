@@ -38,6 +38,7 @@ import type {
     ValidationSettings,
 } from '../../types';
 import { FolderBrowserDialog } from '../FolderBrowserDialog';
+import { isDateRangeInvalid } from '../DateRangePresetBar';
 import { DangerZoneSection } from './DangerZoneSection';
 import { GoogleSheetsSection } from './GoogleSheetsSection';
 import { GroupsSettingsSection } from './GroupsSettingsSection';
@@ -76,6 +77,8 @@ function hydrateSettingsForm(settings: Settings): Settings {
 
     return {
         ...settings,
+        downloadDateFrom: settings.downloadDateFrom || '',
+        downloadDateTo: settings.downloadDateTo || '',
         groups,
         mediaFilters: { ...DEFAULT_MEDIA_FILTERS, ...(settings.mediaFilters || {}) },
         googleSheets: { ...DEFAULT_GOOGLE_SHEETS, ...(settings.googleSheets || {}) },
@@ -215,6 +218,16 @@ export function SettingsPage({
     const handleSubmit = async (ev: FormEvent) => {
         ev.preventDefault();
         if (!form || saving || !folderPreview.valid) return;
+        if (isDateRangeInvalid(form.downloadDateFrom, form.downloadDateTo)) {
+            onNotify(t('dateRange.invalidOrder'), 'error');
+            return;
+        }
+        for (const grp of form.groups) {
+            if (isDateRangeInvalid(grp.dateFrom, grp.dateTo)) {
+                onNotify(`${grp.name}: ${t('dateRange.invalidOrder')}`, 'error');
+                return;
+            }
+        }
         setSaving(true);
         try {
             const primary = form.groups.find((g) => g.enabled) || form.groups[0];
@@ -284,6 +297,8 @@ export function SettingsPage({
                 saveDelayMinMs: Number(form.saveDelayMinMs),
                 saveDelayMaxMs: Number(form.saveDelayMaxMs),
                 scanFullHistory: Boolean(form.scanFullHistory),
+                downloadDateFrom: String(form.downloadDateFrom || '').trim(),
+                downloadDateTo: String(form.downloadDateTo || '').trim(),
                 browserChannel: form.browserChannel || 'auto',
                 autoStartOnBoot: Boolean(form.autoStartOnBoot),
                 logLevel: form.logLevel || 'info',
@@ -386,9 +401,23 @@ export function SettingsPage({
                         {activeTab === 'groups' && (
                             <GroupsSettingsSection
                                 driveSyncFolder={form.driveSyncFolder}
+                                downloadDateFrom={form.downloadDateFrom || ''}
+                                downloadDateTo={form.downloadDateTo || ''}
                                 groups={form.groups}
                                 browsingTarget={browsingTarget}
                                 onChangeDriveSyncFolder={(val) => updateField('driveSyncFolder', val)}
+                                onChangeDownloadDateRange={({ dateFrom, dateTo }) => {
+                                    setForm((prev) =>
+                                        prev
+                                            ? {
+                                                  ...prev,
+                                                  downloadDateFrom: dateFrom,
+                                                  downloadDateTo: dateTo,
+                                              }
+                                            : prev
+                                    );
+                                    setDirty(true);
+                                }}
                                 onChangeGroups={(next) => updateField('groups', next)}
                                 onBrowseFolder={(targetKey, initialPath, title, applyPath) =>
                                     void handleBrowseFolder(targetKey, initialPath, title, applyPath)
