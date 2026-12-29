@@ -28,11 +28,13 @@ namespace WADriveBatcherSetup
         private readonly Button _installBtn;
         private readonly Button _cancelBtn;
 
+        private readonly bool _silentMode;
         private volatile bool _isInstalling;
         private volatile bool _installSucceeded;
 
-        public SetupForm()
+        public SetupForm(bool silentMode = false)
         {
+            _silentMode = silentMode;
             var asmVer = Assembly.GetExecutingAssembly().GetName().Version;
             _appVersion = asmVer != null ? string.Format("{0}.{1}.{2}", asmVer.Major, asmVer.Minor, asmVer.Build) : "0.1.0";
 
@@ -90,7 +92,7 @@ namespace WADriveBatcherSetup
             };
             Controls.Add(pathLabel);
 
-            string defaultDir = Path.Combine(
+            string defaultDir = ReadExistingInstallLocation() ?? Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Programs",
                 AppName
@@ -294,6 +296,17 @@ namespace WADriveBatcherSetup
                             }
                             else
                             {
+                                // Never overwrite user data directories during in-place or portable upgrades
+                                string relLower = rel.ToLowerInvariant();
+                                if (File.Exists(destPath) &&
+                                    (relLower.StartsWith("data\\") ||
+                                     relLower.StartsWith("output_batches\\") ||
+                                     relLower.StartsWith("wa_profile") ||
+                                     relLower.StartsWith("collages\\")))
+                                {
+                                    done++;
+                                    continue;
+                                }
                                 Directory.CreateDirectory(Path.GetDirectoryName(destPath));
                                 entry.ExtractToFile(destPath, true);
                             }
@@ -348,6 +361,12 @@ namespace WADriveBatcherSetup
                     _installBtn.Enabled = true;
                     _cancelBtn.Text = "Close";
                     _cancelBtn.Enabled = true;
+                    if (_silentMode)
+                    {
+                        try { Process.Start(new ProcessStartInfo { FileName = exePath, WorkingDirectory = targetDir, UseShellExecute = true }); }
+                        catch { }
+                        Close();
+                    }
                 }));
             }
             catch (Exception ex)
@@ -362,6 +381,44 @@ namespace WADriveBatcherSetup
                     MessageBox.Show("Installation failed:\n\n" + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }));
             }
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            if (_silentMode && !_isInstalling)
+            {
+                string targetDir = _pathBox.Text.Trim();
+                if (!string.IsNullOrEmpty(targetDir))
+                {
+                    _isInstalling = true;
+                    _pathBox.Enabled = false;
+                    _browseBtn.Enabled = false;
+                    _desktopChk.Enabled = false;
+                    _startMenuChk.Enabled = false;
+                    _installBtn.Enabled = false;
+                    _cancelBtn.Enabled = false;
+                    var t = new Thread(() => RunInstall(targetDir, false, false)) { IsBackground = true };
+                    t.Start();
+                }
+            }
+        }
+
+        private static string ReadExistingInstallLocation()
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + AppKey))
+                {
+                    var val = key != null ? key.GetValue("InstallLocation") as string : null;
+                    if (!string.IsNullOrWhiteSpace(val) && Directory.Exists(val))
+                    {
+                        return val.Trim();
+                    }
+                }
+            }
+            catch { }
+            return null;
         }
 
         private static void TryShutdownRunningApp()
@@ -439,11 +496,23 @@ namespace WADriveBatcherSetup
     internal static class Program
     {
         [STAThread]
-        private static void Main()
+        private static void Main(string[] args)
         {
+            bool silent = false;
+            if (args != null)
+            {
+                foreach (var a in args)
+                {
+                    if (string.Equals(a, "/SILENT", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(a, "--silent", StringComparison.OrdinalIgnoreCase))
+                    {
+                        silent = true;
+                    }
+                }
+            }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new SetupForm());
+            Application.Run(new SetupForm(silent));
         }
     }
 }

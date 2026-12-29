@@ -1,5 +1,6 @@
 const path = require('path');
 const { NEEDS_REVIEW_FOLDER, REJECTED_FOLDER_KEY } = require('../services/photoValidator');
+const { escapeCsvCell } = require('../utils/csv');
 
 function parseRangeCutoffIso(range, now = new Date()) {
     const r = String(range || 'all').trim().toLowerCase();
@@ -19,14 +20,6 @@ function toDayKey(iso) {
     const d = new Date(s);
     if (Number.isNaN(d.getTime())) return null;
     return d.toISOString().slice(0, 10);
-}
-
-function escapeCsvCell(value) {
-    const str = value === null || value === undefined ? '' : String(value);
-    if (/[",\r\n]/.test(str)) {
-        return `"${str.replace(/"/g, '""')}"`;
-    }
-    return str;
 }
 
 /**

@@ -10,13 +10,15 @@ import {
     Tooltip,
     Typography,
 } from '@mui/material';
+import DragIndicatorIcon from '@mui/icons-material/DragIndicator';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import QrCodeScannerIcon from '@mui/icons-material/QrCodeScanner';
 import RemoveRoundedIcon from '@mui/icons-material/RemoveRounded';
+import SystemUpdateAltIcon from '@mui/icons-material/SystemUpdateAlt';
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded';
 import { useI18n } from '../i18n/I18nContext';
 import { MONO_FONT } from '../theme';
-import type { WatcherSnapshot } from '../types';
+import type { UpdateCheckInfo, WatcherSnapshot } from '../types';
 import { deriveWatcherProgressDisplay } from '../utils/statusBadges';
 import type { NavSection } from './SidebarNav';
 
@@ -24,19 +26,164 @@ interface FloatingNoticeDockProps {
     snapshot: WatcherSnapshot | null;
     isBackendStale: boolean;
     activeSection: NavSection;
+    updateInfo?: UpdateCheckInfo | null;
+    installingUpdate?: boolean;
+    onInstallUpdate?: () => void;
+    onDismissUpdate?: () => void;
     onGoToDashboard: () => void;
     onOpenGroupPicker: () => void;
+}
+
+const NOTICE_POS_KEY = 'wa-drive-batcher-notice-pos';
+const DEFAULT_TOP = 72;
+const DEFAULT_RIGHT = 16;
+
+interface FloatingPos {
+    x: number;
+    y: number;
+}
+
+function readSavedPos(): FloatingPos | null {
+    try {
+        const raw = window.localStorage.getItem(NOTICE_POS_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as Partial<FloatingPos>;
+        if (typeof parsed.x === 'number' && typeof parsed.y === 'number' && Number.isFinite(parsed.x) && Number.isFinite(parsed.y)) {
+            return { x: parsed.x, y: parsed.y };
+        }
+    } catch {
+        // Ignore
+    }
+    return null;
+}
+
+function clampPos(pos: FloatingPos, el: HTMLElement | null): FloatingPos {
+    const w = el ? el.offsetWidth : 340;
+    const h = el ? el.offsetHeight : 88;
+    const maxX = Math.max(8, window.innerWidth - w - 8);
+    const maxY = Math.max(8, window.innerHeight - h - 8);
+    return {
+        x: Math.max(8, Math.min(maxX, Math.round(pos.x))),
+        y: Math.max(8, Math.min(maxY, Math.round(pos.y))),
+    };
 }
 
 export function FloatingNoticeDock({
     snapshot,
     isBackendStale,
     activeSection,
+    updateInfo = null,
+    installingUpdate = false,
+    onInstallUpdate,
+    onDismissUpdate,
     onGoToDashboard,
     onOpenGroupPicker,
 }: FloatingNoticeDockProps) {
     const { t } = useI18n();
     const [minimized, setMinimized] = useState(false);
+    const [position, setPosition] = useState<FloatingPos | null>(() => readSavedPos());
+    const [dragging, setDragging] = useState(false);
+    const containerRef = useRef<HTMLDivElement | null>(null);
+    const dragRef = useRef<{
+        pointerId: number;
+        startX: number;
+        startY: number;
+        originX: number;
+        originY: number;
+        moved: boolean;
+    } | null>(null);
+
+    // Keep saved coordinates clamped when viewport resizes or content expands/collapses
+    useEffect(() => {
+        const syncClamp = () => {
+            setPosition((prev) => {
+                if (!prev) return prev;
+                const clamped = clampPos(prev, containerRef.current);
+                if (clamped.x === prev.x && clamped.y === prev.y) return prev;
+                return clamped;
+            });
+        };
+        syncClamp();
+        window.addEventListener('resize', syncClamp);
+        return () => window.removeEventListener('resize', syncClamp);
+    }, [minimized]);
+
+    const handleResetPosition = () => {
+        setPosition(null);
+        try {
+            window.localStorage.removeItem(NOTICE_POS_KEY);
+        } catch {
+            // Ignore
+        }
+    };
+
+    const handlePointerDown = (e: React.PointerEvent<HTMLElement>) => {
+        if (e.button !== 0) return;
+        const target = e.target as HTMLElement | null;
+        if (target && target.closest('button, a, input')) return;
+        const el = containerRef.current;
+        if (!el) return;
+        const rect = el.getBoundingClientRect();
+        dragRef.current = {
+            pointerId: e.pointerId,
+            startX: e.clientX,
+            startY: e.clientY,
+            originX: rect.left,
+            originY: rect.top,
+            moved: false,
+        };
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setDragging(true);
+    };
+
+    const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
+        const drag = dragRef.current;
+        if (!drag || drag.pointerId !== e.pointerId) return;
+        const dx = e.clientX - drag.startX;
+        const dy = e.clientY - drag.startY;
+        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+            drag.moved = true;
+        }
+        if (!drag.moved) return;
+        const next = clampPos({ x: drag.originX + dx, y: drag.originY + dy }, containerRef.current);
+        setPosition(next);
+    };
+
+    const handlePointerUp = (e: React.PointerEvent<HTMLElement>, onTapWhenNotDragged?: () => void) => {
+        const drag = dragRef.current;
+        if (!drag || drag.pointerId !== e.pointerId) return;
+        const didMove = drag.moved;
+        dragRef.current = null;
+        setDragging(false);
+        try {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+        } catch {
+            // Ignore
+        }
+        if (didMove) {
+            setPosition((prev) => {
+                if (prev) {
+                    try {
+                        window.localStorage.setItem(NOTICE_POS_KEY, JSON.stringify(prev));
+                    } catch {
+                        // Ignore
+                    }
+                }
+                return prev;
+            });
+        } else if (onTapWhenNotDragged) {
+            onTapWhenNotDragged();
+        }
+    };
+
+    const floatingBoxSx = (theme: { zIndex: { snackbar: number } }, extra?: object) => ({
+        position: 'fixed',
+        zIndex: theme.zIndex.snackbar,
+        ...(position
+            ? { top: position.y, left: position.x }
+            : { top: DEFAULT_TOP, right: DEFAULT_RIGHT }),
+        ...extra,
+    });
 
     const qrDataUrl = snapshot?.runtime.qrDataUrl || null;
     const state = snapshot?.runtime.state || 'Idle';
@@ -45,9 +192,10 @@ export function FloatingNoticeDock({
     const showQr = Boolean(snapshot && activeSection !== 'dashboard' && qrDataUrl);
     const showLive = Boolean(snapshot && activeSection !== 'dashboard' && progressDisplay.active && !qrDataUrl);
     const showStale = Boolean(isBackendStale);
+    const showUpdate = Boolean(updateInfo?.updateAvailable);
 
     const warningCount = (showQr ? 1 : 0) + (showStale ? 1 : 0);
-    const warningSig = `${showQr ? 'qr' : ''}|${showStale ? 'stale' : ''}`;
+    const warningSig = `${showQr ? 'qr' : ''}|${showStale ? 'stale' : ''}|${showUpdate ? updateInfo?.latestVersion : ''}`;
     const prevWarningSigRef = useRef(warningSig);
 
     // Re-expand automatically only if a new warning or QR notice arrives while minimized
@@ -59,7 +207,7 @@ export function FloatingNoticeDock({
         prevWarningSigRef.current = warningSig;
     }, [warningSig]);
 
-    if (!showLive && !showQr && !showStale) {
+    if (!showLive && !showQr && !showStale && !showUpdate) {
         return null;
     }
 
@@ -74,23 +222,23 @@ export function FloatingNoticeDock({
                   ? 'info.main'
                   : 'text.disabled';
 
-    // Collapsed compact floating pill at top-right
+    // Collapsed compact floating pill (draggable!)
     if (minimized) {
         return (
             <Box
-                sx={(theme) => ({
-                    position: 'fixed',
-                    top: 72,
-                    right: 16,
-                    zIndex: theme.zIndex.snackbar,
-                })}
+                ref={containerRef}
+                sx={(theme) => floatingBoxSx(theme)}
             >
-                <Tooltip title={t('notice.expand')} arrow placement="left">
+                <Tooltip title={`${t('notice.expand')} • Drag to move`} arrow placement="left">
                     <Paper
                         elevation={4}
                         role="button"
                         tabIndex={0}
-                        onClick={() => setMinimized(false)}
+                        onPointerDown={handlePointerDown}
+                        onPointerMove={handlePointerMove}
+                        onPointerUp={(e) => handlePointerUp(e, () => setMinimized(false))}
+                        onPointerCancel={(e) => handlePointerUp(e)}
+                        onDoubleClick={handleResetPosition}
                         onKeyDown={(e) => {
                             if (e.key === 'Enter' || e.key === ' ') {
                                 e.preventDefault();
@@ -100,11 +248,12 @@ export function FloatingNoticeDock({
                         sx={(theme) => ({
                             display: 'inline-flex',
                             alignItems: 'center',
-                            gap: 0.85,
-                            px: 1.25,
+                            gap: 0.75,
+                            px: 1.1,
                             py: 0.55,
                             borderRadius: 999,
-                            cursor: 'pointer',
+                            cursor: dragging ? 'grabbing' : 'grab',
+                            touchAction: 'none',
                             userSelect: 'none',
                             border: 1,
                             borderColor:
@@ -116,13 +265,14 @@ export function FloatingNoticeDock({
                                 theme.palette.mode === 'dark' ? 0.92 : 0.96
                             ),
                             backdropFilter: 'blur(10px)',
-                            transition: 'transform 120ms ease, box-shadow 120ms ease',
+                            transition: dragging ? 'none' : 'transform 120ms ease, box-shadow 120ms ease',
                             '&:hover': {
-                                transform: 'translateY(-1px)',
+                                transform: dragging ? 'none' : 'translateY(-1px)',
                                 boxShadow: theme.shadows[6],
                             },
                         })}
                     >
+                        <DragIndicatorIcon sx={{ fontSize: '0.9rem', color: 'text.disabled', ml: -0.35 }} />
                         {showLive && (
                             <Stack direction="row" spacing={0.65} alignItems="center" sx={{ minWidth: 0 }}>
                                 <Box
@@ -179,17 +329,16 @@ export function FloatingNoticeDock({
         );
     }
 
-    // Expanded floating toast card at top-right (0px layout footprint)
+    // Expanded floating toast card (draggable by header; double-click header resets to top-right)
     return (
         <Box
-            sx={(theme) => ({
-                position: 'fixed',
-                top: 72,
-                right: 16,
-                zIndex: theme.zIndex.snackbar,
-                width: { xs: 'calc(100vw - 32px)', sm: 360 },
-                maxWidth: 360,
-            })}
+            ref={containerRef}
+            sx={(theme) =>
+                floatingBoxSx(theme, {
+                    width: { xs: 'calc(100vw - 32px)', sm: 360 },
+                    maxWidth: 360,
+                })
+            }
         >
             <Paper
                 elevation={6}
@@ -210,14 +359,23 @@ export function FloatingNoticeDock({
                     overflow: 'hidden',
                 })}
             >
-                {/* Compact Header + Single Minimize Button */}
+                {/* Draggable Header + Single Minimize Button */}
                 <Stack
                     direction="row"
                     alignItems="center"
                     justifyContent="space-between"
+                    title="Drag to move • Double-click to reset position"
+                    onPointerDown={handlePointerDown}
+                    onPointerMove={handlePointerMove}
+                    onPointerUp={(e) => handlePointerUp(e)}
+                    onPointerCancel={(e) => handlePointerUp(e)}
+                    onDoubleClick={handleResetPosition}
                     sx={(theme) => ({
-                        px: 1.5,
+                        px: 1.25,
                         py: 0.65,
+                        cursor: dragging ? 'grabbing' : 'grab',
+                        touchAction: 'none',
+                        userSelect: 'none',
                         borderBottom: 1,
                         borderColor: theme.palette.divider,
                         bgcolor:
@@ -226,7 +384,8 @@ export function FloatingNoticeDock({
                                 : theme.palette.grey[50],
                     })}
                 >
-                    <Stack direction="row" spacing={0.75} alignItems="center">
+                    <Stack direction="row" spacing={0.6} alignItems="center">
+                        <DragIndicatorIcon sx={{ fontSize: '0.95rem', color: 'text.disabled' }} />
                         <Box
                             sx={{
                                 width: 7,
@@ -367,6 +526,54 @@ export function FloatingNoticeDock({
                             <Typography variant="caption" sx={{ fontSize: '0.73rem', lineHeight: 1.4 }}>
                                 <strong>{t('banner.staleTitle')}</strong> {t('banner.staleBody')}
                             </Typography>
+                        </Stack>
+                    )}
+
+                    {/* 4. New Release Update Available */}
+                    {showUpdate && updateInfo && (
+                        <Stack
+                            spacing={0.75}
+                            sx={(theme) => ({
+                                p: 1,
+                                borderRadius: 1.5,
+                                bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.16 : 0.08),
+                                border: 1,
+                                borderColor: alpha(theme.palette.primary.main, 0.35),
+                            })}
+                        >
+                            <Stack direction="row" spacing={0.75} alignItems="center">
+                                <SystemUpdateAltIcon color="primary" sx={{ fontSize: '1.05rem', flexShrink: 0 }} />
+                                <Typography variant="caption" fontWeight={700} sx={{ fontSize: '0.75rem' }}>
+                                    Update available: v{updateInfo.latestVersion}
+                                </Typography>
+                            </Stack>
+                            <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.7rem', lineHeight: 1.35 }}>
+                                Your photos, SQLite database &amp; login session stay safe during update.
+                            </Typography>
+                            <Stack direction="row" spacing={0.75} justifyContent="flex-end">
+                                {onDismissUpdate && (
+                                    <Button size="small" color="inherit" disabled={installingUpdate} onClick={onDismissUpdate} sx={{ py: 0.15, fontSize: '0.7rem' }}>
+                                        Later
+                                    </Button>
+                                )}
+                                {updateInfo.canAutoInstall && onInstallUpdate ? (
+                                    <Button size="small" variant="contained" disabled={installingUpdate} onClick={onInstallUpdate} sx={{ py: 0.2, px: 1.1, fontSize: '0.7rem' }}>
+                                        {installingUpdate ? 'Downloading…' : 'Update Now'}
+                                    </Button>
+                                ) : (
+                                    <Button
+                                        size="small"
+                                        variant="contained"
+                                        component="a"
+                                        href={updateInfo.releaseUrl}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        sx={{ py: 0.2, px: 1.1, fontSize: '0.7rem' }}
+                                    >
+                                        Download
+                                    </Button>
+                                )}
+                            </Stack>
                         </Stack>
                     )}
                 </Stack>

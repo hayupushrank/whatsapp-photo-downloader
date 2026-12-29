@@ -18,11 +18,15 @@ const { createFsRouter } = require('./routes/fsRoutes');
 const { createDashboardRouter } = require('./routes/dashboardRoutes');
 const { createSopRouter } = require('./routes/sopRoutes');
 const { createInspectorRouter } = require('./routes/inspectorRoutes');
+const { createKdmpRouter } = require('./routes/kdmpRoutes');
+const { createUpdateRouter } = require('./routes/updateRoutes');
+const { createDevConfigRouter } = require('./routes/devConfigRoutes');
 
 function createApp(controller, options = {}) {
     const app = express();
-    // Allow up to 15 MB base64 JSON payloads specifically for the in-memory local photo tester
+    // Allow up to 15 MB base64 JSON payloads specifically for the in-memory local photo tester and bulk KDMP CSV import
     app.use('/api/inspector/test-local', express.json({ limit: '15mb' }));
+    app.use('/api/kdmp/import-csv', express.json({ limit: '10mb' }));
     app.use(express.json({ limit: '1mb' }));
 
     const getLogger = () => controller && controller.storage && controller.storage.logger;
@@ -38,7 +42,7 @@ function createApp(controller, options = {}) {
             inDocker: isRunningInDocker(),
             uptimeSec: Math.round(process.uptime()),
             startedAt: controller.startedAt || null,
-            apiCapabilities: ['inspector', 'factoryReset', 'sop'],
+            apiCapabilities: ['inspector', 'factoryReset', 'sop', 'kdmp', 'updater', 'devConfig'],
         });
     });
 
@@ -72,6 +76,9 @@ function createApp(controller, options = {}) {
     app.use(createDashboardRouter(controller));
     app.use(createSopRouter(controller));
     app.use(createInspectorRouter(controller));
+    app.use(createKdmpRouter(controller));
+    app.use(createUpdateRouter(controller));
+    app.use(createDevConfigRouter(controller));
 
     // SPA fallback for non-API routes (never return index.html for missing static assets!)
     app.get('*', (req, res, next) => {

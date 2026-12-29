@@ -13,11 +13,14 @@ import {
     type PaletteMode,
 } from '@mui/material';
 import {
+    checkForAppUpdate,
     clearActivityLogs,
     clearRetryQueue,
     deleteBatch,
     dismissRetryItem,
+    fetchAppVersion,
     fetchAuthStatus,
+    installAppUpdate,
     logoutSession,
     openActivityLogFile,
     openOutputFolder,
@@ -50,17 +53,21 @@ import { useWatcherStream } from './hooks/useWatcherStream';
 import { useUiMode } from './context/UiModeContext';
 import { useI18n } from './i18n/I18nContext';
 import { buildAppTheme } from './theme';
-import type { BatchSummary, InspectorStatusFilter, InspectorTarget, Settings } from './types';
+import type { BatchSummary, InspectorStatusFilter, InspectorTarget, Settings, UpdateCheckInfo } from './types';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 
 const DashboardPage = lazyWithRetry(() => import('./components/dashboard/DashboardPage'));
+const KdmpListPage = lazyWithRetry(() => import('./components/kdmp/KdmpListPage'));
 const InspectorPage = lazyWithRetry(() => import('./components/inspector/InspectorPage'));
 const SettingsPage = lazyWithRetry(() => import('./components/settings/SettingsPage'));
+const DevConfigPage = lazyWithRetry(() => import('./components/dev/DevConfigPage'));
+
+const DEV_HASH = '#/__dev';
 
 const THEME_STORAGE_KEY = 'wa-drive-batcher-theme-mode';
 const SIDEBAR_COLLAPSED_KEY = 'wa-drive-batcher-sidebar-collapsed';
 const ACTIVE_SECTION_KEY = 'wa-drive-batcher-active-section';
-const VALID_SECTIONS: NavSection[] = ['dashboard', 'batches', 'inspector', 'validated', 'logs', 'settings'];
+const VALID_SECTIONS: NavSection[] = ['dashboard', 'kdmp', 'batches', 'inspector', 'validated', 'logs', 'settings'];
 
 function getInitialActiveSection(): NavSection {
     try {
@@ -113,7 +120,7 @@ export function App() {
 
     // When switching from Advanced -> Simple while on an Advanced-only route, return to Home cleanly
     useEffect(() => {
-        if (isSimple && (activeSection === 'batches' || activeSection === 'logs')) {
+        if (isSimple && (activeSection === 'batches' || activeSection === 'validated' || activeSection === 'logs')) {
             setActiveSection('dashboard');
         }
     }, [isSimple, activeSection]);
@@ -170,6 +177,33 @@ export function App() {
         message: '',
         severity: 'info',
     });
+    const [updateInfo, setUpdateInfo] = useState<UpdateCheckInfo | null>(null);
+    const [updateDismissed, setUpdateDismissed] = useState(false);
+    const [installingUpdate, setInstallingUpdate] = useState(false);
+    const [appVersion, setAppVersion] = useState('');
+    const [isDevRoute, setIsDevRoute] = useState<boolean>(() => window.location.hash === DEV_HASH);
+
+    useEffect(() => {
+        const onHashChange = () => setIsDevRoute(window.location.hash === DEV_HASH);
+        window.addEventListener('hashchange', onHashChange);
+        return () => window.removeEventListener('hashchange', onHashChange);
+    }, []);
+
+    // Silent background version fetch + release check 4 seconds after startup
+    useEffect(() => {
+        if (!authState.checked || (authState.authRequired && !authState.authenticated)) return;
+        fetchAppVersion()
+            .then((r) => setAppVersion(r.version))
+            .catch(() => {});
+        const timer = window.setTimeout(() => {
+            checkForAppUpdate(false)
+                .then((res) => {
+                    if (res && res.updateAvailable) setUpdateInfo(res);
+                })
+                .catch(() => {});
+        }, 4000);
+        return () => window.clearTimeout(timer);
+    }, [authState.checked, authState.authRequired, authState.authenticated]);
 
     useEffect(() => {
         let cancelled = false;
@@ -225,6 +259,19 @@ export function App() {
     const showToast = useCallback((message: string, severity: 'success' | 'error' | 'info' = 'success') => {
         setToast({ open: true, message, severity });
     }, []);
+
+    const handleInstallUpdate = useCallback(() => {
+        void (async () => {
+            setInstallingUpdate(true);
+            try {
+                const res = await installAppUpdate();
+                showToast(res.message || 'Downloading update and restarting safely…', 'info');
+            } catch (err: unknown) {
+                setInstallingUpdate(false);
+                showToast(err instanceof Error ? err.message : 'Update install failed', 'error');
+            }
+        })();
+    }, [showToast]);
 
     const handleToggleTheme = useCallback(() => {
         setMode((prev) => {
@@ -495,8 +542,9 @@ export function App() {
         }
 
         const sectionLabels: Record<Exclude<NavSection, 'dashboard'>, string> = {
+            kdmp: 'KDMP List',
             batches: t('nav.batches'),
-            inspector: isSimple ? t('simple.nav.review') : t('nav.inspector'),
+            inspector: isSimple ? 'WhatsApp Photos' : t('nav.inspector'),
             validated: isSimple ? t('simple.nav.folders') : t('nav.validated'),
             logs: t('nav.logs'),
             settings: isSimple ? t('simple.nav.settings') : t('nav.settings'),
@@ -504,7 +552,9 @@ export function App() {
 
         const items: BreadcrumbItem[] = [homeCrumb];
 
-        if (activeSection === 'batches') {
+        if (activeSection === 'kdmp') {
+            items.push({ id: 'kdmp', label: sectionLabels.kdmp });
+        } else if (activeSection === 'batches') {
             const sub = batchDrill.group || batchDrill.search;
             items.push({
                 id: 'batches',
@@ -579,10 +629,30 @@ export function App() {
         validatedDrill.search,
     ]);
 
+    const sheetsConfigured = Boolean(snapshot?.settings.googleSheets?.webAppUrl?.trim());
+    const kdmpMasterSheetName = snapshot?.settings.googleSheets?.kdmpMasterSheetName || '';
+    const kdmpDriveSourceUrl = snapshot?.settings.googleSheets?.driveSourceUrl || '';
+    const handleOpenKdmpSettings = useCallback(() => handleOpenSettings('groups'), [handleOpenSettings]);
+
     return (
         <ThemeProvider theme={theme}>
             <CssBaseline />
-            {authState.checked && authState.authRequired && !authState.authenticated ? (
+            {isDevRoute ? (
+                <Suspense
+                    fallback={
+                        <Box sx={{ p: 6, textAlign: 'center' }}>
+                            <CircularProgress size={28} />
+                        </Box>
+                    }
+                >
+                    <DevConfigPage
+                        onExit={() => {
+                            window.location.hash = '';
+                            setIsDevRoute(false);
+                        }}
+                    />
+                </Suspense>
+            ) : authState.checked && authState.authRequired && !authState.authenticated ? (
                 <LoginGate
                     onAuthenticated={() =>
                         setAuthState((prev) => ({ ...prev, authenticated: true }))
@@ -627,6 +697,9 @@ export function App() {
                             inspectorBadgeCount={inspectorBadgeCount}
                             retryCount={snapshot?.retryQueue.length ?? 0}
                             needsGroupConfig={needsGroupConfig}
+                            appVersion={appVersion || updateInfo?.currentVersion || ''}
+                            hasUpdate={Boolean(updateInfo?.updateAvailable)}
+                            onOpenUpdates={() => handleOpenSettings('system')}
                             onSelectSection={setActiveSection}
                             onToggleCollapse={handleToggleSidebar}
                             onCloseMobile={() => setMobileNavOpen(false)}
@@ -698,7 +771,7 @@ export function App() {
                                                     void runAction(() => stopWatcher(false), 'Watcher stopped.')
                                                 }
                                                 onOpenGroupPicker={() => setGroupPickerOpen(true)}
-                                                onGoToReview={() => setActiveSection('inspector')}
+                                                onGoToReview={() => setActiveSection('kdmp')}
                                                 onOpenValidatedFolder={() => handleOpenValidatedFolder()}
                                                 onOpenSheetsExport={() =>
                                                     handleOpenSheetsExport({ batch: null, filteredBatchIds: [] })
@@ -729,6 +802,27 @@ export function App() {
                                                 />
                                             </Suspense>
                                         ))}
+
+                                    {activeSection === 'kdmp' && (
+                                        <Suspense
+                                            fallback={
+                                                <Paper sx={{ p: 6, textAlign: 'center' }}>
+                                                    <CircularProgress size={28} />
+                                                    <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
+                                                        Loading KDMP list…
+                                                    </Typography>
+                                                </Paper>
+                                            }
+                                        >
+                                            <KdmpListPage
+                                                sheetsConfigured={sheetsConfigured}
+                                                defaultMasterSheetName={kdmpMasterSheetName}
+                                                defaultDriveSourceUrl={kdmpDriveSourceUrl}
+                                                onOpenSettings={handleOpenKdmpSettings}
+                                                onNotify={showToast}
+                                            />
+                                        </Suspense>
+                                    )}
 
                                     {activeSection === 'batches' && (
                                         <BatchesTable
@@ -821,6 +915,14 @@ export function App() {
                                                 onSave={handleSaveSettings}
                                                 onOpenGroupPicker={() => setGroupPickerOpen(true)}
                                                 onNotify={showToast}
+                                                updateInfo={updateInfo}
+                                                installingUpdate={installingUpdate}
+                                                onInstallUpdate={handleInstallUpdate}
+                                                onUpdateInfo={(info) => {
+                                                    setUpdateInfo(info);
+                                                    setUpdateDismissed(false);
+                                                    if (info.currentVersion) setAppVersion(info.currentVersion);
+                                                }}
                                             />
                                         </Suspense>
                                     )}
@@ -869,6 +971,10 @@ export function App() {
                         snapshot={snapshot}
                         isBackendStale={isBackendStale}
                         activeSection={activeSection}
+                        updateInfo={updateDismissed ? null : updateInfo}
+                        installingUpdate={installingUpdate}
+                        onInstallUpdate={handleInstallUpdate}
+                        onDismissUpdate={() => setUpdateDismissed(true)}
                         onGoToDashboard={() => setActiveSection('dashboard')}
                         onOpenGroupPicker={() => setGroupPickerOpen(true)}
                     />

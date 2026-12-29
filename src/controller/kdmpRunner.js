@@ -1,0 +1,543 @@
+const fs = require('fs');
+const fsp = require('fs/promises');
+const path = require('path');
+
+const {
+    listKdmpSites,
+    listKdmpSitesForExport,
+    summarizeKdmpFilters,
+    getKdmpDetail,
+    getKdmpPhotoById,
+    upsertKdmpMasterRows,
+    syncWhatsAppBatchPhotosToKdmp,
+    linkBatchToKdmp,
+    upsertDriveFolderPhotos,
+    recordKdmpValidation,
+    updateSiteCollageMeta,
+    updateKdmpSite,
+    deleteKdmpSite,
+    reorderKdmpSites,
+    getKdmpExportRows,
+    markKdmpExported,
+} = require('../storage/kdmpQueries');
+const { getDevConfig } = require('../config/devConfig');
+const { escapeCsvCell } = require('../utils/csv');
+const { buildKdmpXlsxBuffer, buildKdmpPdfBuffer } = require('../services/kdmpExporter');
+const { generateKdmpCollage } = require('../services/collageGenerator');
+const {
+    extractDriveFolderId,
+    scanDriveFolderViaScript,
+    fetchDriveFileBuffer,
+    fetchKdmpMasterFromSheet,
+    uploadCollageToDrive,
+    exportKdmpToGoogleSheet,
+} = require('../services/sheetsExporter');
+const { getDefaultPaths } = require('../utils/appPaths');
+
+function resolveDriveCacheDir() {
+    return path.join(getDefaultPaths().dataDir, 'drive_cache');
+}
+
+function resolveCollagesDir(controller) {
+    const driveRoot = controller.storage.getSettings().driveSyncFolder || getDefaultPaths().outputDir;
+    return path.join(driveRoot, 'collages');
+}
+
+/**
+ * Parse CSV/TSV text (auto-detecting comma, semicolon, or tab delimiter) into KDMP master rows.
+ */
+function parseKdmpCsvText(rawText) {
+    const text = String(rawText || '').replace(/^\uFEFF/, '');
+    const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    if (lines.length < 2) {
+        throw new Error('CSV must include a header row and at least one KDMP row.');
+    }
+
+    const firstLine = lines[0];
+    const counts = {
+        ',': (firstLine.match(/,/g) || []).length,
+        ';': (firstLine.match(/;/g) || []).length,
+        '\t': (firstLine.match(/\t/g) || []).length,
+    };
+    const delimiter = counts['\t'] >= counts[','] && counts['\t'] >= counts[';']
+        ? '\t'
+        : counts[';'] > counts[',']
+          ? ';'
+          : ',';
+
+    const splitLine = (line) => {
+        const out = [];
+        let cur = '';
+        let inQuotes = false;
+        for (let i = 0; i < line.length; i += 1) {
+            const ch = line[i];
+            if (ch === '"') {
+                if (inQuotes && line[i + 1] === '"') {
+                    cur += '"';
+                    i += 1;
+                } else {
+                    inQuotes = !inQuotes;
+                }
+            } else if (ch === delimiter && !inQuotes) {
+                out.push(cur.trim());
+                cur = '';
+            } else {
+                cur += ch;
+            }
+        }
+        out.push(cur.trim());
+        return out;
+    };
+
+    const headers = splitLine(lines[0]).map((h) => h.toLowerCase());
+    const findCol = (patterns) =>
+        headers.findIndex((h) => patterns.some((p) => h.includes(p)));
+
+    const nikIdx = findCol(['nik']);
+    const namaIdx = findCol(['nama', 'name', 'kdmp', 'kdkmp']);
+    const desaIdx = findCol(['desa', 'kelurahan', 'village']);
+    const kecIdx = findCol(['kecamatan', 'district']);
+    const kabIdx = findCol(['kabupaten', 'kota', 'regency']);
+    const provIdx = findCol(['provinsi', 'province']);
+    const driveIdx = findCol(['drive', 'folder', 'link', 'url']);
+
+    if (nikIdx < 0) {
+        throw new Error('Could not find a "NIK" column in the header row (e.g. NIK KDMP, Nama KDMP, Desa, Kecamatan).');
+    }
+
+    const rows = [];
+    for (let i = 1; i < lines.length; i += 1) {
+        const cols = splitLine(lines[i]);
+        const nik = String(cols[nikIdx] || '').trim();
+        if (!nik) continue;
+        rows.push({
+            nikKdmp: nik,
+            namaKdmp: namaIdx >= 0 ? cols[namaIdx] || '' : '',
+            desa: desaIdx >= 0 ? cols[desaIdx] || '' : '',
+            kecamatan: kecIdx >= 0 ? cols[kecIdx] || '' : '',
+            kabupaten: kabIdx >= 0 ? cols[kabIdx] || '' : '',
+            provinsi: provIdx >= 0 ? cols[provIdx] || '' : '',
+            driveFolderUrl: driveIdx >= 0 ? cols[driveIdx] || '' : '',
+        });
+    }
+    return rows;
+}
+
+function buildKdmpExportCsv(db, filterOpts = {}) {
+    const sites = listKdmpSitesForExport(db, filterOpts);
+    const header = ['nik_kdmp', 'nama_kdmp', 'desa', 'kecamatan', 'kabupaten', 'provinsi', 'jumlah_photo', 'timestamp', 'status', 'reason', 'image_url'];
+    const lines = [header.join(',')];
+    for (const s of sites) {
+        lines.push(
+            [
+                s.nikKdmp,
+                s.namaKdmp,
+                s.desa,
+                s.kecamatan,
+                s.kabupaten,
+                s.provinsi,
+                s.photoCount,
+                s.lastValidatedAt || '',
+                s.status,
+                s.reason,
+                s.collageDriveUrl || '',
+            ]
+                .map(escapeCsvCell)
+                .join(',')
+        );
+    }
+    return lines.join('\r\n');
+}
+
+async function buildKdmpExportXlsx(db, filterOpts = {}) {
+    const sites = listKdmpSitesForExport(db, filterOpts);
+    return buildKdmpXlsxBuffer(sites, { filterSummary: summarizeKdmpFilters(filterOpts) });
+}
+
+async function buildKdmpExportPdf(db, filterOpts = {}) {
+    const sites = listKdmpSitesForExport(db, filterOpts);
+    return buildKdmpPdfBuffer(sites, { filterSummary: summarizeKdmpFilters(filterOpts) });
+}
+
+async function resolvePhotoBuffer(controller, photo) {
+    if (photo.source === 'drive' && photo.driveFileId) {
+        const sheetsSettings = controller.storage.getSettings().googleSheets || {};
+        const fetched = await fetchDriveFileBuffer(sheetsSettings, photo.driveFileId, {
+            cacheDir: resolveDriveCacheDir(),
+            fetchImpl: controller._fetchImpl || globalThis.fetch,
+        });
+        return { buffer: fetched.buffer, mimeType: fetched.mimeType };
+    }
+    if (photo.localPath) {
+        const buffer = await fsp.readFile(photo.localPath);
+        return { buffer, mimeType: photo.mimeType || 'image/jpeg' };
+    }
+    throw new Error('Photo file is unavailable locally or on Drive.');
+}
+
+async function buildAndSaveKdmpCollage(controller, nikKdmp, { statusOverride = null, reasonOverride = null } = {}) {
+    const db = controller.storage.db;
+    const detail = getKdmpDetail(db, nikKdmp);
+    if (!detail) throw new Error(`KDMP "${nikKdmp}" not found.`);
+
+    const { site, photos } = detail;
+    const items = [];
+    for (const p of photos.slice(0, 60)) {
+        try {
+            if (p.source === 'drive' && p.driveFileId) {
+                const resolved = await resolvePhotoBuffer(controller, p);
+                items.push({ buffer: resolved.buffer, filename: p.filename, source: 'drive' });
+            } else if (p.localPath) {
+                items.push({ localPath: p.localPath, filename: p.filename, source: 'whatsapp' });
+            }
+        } catch {
+            // Skip unreachable individual photo while building collage
+        }
+    }
+
+    const safeFile = site.nikKdmp.replace(/[^A-Za-z0-9_-]/g, '_');
+    const outputPath = path.join(resolveCollagesDir(controller), `${safeFile}.jpg`);
+    const result = await generateKdmpCollage({
+        nikKdmp: site.nikKdmp,
+        namaKdmp: site.namaKdmp,
+        status: statusOverride || site.status,
+        reason: reasonOverride !== null ? reasonOverride : site.reason,
+        timestamp: new Date().toISOString(),
+        items,
+        outputPath,
+    });
+
+    updateSiteCollageMeta(db, site.nikKdmp, { collageLocalPath: outputPath });
+    return result;
+}
+
+async function validateKdmpSite(controller, { nikKdmp, status, reason = '', skipCollage = false }) {
+    const db = controller.storage.db;
+    const detailBefore = getKdmpDetail(db, nikKdmp);
+    if (!detailBefore) throw new Error(`KDMP "${nikKdmp}" not found.`);
+
+    const shouldSkipCollage = Boolean(skipCollage);
+    let collageLocalPath = null;
+    if (!shouldSkipCollage && detailBefore.photos.length > 0) {
+        try {
+            const collageRes = await buildAndSaveKdmpCollage(controller, nikKdmp, {
+                statusOverride: status,
+                reasonOverride: reason,
+            });
+            collageLocalPath = collageRes.outputPath;
+        } catch (err) {
+            controller.emitLog('warn', `Collage generation skipped for ${nikKdmp}: ${err.message}`, null, {
+                module: 'storage',
+            });
+        }
+    }
+
+    const saved = recordKdmpValidation(db, {
+        nikKdmp,
+        status,
+        reason,
+        collageLocalPath,
+    });
+
+    controller.emitLog(
+        'success',
+        `KDMP ${nikKdmp} marked ${saved.detail.site.status}${reason ? ` — ${reason}` : ''}.`,
+        null,
+        { module: 'storage' }
+    );
+
+    const sheetsSettings = controller.storage.getSettings().googleSheets || {};
+    let autoExported = false;
+    let autoExportError = null;
+    if (sheetsSettings.autoSyncKdmpOnValidate && sheetsSettings.webAppUrl) {
+        try {
+            await exportKdmpRowsToSheets(controller, { nikKdmps: [nikKdmp] });
+            autoExported = true;
+        } catch (err) {
+            autoExportError = err.message;
+            controller.emitLog('warn', `Auto-export to Sheets failed for ${nikKdmp}: ${err.message}`, null, {
+                module: 'sheets',
+            });
+        }
+    }
+
+    return {
+        ok: true,
+        ...saved.detail,
+        autoExported,
+        autoExportError,
+        message: autoExported
+            ? `Saved ${nikKdmp} as ${saved.detail.site.status} & synced to Google Sheets.`
+            : `Saved ${nikKdmp} as ${saved.detail.site.status}.`,
+    };
+}
+
+async function exportKdmpRowsToSheets(controller, { nikKdmps = null, onlyValidated = false, filters = null } = {}) {
+    const db = controller.storage.db;
+    const sheetsSettings = controller.storage.getSettings().googleSheets || {};
+    if (!sheetsSettings.webAppUrl) {
+        throw new Error('Google Sheets Web App URL is not configured. Open Settings first.');
+    }
+    const fetchImpl = controller._fetchImpl || globalThis.fetch;
+
+    let effectiveNiks = nikKdmps;
+    if (!effectiveNiks && filters && typeof filters === 'object') {
+        const matched = listKdmpSitesForExport(db, filters);
+        effectiveNiks = matched.map((s) => s.nikKdmp);
+        if (effectiveNiks.length === 0) {
+            return {
+                ok: true,
+                inserted: 0,
+                updated: 0,
+                logsAppended: 0,
+                collagesUploaded: 0,
+                message: 'No KDMP records match the active filter.',
+            };
+        }
+    }
+
+    const { sites, logs } = getKdmpExportRows(db, { nikKdmps: effectiveNiks, onlyValidated });
+    if (sites.length === 0 && logs.length === 0) {
+        return {
+            ok: true,
+            inserted: 0,
+            updated: 0,
+            logsAppended: 0,
+            collagesUploaded: 0,
+            message: 'No KDMP records ready to export.',
+        };
+    }
+
+    // Upload local collage images for sites that have photos and a local collage file
+    const collageUpdates = [];
+    const siteDriveMap = new Map();
+    let collagesUploaded = 0;
+
+    for (const s of sites) {
+        let driveUrl = s.collageDriveUrl || '';
+        let driveId = s.collageDriveId || '';
+        let localPath = s.collageLocalPath || '';
+
+        if (!localPath && s.photoCount > 0) {
+            try {
+                const built = await buildAndSaveKdmpCollage(controller, s.nikKdmp);
+                localPath = built.outputPath || '';
+            } catch {
+                // Skip collage if unavailable
+            }
+        }
+
+        if (localPath) {
+            try {
+                const buf = await fsp.readFile(localPath);
+                const uploaded = await uploadCollageToDrive(
+                    sheetsSettings,
+                    { nikKdmp: s.nikKdmp, buffer: buf },
+                    { fetchImpl }
+                );
+                driveUrl = uploaded.viewUrl;
+                driveId = uploaded.fileId;
+                collageUpdates.push({ nikKdmp: s.nikKdmp, driveUrl, driveId });
+                collagesUploaded += 1;
+            } catch (err) {
+                controller.emitLog('warn', `Collage upload failed for ${s.nikKdmp}: ${err.message}`, null, {
+                    module: 'sheets',
+                });
+            }
+        }
+        siteDriveMap.set(s.nikKdmp, { driveUrl, driveId });
+    }
+
+    const sitePayload = sites.map((s) => {
+        const d = siteDriveMap.get(s.nikKdmp) || {};
+        return {
+            nikKdmp: s.nikKdmp,
+            namaKdmp: s.namaKdmp,
+            photoCount: s.photoCount,
+            timestamp: s.lastValidatedAt || s.updatedAt || '',
+            status: s.status,
+            reason: s.reason,
+            collageDriveUrl: d.driveUrl || '',
+            collageDriveId: d.driveId || '',
+        };
+    });
+
+    const logPayload = logs.map((lg) => {
+        const d = siteDriveMap.get(lg.nikKdmp) || {};
+        return {
+            ...lg,
+            collageDriveUrl: d.driveUrl || lg.collageDriveUrl || '',
+            collageDriveId: d.driveId || '',
+        };
+    });
+
+    const exportRes = await exportKdmpToGoogleSheet({
+        sheetsSettings,
+        sites: sitePayload,
+        logs: logPayload,
+        fetchImpl,
+    });
+
+    markKdmpExported(db, {
+        exportedNiks: sites.map((s) => s.nikKdmp),
+        collageUpdates,
+        exportedLogIds: logs.map((l) => ({ id: l.id, nikKdmp: l.nikKdmp })),
+    });
+
+    return {
+        ok: true,
+        ...exportRes,
+        collagesUploaded,
+        message: `Exported ${sites.length} KDMP row(s) (${exportRes.inserted} new, ${exportRes.updated} updated), ${collagesUploaded} collage image(s) uploaded, ${exportRes.logsAppended} history row(s) logged.`,
+    };
+}
+
+async function syncDriveIntoKdmp(controller, driveUrl = '') {
+    const settings = controller.storage.getSettings();
+    const sheetsSettings = settings.googleSheets || {};
+    const effectiveUrl = String(driveUrl || sheetsSettings.driveSourceUrl || '').trim();
+    if (!effectiveUrl) {
+        throw new Error('Paste a Google Drive folder link first.');
+    }
+    const scanned = await scanDriveFolderViaScript(sheetsSettings, effectiveUrl, {
+        fetchImpl: controller._fetchImpl || globalThis.fetch,
+    });
+    const saved = upsertDriveFolderPhotos(controller.storage.db, scanned.subfolders);
+
+    if (effectiveUrl !== sheetsSettings.driveSourceUrl) {
+        await controller.storage.updateSettings({
+            googleSheets: { ...sheetsSettings, driveSourceUrl: effectiveUrl },
+        });
+    }
+
+    controller.emitLog(
+        'success',
+        `Synced Drive folder "${scanned.folderName}": ${saved.indexedPhotos} photo(s) across ${saved.touchedCount} KDMP folder(s) (${saved.matchedFolders} matched, ${saved.createdSites} new).`,
+        null,
+        { module: 'sheets' }
+    );
+    return {
+        ok: true,
+        folderName: scanned.folderName,
+        ...saved,
+        message: `Synced ${saved.indexedPhotos} photo(s) from "${scanned.folderName}" (${saved.matchedFolders} matched, ${saved.createdSites} new KDMP row(s)).`,
+    };
+}
+
+async function importKdmpMasterFromSheet(controller, sheetName = '') {
+    const sheetsSettings = controller.storage.getSettings().googleSheets || {};
+    const fetched = await fetchKdmpMasterFromSheet(sheetsSettings, sheetName, {
+        fetchImpl: controller._fetchImpl || globalThis.fetch,
+    });
+    const res = upsertKdmpMasterRows(controller.storage.db, fetched.rows);
+    return {
+        ok: true,
+        sheetName: fetched.sheetName,
+        ...res,
+        message: `Imported ${res.inserted} new and updated ${res.updated} KDMP row(s) from "${fetched.sheetName}".`,
+    };
+}
+
+function importKdmpMasterCsv(controller, csvText) {
+    const rows = parseKdmpCsvText(csvText);
+    const res = upsertKdmpMasterRows(controller.storage.db, rows);
+    return {
+        ok: true,
+        parsedRows: rows.length,
+        ...res,
+        message: `Imported ${res.inserted} new and updated ${res.updated} KDMP row(s) from CSV.`,
+    };
+}
+
+function syncWhatsAppIntoKdmp(controller) {
+    const settings = controller.storage.getSettings();
+    const res = syncWhatsAppBatchPhotosToKdmp(
+        controller.storage.db,
+        controller.storage.getBatches(),
+        settings.driveSyncFolder,
+        { autoCreate: Boolean(getDevConfig().kdmpAutoCreateOnSync) }
+    );
+    return {
+        ok: true,
+        ...res,
+        message: `Synced ${res.indexedPhotos} photo(s) across ${res.touchedCount || 0} KDMP site(s) (${res.createdSites || 0} new).`,
+    };
+}
+
+function manualLinkBatchToKdmp(controller, { batchId, nikKdmp }) {
+    const batch = controller.storage.getBatchById(batchId);
+    if (!batch) throw new Error('WhatsApp batch not found.');
+    const settings = controller.storage.getSettings();
+    const res = linkBatchToKdmp(controller.storage.db, batch, nikKdmp, settings.driveSyncFolder);
+    return {
+        ok: true,
+        ...res,
+        message: `Linked ${res.linkedPhotos} photo(s) from "${batch.folderName}" to ${res.nikKdmp}.`,
+    };
+}
+
+function updateKdmpRecord(controller, currentNik, patch = {}) {
+    const cleanPatch = { ...patch };
+    if (cleanPatch.driveFolderUrl) {
+        const extracted = extractDriveFolderId(cleanPatch.driveFolderUrl);
+        if (extracted) cleanPatch.driveFolderId = extracted;
+    }
+    const res = updateKdmpSite(controller.storage.db, currentNik, cleanPatch);
+    controller.emitLog(
+        'info',
+        res.renamed
+            ? `Updated KDMP "${res.previousNik}" -> "${res.nikKdmp}".`
+            : `Updated KDMP "${res.nikKdmp}".`,
+        null,
+        { module: 'storage' }
+    );
+    return {
+        ok: true,
+        ...res,
+        message: res.renamed
+            ? `Updated and renamed "${res.previousNik}" to "${res.nikKdmp}".`
+            : `Saved changes for "${res.nikKdmp}".`,
+    };
+}
+
+async function deleteKdmpRecord(controller, nikKdmp) {
+    const res = deleteKdmpSite(controller.storage.db, nikKdmp);
+    if (res.collageLocalPath && fs.existsSync(res.collageLocalPath)) {
+        await fsp.rm(res.collageLocalPath, { force: true }).catch(() => {});
+    }
+    controller.emitLog(
+        'warn',
+        `Deleted KDMP row "${res.nikKdmp}" (original WhatsApp & Google Drive photos untouched).`,
+        null,
+        { module: 'storage' }
+    );
+    return {
+        ok: true,
+        ...res,
+        message: `Deleted "${res.nikKdmp}" from KDMP List.`,
+    };
+}
+
+function reorderKdmpRows(controller, { orderedNiks = [], offset = 0 } = {}) {
+    return reorderKdmpSites(controller.storage.db, orderedNiks, offset);
+}
+
+module.exports = {
+    parseKdmpCsvText,
+    buildKdmpExportCsv,
+    buildKdmpExportXlsx,
+    buildKdmpExportPdf,
+    resolvePhotoBuffer,
+    buildAndSaveKdmpCollage,
+    validateKdmpSite,
+    updateKdmpRecord,
+    deleteKdmpRecord,
+    reorderKdmpRows,
+    exportKdmpRowsToSheets,
+    syncDriveIntoKdmp,
+    importKdmpMasterFromSheet,
+    importKdmpMasterCsv,
+    syncWhatsAppIntoKdmp,
+    manualLinkBatchToKdmp,
+    getKdmpPhotoById,
+};

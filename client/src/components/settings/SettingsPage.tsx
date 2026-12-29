@@ -37,10 +37,12 @@ import type {
     MediaFilters,
     Settings,
     SopFilterSettings,
+    UpdateCheckInfo,
     ValidationSettings,
 } from '../../types';
 import { FolderBrowserDialog } from '../FolderBrowserDialog';
 import { isDateRangeInvalid } from '../DateRangePresetBar';
+import { AboutUpdatesCard } from './AboutUpdatesCard';
 import { DangerZoneSection } from './DangerZoneSection';
 import { GoogleSheetsSection } from './GoogleSheetsSection';
 import { GroupsSettingsSection } from './GroupsSettingsSection';
@@ -61,6 +63,10 @@ interface SettingsPageProps {
     onSave: (patch: Partial<Settings>) => Promise<void>;
     onOpenGroupPicker: () => void;
     onNotify: (message: string, severity?: 'success' | 'error' | 'info') => void;
+    updateInfo?: UpdateCheckInfo | null;
+    installingUpdate?: boolean;
+    onInstallUpdate?: () => void;
+    onUpdateInfo?: (info: UpdateCheckInfo) => void;
 }
 
 function hydrateSettingsForm(settings: Settings): Settings {
@@ -98,6 +104,10 @@ export function SettingsPage({
     onSave,
     onOpenGroupPicker,
     onNotify,
+    updateInfo = null,
+    installingUpdate = false,
+    onInstallUpdate,
+    onUpdateInfo,
 }: SettingsPageProps) {
     const { t } = useI18n();
     const { isSimple, isAdvanced, setUiMode } = useUiMode();
@@ -334,6 +344,10 @@ export function SettingsPage({
                     dirty={dirty}
                     saving={saving}
                     browsingTarget={browsingTarget}
+                    updateInfo={updateInfo}
+                    installingUpdate={installingUpdate}
+                    onInstallUpdate={onInstallUpdate}
+                    onUpdateInfo={onUpdateInfo}
                     onChangeDriveSyncFolder={(val) => updateField('driveSyncFolder', val)}
                     onChangeDateRange={({ dateFrom, dateTo }) => {
                         setForm((prev) =>
@@ -601,6 +615,13 @@ export function SettingsPage({
                                     onChangeLogRetentionDays={(val) => updateField('logRetentionDays', val)}
                                     onChangeMaxRetryAttempts={(val) => updateField('maxRetryAttempts', val)}
                                     onNotify={onNotify}
+                                />
+                                <Divider />
+                                <AboutUpdatesCard
+                                    updateInfo={updateInfo}
+                                    installingUpdate={installingUpdate}
+                                    onInstallUpdate={onInstallUpdate}
+                                    onUpdateInfo={onUpdateInfo}
                                 />
                                 <Divider />
                                 <DangerZoneSection onNotify={onNotify} />

@@ -1,6 +1,6 @@
 {
     "name": "whatsapp-photo-downloader",
-    "version": "0.2.0-beta.4",
+    "version": "0.2.0-beta.5",
     "description": "Local-first & Docker-ready WhatsApp Web photo collector, OCR/map location validator, and Google Drive/Sheets exporter",
     "license": "MIT",
     "repository": {
@@ -30,7 +30,9 @@
     },
     "dependencies": {
         "@huggingface/transformers": "^4.3.2",
+        "exceljs": "^4.4.0",
         "express": "^4.21.2",
+        "pdfkit": "^0.21.0",
         "playwright": "^1.50.1",
         "tesseract.js": "^7.0.0"
     }

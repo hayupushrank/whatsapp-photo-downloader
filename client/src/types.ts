@@ -28,6 +28,11 @@ export interface GoogleSheetsSettings {
     sheetName: string;
     driveParentFolderId: string;
     linkMode: SheetLinkMode;
+    driveSourceUrl?: string;
+    kdmpSheetName?: string;
+    kdmpLogSheetName?: string;
+    kdmpMasterSheetName?: string;
+    autoSyncKdmpOnValidate?: boolean;
 }
 
 export interface ValidationSettings {
@@ -679,4 +684,114 @@ export interface SopSamplesResponse {
     totalFiles: number;
     samples: SopSampleItem[];
     byCategory: Record<string, SopSampleItem[]>;
+}
+
+export type KdmpStatus = 'Waiting' | 'Pending' | 'Done';
+
+export type KdmpSortKey = 'default' | 'manual' | 'nik' | 'nama' | 'photos' | 'status' | 'reason' | 'updated';
+
+export interface KdmpQueryFilters {
+    search?: string;
+    status?: 'all' | KdmpStatus;
+    source?: 'all' | 'with_photos' | 'drive' | 'whatsapp';
+    nik?: string;
+    nama?: string;
+    reason?: string;
+    hasPhotos?: 'all' | 'yes' | 'no' | 'drive' | 'whatsapp';
+    sortBy?: KdmpSortKey;
+    sortDir?: 'asc' | 'desc';
+}
+
+export interface KdmpSite {
+    nikKdmp: string;
+    namaKdmp: string;
+    desa: string;
+    kecamatan: string;
+    kabupaten: string;
+    provinsi: string;
+    driveFolderId: string;
+    driveFolderUrl: string;
+    status: KdmpStatus;
+    reason: string;
+    photoCount: number;
+    waPhotoCount: number;
+    drivePhotoCount: number;
+    collageLocalPath: string;
+    collageDriveUrl: string;
+    collageDriveId: string;
+    collageUpdatedAt: string | null;
+    hasCollage: boolean;
+    collageUrl: string;
+    lastValidatedAt: string | null;
+    lastExportedAt: string | null;
+    updatedAt: string;
+}
+
+export interface KdmpPhotoItem {
+    id: number;
+    nikKdmp: string;
+    source: 'drive' | 'whatsapp';
+    sourceKey: string;
+    filename: string;
+    localPath: string;
+    driveFileId: string;
+    driveUrl: string;
+    mimeType: string;
+    sortOrder: number;
+    createdAt: string;
+    imageUrl: string;
+    thumbUrl: string;
+}
+
+export interface KdmpValidationLog {
+    id: number;
+    nikKdmp: string;
+    namaKdmp: string;
+    photoCount: number;
+    status: KdmpStatus;
+    reason: string;
+    collageDriveUrl: string;
+    validatedAt: string;
+    exportedAt: string | null;
+}
+
+export interface KdmpListCounts {
+    all: number;
+    Waiting: number;
+    Pending: number;
+    Done: number;
+    withPhotos: number;
+}
+
+export interface KdmpListResponse {
+    ok: boolean;
+    total: number;
+    counts: KdmpListCounts;
+    sites: KdmpSite[];
+}
+
+export interface KdmpDetailResponse {
+    ok: boolean;
+    site: KdmpSite;
+    photos: KdmpPhotoItem[];
+    validationLogs: KdmpValidationLog[];
+}
+
+export interface UpdateCheckInfo {
+    ok: boolean;
+    currentVersion: string;
+    latestVersion: string;
+    updateAvailable: boolean;
+    isPrerelease: boolean;
+    releaseName: string;
+    releaseUrl: string;
+    releaseNotes: string;
+    publishedAt: string | null;
+    assetName: string;
+    assetSize: number;
+    assetUrl: string;
+    canAutoInstall: boolean;
+    installedMode: boolean;
+    checkedAt: string;
+    fromCache?: boolean;
 }

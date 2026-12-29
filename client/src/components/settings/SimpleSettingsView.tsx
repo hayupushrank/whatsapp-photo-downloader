@@ -5,28 +5,36 @@ import {
     Chip,
     CircularProgress,
     Divider,
+    FormControlLabel,
     Paper,
     Stack,
     Switch,
     TextField,
     Typography,
 } from '@mui/material';
+import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import GroupsOutlinedIcon from '@mui/icons-material/GroupsOutlined';
 import SaveIcon from '@mui/icons-material/Save';
 import TableViewOutlinedIcon from '@mui/icons-material/TableViewOutlined';
 import TuneOutlinedIcon from '@mui/icons-material/TuneOutlined';
 import UndoIcon from '@mui/icons-material/Undo';
+import { fetchSheetsScriptTemplate } from '../../api';
 import { useUiMode } from '../../context/UiModeContext';
 import { useI18n } from '../../i18n/I18nContext';
-import type { GoogleSheetsSettings, GroupConfig, Settings } from '../../types';
+import type { GoogleSheetsSettings, GroupConfig, Settings, UpdateCheckInfo } from '../../types';
 import { DateRangePresetBar } from '../DateRangePresetBar';
+import { AboutUpdatesCard } from './AboutUpdatesCard';
 
 interface SimpleSettingsViewProps {
     form: Settings;
     dirty: boolean;
     saving: boolean;
     browsingTarget: string | null;
+    updateInfo?: UpdateCheckInfo | null;
+    installingUpdate?: boolean;
+    onInstallUpdate?: () => void;
+    onUpdateInfo?: (info: UpdateCheckInfo) => void;
     onChangeDriveSyncFolder: (val: string) => void;
     onChangeDateRange: (next: { dateFrom: string; dateTo: string }) => void;
     onChangeGroups: (groups: GroupConfig[]) => void;
@@ -46,6 +54,10 @@ export function SimpleSettingsView({
     dirty,
     saving,
     browsingTarget,
+    updateInfo = null,
+    installingUpdate = false,
+    onInstallUpdate,
+    onUpdateInfo,
     onChangeDriveSyncFolder,
     onChangeDateRange,
     onChangeGroups,
@@ -176,13 +188,27 @@ export function SimpleSettingsView({
 
                         <Divider />
 
-                        {/* 4. Google Sheets Link (Optional) */}
+                        {/* 4. Google Sheets & Drive Link (Optional) */}
                         <Stack spacing={1.25}>
-                            <Stack direction="row" spacing={0.75} alignItems="center">
-                                <TableViewOutlinedIcon fontSize="small" color="success" />
-                                <Typography variant="subtitle1" fontWeight={700}>
-                                    {t('simple.settings.sheetsTitle')}
-                                </Typography>
+                            <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" useFlexGap spacing={1}>
+                                <Stack direction="row" spacing={0.75} alignItems="center">
+                                    <TableViewOutlinedIcon fontSize="small" color="success" />
+                                    <Typography variant="subtitle1" fontWeight={700}>
+                                        {t('simple.settings.sheetsTitle')}
+                                    </Typography>
+                                </Stack>
+                                <Button
+                                    size="small"
+                                    variant="text"
+                                    startIcon={<ContentCopyIcon fontSize="small" />}
+                                    onClick={() => {
+                                        void fetchSheetsScriptTemplate()
+                                            .then((res) => navigator.clipboard.writeText(res.script))
+                                            .catch(() => {});
+                                    }}
+                                >
+                                    Copy Code.gs
+                                </Button>
                             </Stack>
                             <Typography variant="caption" color="text.secondary" sx={{ mt: -0.75 }}>
                                 {t('simple.settings.sheetsHint')}
@@ -199,11 +225,35 @@ export function SimpleSettingsView({
                                 <TextField
                                     size="small"
                                     label="Sheet Tab"
-                                    value={form.googleSheets?.sheetName || 'WA Photos'}
-                                    onChange={(e) => onChangeSheets({ sheetName: e.target.value })}
-                                    sx={{ width: { xs: '100%', sm: 180 }, flexShrink: 0 }}
+                                    value={form.googleSheets?.kdmpSheetName || form.googleSheets?.sheetName || 'KDMP Verification'}
+                                    onChange={(e) => onChangeSheets({ kdmpSheetName: e.target.value })}
+                                    sx={{ width: { xs: '100%', sm: 190 }, flexShrink: 0 }}
                                 />
                             </Stack>
+                            <TextField
+                                size="small"
+                                fullWidth
+                                label="Google Drive Folder Link (Optional)"
+                                placeholder="https://drive.google.com/drive/folders/…"
+                                value={form.googleSheets?.driveSourceUrl || ''}
+                                onChange={(e) => onChangeSheets({ driveSourceUrl: e.target.value })}
+                            />
+                            <FormControlLabel
+                                control={
+                                    <Switch
+                                        size="small"
+                                        checked={Boolean(form.googleSheets?.autoSyncKdmpOnValidate)}
+                                        onChange={(e) =>
+                                            onChangeSheets({ autoSyncKdmpOnValidate: e.target.checked })
+                                        }
+                                    />
+                                }
+                                label={
+                                    <Typography variant="body2">
+                                        Auto-sync to Google Sheets after every KDMP validation
+                                    </Typography>
+                                }
+                            />
                         </Stack>
 
                         {/* Save / Discard Actions */}
@@ -265,6 +315,13 @@ export function SimpleSettingsView({
                         />
                     </Stack>
                 </Paper>
+
+                <AboutUpdatesCard
+                    updateInfo={updateInfo}
+                    installingUpdate={installingUpdate}
+                    onInstallUpdate={onInstallUpdate}
+                    onUpdateInfo={onUpdateInfo}
+                />
             </Stack>
         </Box>
     );

@@ -173,9 +173,83 @@ function initializeSchema(db) {
         );
 
         CREATE INDEX IF NOT EXISTS idx_sop_training_cat ON sop_training_samples(category_id);
+
+        CREATE TABLE IF NOT EXISTS kdmp_sites (
+            nik_kdmp TEXT PRIMARY KEY,
+            nama_kdmp TEXT NOT NULL DEFAULT '',
+            desa TEXT NOT NULL DEFAULT '',
+            kecamatan TEXT NOT NULL DEFAULT '',
+            kabupaten TEXT NOT NULL DEFAULT '',
+            provinsi TEXT NOT NULL DEFAULT '',
+            drive_folder_id TEXT NOT NULL DEFAULT '',
+            drive_folder_url TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'Waiting',
+            reason TEXT NOT NULL DEFAULT '',
+            photo_count INTEGER NOT NULL DEFAULT 0,
+            wa_photo_count INTEGER NOT NULL DEFAULT 0,
+            drive_photo_count INTEGER NOT NULL DEFAULT 0,
+            collage_local_path TEXT NOT NULL DEFAULT '',
+            collage_drive_url TEXT NOT NULL DEFAULT '',
+            collage_drive_id TEXT NOT NULL DEFAULT '',
+            collage_updated_at TEXT,
+            last_validated_at TEXT,
+            last_exported_at TEXT,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_kdmp_sites_status ON kdmp_sites(status);
+        CREATE INDEX IF NOT EXISTS idx_kdmp_sites_nama ON kdmp_sites(nama_kdmp);
+        CREATE INDEX IF NOT EXISTS idx_kdmp_sites_desa ON kdmp_sites(desa);
+        CREATE INDEX IF NOT EXISTS idx_kdmp_sites_kecamatan ON kdmp_sites(kecamatan);
+        CREATE INDEX IF NOT EXISTS idx_kdmp_sites_updated ON kdmp_sites(updated_at);
+        CREATE INDEX IF NOT EXISTS idx_kdmp_sites_list_order ON kdmp_sites(photo_count, status, updated_at);
+
+        CREATE TABLE IF NOT EXISTS kdmp_photos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            nik_kdmp TEXT NOT NULL REFERENCES kdmp_sites(nik_kdmp) ON DELETE CASCADE,
+            source TEXT NOT NULL,
+            source_key TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            local_path TEXT NOT NULL DEFAULT '',
+            drive_file_id TEXT NOT NULL DEFAULT '',
+            drive_url TEXT NOT NULL DEFAULT '',
+            mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT '',
+            UNIQUE(nik_kdmp, source, source_key)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_kdmp_photos_nik ON kdmp_photos(nik_kdmp);
+        CREATE INDEX IF NOT EXISTS idx_kdmp_photos_source ON kdmp_photos(source);
+        CREATE INDEX IF NOT EXISTS idx_kdmp_photos_site_source ON kdmp_photos(nik_kdmp, source, sort_order, id);
+
+        CREATE TABLE IF NOT EXISTS kdmp_validation_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            nik_kdmp TEXT NOT NULL,
+            nama_kdmp TEXT NOT NULL DEFAULT '',
+            photo_count INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL,
+            reason TEXT NOT NULL DEFAULT '',
+            collage_drive_url TEXT NOT NULL DEFAULT '',
+            validated_at TEXT NOT NULL,
+            exported_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_kdmp_val_logs_nik ON kdmp_validation_logs(nik_kdmp);
+        CREATE INDEX IF NOT EXISTS idx_kdmp_val_logs_exported ON kdmp_validation_logs(exported_at);
     `);
 
-    // Idempotent ALTER TABLE upgrades for groups date range override columns
+    // Idempotent ALTER TABLE upgrades for groups date range override columns & kdmp sort_order
+    try {
+        const kdmpCols = db.prepare('PRAGMA table_info(kdmp_sites)').all();
+        if (kdmpCols.length > 0 && !kdmpCols.some((c) => c.name === 'sort_order')) {
+            db.exec('ALTER TABLE kdmp_sites ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;');
+        }
+        db.exec('CREATE INDEX IF NOT EXISTS idx_kdmp_sites_sort_order ON kdmp_sites(sort_order ASC, photo_count DESC);');
+    } catch {
+        // Ignore if table not yet created
+    }
     const existingGroupCols = new Set(db.prepare('PRAGMA table_info(groups)').all().map((c) => c.name));
     if (!existingGroupCols.has('date_from')) {
         db.exec("ALTER TABLE groups ADD COLUMN date_from TEXT NOT NULL DEFAULT ''");

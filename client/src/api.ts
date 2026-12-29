@@ -10,7 +10,12 @@ import type {
     InspectorPhotosResponse,
     InspectorStatusFilter,
     InspectorStatusKey,
+    KdmpDetailResponse,
+    KdmpListResponse,
+    KdmpQueryFilters,
+    KdmpStatus,
     LocalPhotoTestResult,
+    UpdateCheckInfo,
     Settings,
     SheetLinkMode,
     SopCategorySpec,
@@ -31,7 +36,7 @@ async function apiRequest<T>(
 ): Promise<T> {
     const { timeoutMs, signal: externalSignal, ...fetchOpts } = options;
     const isLongRoute =
-        /\/api\/(validation\/run|inspector\/photos\/(bulk|reanalyze)|inspector\/test-local|sop\/(model\/warmup|train-folder)|sheets\/export|system\/factory-reset)/.test(
+        /\/api\/(validation\/run|inspector\/photos\/(bulk|reanalyze)|inspector\/test-local|sop\/(model\/warmup|train-folder)|sheets\/export|kdmp\/(sync-drive|import-sheet|export-sheets|.*\/collage|.*\/validate)|system\/factory-reset)/.test(
             url
         );
     const effectiveTimeout = timeoutMs ?? (isLongRoute ? LONG_API_TIMEOUT_MS : DEFAULT_API_TIMEOUT_MS);
@@ -576,5 +581,255 @@ export function executeFactoryReset(confirmText: string): Promise<FactoryResetRe
     return apiRequest('/api/system/factory-reset', {
         method: 'POST',
         body: JSON.stringify({ confirmText }),
+    });
+}
+
+function appendKdmpFilterParams(params: URLSearchParams, options?: KdmpQueryFilters) {
+    if (!options) return;
+    if (options.search) params.set('search', options.search);
+    if (options.status && options.status !== 'all') params.set('status', options.status);
+    if (options.source && options.source !== 'all') params.set('source', options.source);
+    if (options.nik) params.set('nik', options.nik);
+    if (options.nama) params.set('nama', options.nama);
+    if (options.reason) params.set('reason', options.reason);
+    if (options.hasPhotos && options.hasPhotos !== 'all') params.set('hasPhotos', options.hasPhotos);
+    if (options.sortBy && options.sortBy !== 'default') params.set('sortBy', options.sortBy);
+    if (options.sortDir) params.set('sortDir', options.sortDir);
+}
+
+export function buildKdmpExportUrl(format: 'csv' | 'xlsx' | 'pdf', filters?: KdmpQueryFilters): string {
+    const params = new URLSearchParams();
+    appendKdmpFilterParams(params, filters);
+    const qs = params.toString();
+    return `/api/kdmp/export-${format}${qs ? `?${qs}` : ''}`;
+}
+
+export function fetchKdmpList(
+    options?: KdmpQueryFilters & {
+        limit?: number;
+        offset?: number;
+    }
+): Promise<KdmpListResponse> {
+    const params = new URLSearchParams();
+    appendKdmpFilterParams(params, options);
+    if (options?.limit !== undefined) params.set('limit', String(options.limit));
+    if (options?.offset !== undefined) params.set('offset', String(options.offset));
+    const qs = params.toString();
+    return apiRequest(`/api/kdmp${qs ? `?${qs}` : ''}`);
+}
+
+export function fetchKdmpDetail(nikKdmp: string): Promise<KdmpDetailResponse> {
+    return apiRequest(`/api/kdmp/${encodeURIComponent(nikKdmp)}`);
+}
+
+export function importKdmpCsv(csvText: string): Promise<{
+    ok: boolean;
+    parsedRows: number;
+    inserted: number;
+    updated: number;
+    skipped: number;
+    message: string;
+}> {
+    return apiRequest('/api/kdmp/import-csv', {
+        method: 'POST',
+        body: JSON.stringify({ csvText }),
+    });
+}
+
+export function importKdmpFromSheet(sheetName?: string): Promise<{
+    ok: boolean;
+    sheetName: string;
+    inserted: number;
+    updated: number;
+    skipped: number;
+    message: string;
+}> {
+    return apiRequest('/api/kdmp/import-sheet', {
+        method: 'POST',
+        body: JSON.stringify({ sheetName: sheetName || '' }),
+    });
+}
+
+export function syncDriveToKdmp(driveUrl: string): Promise<{
+    ok: boolean;
+    folderName: string;
+    matchedFolders: number;
+    createdSites: number;
+    indexedPhotos: number;
+    touchedCount: number;
+    message: string;
+}> {
+    return apiRequest('/api/kdmp/sync-drive', {
+        method: 'POST',
+        body: JSON.stringify({ driveUrl }),
+    });
+}
+
+export function syncWhatsAppToKdmp(): Promise<{
+    ok: boolean;
+    matchedBatches: number;
+    unmatchedBatches: Array<{ batchId: string; folderName: string; photoCount: number }>;
+    indexedPhotos: number;
+    message: string;
+}> {
+    return apiRequest('/api/kdmp/sync-whatsapp', { method: 'POST' });
+}
+
+export function validateKdmp(
+    nikKdmp: string,
+    payload: { status: KdmpStatus; reason: string; skipCollage?: boolean }
+): Promise<KdmpDetailResponse & { autoExported?: boolean; autoExportError?: string | null; message: string }> {
+    return apiRequest(`/api/kdmp/${encodeURIComponent(nikKdmp)}/validate`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+    });
+}
+
+export function updateKdmpSite(
+    currentNik: string,
+    payload: {
+        nikKdmp?: string;
+        namaKdmp?: string;
+        desa?: string;
+        kecamatan?: string;
+        kabupaten?: string;
+        provinsi?: string;
+        driveFolderUrl?: string;
+        status?: KdmpStatus;
+        reason?: string;
+    }
+): Promise<KdmpDetailResponse & { previousNik: string; nikKdmp: string; renamed: boolean; message: string }> {
+    return apiRequest(`/api/kdmp/${encodeURIComponent(currentNik)}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+    });
+}
+
+export function deleteKdmpSite(nikKdmp: string): Promise<{ ok: boolean; deleted: boolean; nikKdmp: string; message: string }> {
+    return apiRequest(`/api/kdmp/${encodeURIComponent(nikKdmp)}`, {
+        method: 'DELETE',
+    });
+}
+
+export function reorderKdmpRows(orderedNiks: string[], offset = 0): Promise<{ ok: boolean; updated: number }> {
+    return apiRequest('/api/kdmp/reorder', {
+        method: 'POST',
+        body: JSON.stringify({ orderedNiks, offset }),
+    });
+}
+
+export function regenerateKdmpCollage(nikKdmp: string): Promise<KdmpDetailResponse & { renderedCount: number; totalCount: number }> {
+    return apiRequest(`/api/kdmp/${encodeURIComponent(nikKdmp)}/collage`, {
+        method: 'POST',
+    });
+}
+
+export function exportKdmpToSheets(payload?: {
+    nikKdmps?: string[];
+    onlyValidated?: boolean;
+    filters?: KdmpQueryFilters;
+}): Promise<{
+    ok: boolean;
+    inserted: number;
+    updated: number;
+    logsAppended: number;
+    collagesUploaded: number;
+    message: string;
+}> {
+    return apiRequest('/api/kdmp/export-sheets', {
+        method: 'POST',
+        body: JSON.stringify(payload || {}),
+    });
+}
+
+export interface DevConfigField {
+    key: string;
+    group: 'updater' | 'kdmp' | 'thumbnails' | 'validation' | 'runtime';
+    label: string;
+    type: 'string' | 'number' | 'boolean';
+    min?: number;
+    max?: number;
+    default: string | number | boolean;
+}
+
+export interface DevConfigPayload {
+    ok: boolean;
+    defaults: Record<string, string | number | boolean>;
+    overrides: Record<string, string | number | boolean>;
+    effective: Record<string, string | number | boolean>;
+    schema: DevConfigField[];
+}
+
+export function fetchDevStatus(token = ''): Promise<{ ok: boolean; hasPassphrase: boolean; unlocked: boolean }> {
+    return apiRequest('/api/dev/status', {
+        headers: token ? { 'x-dev-token': token } : undefined,
+    });
+}
+
+export function unlockDevConsole(passphrase: string): Promise<{ ok: boolean; token: string; unlocked: boolean }> {
+    return apiRequest('/api/dev/unlock', {
+        method: 'POST',
+        body: JSON.stringify({ passphrase }),
+    });
+}
+
+export function fetchDevConfig(token = ''): Promise<DevConfigPayload> {
+    return apiRequest('/api/dev/config', {
+        headers: token ? { 'x-dev-token': token } : undefined,
+    });
+}
+
+export function updateDevConfig(
+    patch: Record<string, string | number | boolean | null>,
+    token = ''
+): Promise<DevConfigPayload> {
+    return apiRequest('/api/dev/config', {
+        method: 'PUT',
+        headers: token ? { 'x-dev-token': token } : undefined,
+        body: JSON.stringify({ patch }),
+    });
+}
+
+export function resetDevConfig(token = ''): Promise<DevConfigPayload> {
+    return apiRequest('/api/dev/config/reset', {
+        method: 'POST',
+        headers: token ? { 'x-dev-token': token } : undefined,
+    });
+}
+
+export function setDevPassphrase(
+    passphrase: string,
+    token = ''
+): Promise<{ ok: boolean; hasPassphrase: boolean; token: string }> {
+    return apiRequest('/api/dev/passphrase', {
+        method: 'PUT',
+        headers: token ? { 'x-dev-token': token } : undefined,
+        body: JSON.stringify({ passphrase }),
+    });
+}
+
+export function fetchAppVersion(): Promise<{
+    ok: boolean;
+    version: string;
+    platform: string;
+    inDocker: boolean;
+    isInstalled: boolean;
+}> {
+    return apiRequest('/api/system/version');
+}
+
+export function checkForAppUpdate(force = false): Promise<UpdateCheckInfo> {
+    return apiRequest(`/api/system/update-check${force ? '?force=1' : ''}`);
+}
+
+export function installAppUpdate(): Promise<{
+    ok: boolean;
+    installerPath: string;
+    bytes: number;
+    message: string;
+}> {
+    return apiRequest('/api/system/update-install', {
+        method: 'POST',
+        timeoutMs: 180_000,
     });
 }

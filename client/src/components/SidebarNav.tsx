@@ -21,11 +21,12 @@ import DashboardOutlinedIcon from '@mui/icons-material/DashboardOutlined';
 import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 import ReceiptLongOutlinedIcon from '@mui/icons-material/ReceiptLongOutlined';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
+import TableRowsOutlinedIcon from '@mui/icons-material/TableRowsOutlined';
 import VerifiedOutlinedIcon from '@mui/icons-material/VerifiedOutlined';
 import { useUiMode } from '../context/UiModeContext';
 import { useI18n } from '../i18n/I18nContext';
 
-export type NavSection = 'dashboard' | 'batches' | 'inspector' | 'validated' | 'logs' | 'settings';
+export type NavSection = 'dashboard' | 'kdmp' | 'batches' | 'inspector' | 'validated' | 'logs' | 'settings';
 
 export const SIDEBAR_WIDTH_EXPANDED = 244;
 export const SIDEBAR_WIDTH_COLLAPSED = 68;
@@ -40,6 +41,9 @@ interface SidebarNavProps {
     inspectorBadgeCount?: number;
     retryCount: number;
     needsGroupConfig: boolean;
+    appVersion?: string;
+    hasUpdate?: boolean;
+    onOpenUpdates?: () => void;
     onSelectSection: (section: NavSection) => void;
     onToggleCollapse: () => void;
     onCloseMobile: () => void;
@@ -66,6 +70,9 @@ export function SidebarNav({
     inspectorBadgeCount = 0,
     retryCount,
     needsGroupConfig,
+    appVersion = '',
+    hasUpdate = false,
+    onOpenUpdates,
     onSelectSection,
     onToggleCollapse,
     onCloseMobile,
@@ -89,19 +96,19 @@ export function SidebarNav({
                           icon: <DashboardOutlinedIcon />,
                       },
                       {
-                          id: 'inspector',
-                          label: t('simple.nav.review'),
+                          id: 'kdmp',
+                          label: 'KDMP List',
                           helper: '',
-                          icon: <FactCheckOutlinedIcon />,
-                          badgeContent: inspectorBadgeCount,
+                          icon: <TableRowsOutlinedIcon />,
+                          badgeContent: needsReviewCount,
                           badgeColor: 'warning',
                       },
                       {
-                          id: 'validated',
-                          label: t('simple.nav.folders'),
+                          id: 'inspector',
+                          label: 'WhatsApp Photos',
                           helper: '',
-                          icon: <VerifiedOutlinedIcon />,
-                          countLabel: validatedFoldersCount > 0 ? `${validatedFoldersCount}` : undefined,
+                          icon: <CloudDownloadOutlinedIcon />,
+                          countLabel: batchesCount > 0 ? `${batchesCount}` : undefined,
                       },
                       {
                           id: 'settings',
@@ -123,6 +130,12 @@ export function SidebarNav({
                     label: t('nav.dashboard'),
                     helper: t('nav.dashboard.helper'),
                     icon: <DashboardOutlinedIcon />,
+                },
+                {
+                    id: 'kdmp',
+                    label: 'KDMP List',
+                    helper: 'Search 7,500+ KDMP rows, Drive link sync & Sheets export',
+                    icon: <TableRowsOutlinedIcon />,
                 },
             ],
         },
@@ -335,6 +348,61 @@ export function SidebarNav({
                     </Box>
                 ))}
             </Box>
+
+            {/* Quiet Version & Update Link Footer */}
+            {appVersion && (
+                <Box
+                    sx={{
+                        borderTop: 1,
+                        borderColor: 'divider',
+                        px: effectiveCollapsed ? 0.5 : 1.5,
+                        py: 0.75,
+                    }}
+                >
+                    <Tooltip
+                        title={
+                            hasUpdate
+                                ? `v${appVersion} — Update available (click to open Settings)`
+                                : `v${appVersion} — Click to check updates in Settings`
+                        }
+                        placement="right"
+                    >
+                        <ListItemButton
+                            onClick={() => {
+                                onOpenUpdates?.();
+                                if (!isDesktop) onCloseMobile();
+                            }}
+                            sx={{
+                                borderRadius: 1.5,
+                                py: 0.45,
+                                px: effectiveCollapsed ? 0.5 : 1,
+                                justifyContent: effectiveCollapsed ? 'center' : 'space-between',
+                                minHeight: 28,
+                            }}
+                        >
+                            <Typography
+                                variant="caption"
+                                color="text.disabled"
+                                sx={{ fontFamily: 'monospace', fontSize: '0.67rem', fontWeight: 600 }}
+                                noWrap
+                            >
+                                {effectiveCollapsed ? `v${appVersion.split('.')[0]}` : `v${appVersion}`}
+                            </Typography>
+                            {hasUpdate && (
+                                <Box
+                                    sx={{
+                                        width: 7,
+                                        height: 7,
+                                        borderRadius: '50%',
+                                        bgcolor: 'warning.main',
+                                        flexShrink: 0,
+                                    }}
+                                />
+                            )}
+                        </ListItemButton>
+                    </Tooltip>
+                </Box>
+            )}
         </Box>
     );
 

@@ -10,6 +10,43 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.2.0-beta.5] - 2026-12-29
+
+### Added
+- **KDMP List Edit & Delete Actions (`PUT /api/kdmp/:nik`, `DELETE /api/kdmp/:nik`)**:
+  - Expanded frozen right **Action** column (`116px`) with compact icon-only **Verify**, **Edit**, and **Delete** buttons and hover tooltips.
+  - Added full **Edit KDMP** modal (safe transactional NIK renaming re-linking `kdmp_photos` & `kdmp_validation_logs`, Drive folder URL parsing, collision checks) and Delete confirmation dialog protecting original WhatsApp & Google Drive photos.
+- **Google Sheets-Smooth TanStack KDMP Datatable & Multi-Format Export**:
+  - Upgraded `KdmpListPage` to `@tanstack/react-table` with pointer-based column drag-to-reorder (floating ghost header + blue vertical insertion guide), exact 1:1 cursor-tracking column resize with trailing spacer column & 60fps vertical guide line, persistent row drag-to-reorder (`kdmp_sites.sort_order` + `POST /api/kdmp/reorder`), per-column header filter/sort popovers, column visibility toggle, layout reset, and spreadsheet keyboard navigation (`Arrows`, `Tab`, `Enter`, `Esc`).
+  - Added instant **optimistic inline editing** with custom Notion/Sheets-style soft-tinted **`KdmpStatusSelect`** pill dropdown and click-to-edit **Reason / Remark** cell, spinner → checkmark feedback, `skipCollage: true` (`<20ms` saves), and zero row jumping on edit.
+  - Added single **Export** dropdown supporting **Google Sheets**, styled **Excel (`.xlsx`)** via `exceljs`, **CSV**, and landscape **PDF** with embedded collage thumbnails via `pdfkit` — all matching active filters.
+- **Standardized KDMP NIK & Name Formatting + Auto-Sync**:
+  - Automatically syncs every Photo Inspector **Approve / Reject / Needs Review** action into `KDMP List` with lowercase `kdkmp_<desa>_<kecamatan>` NIKs and Title Case `Koperasi Desa <Desa>` / `Koperasi Kelurahan <Kel>` names, blocks phone numbers (`08...`/`628...`), splits mixed-village WhatsApp driver batches per photo, upgrades `kdkmp_<desa>` → `kdkmp_<desa>_<kecamatan>` seamlessly, and runs safe startup migration preserving existing statuses/remarks and CSV/Drive rows.
+- **Movable Notification Dock & Relocated Update Controls**:
+  - Made `FloatingNoticeDock` draggable (both expanded header and minimized pill, viewport-clamped, `localStorage`-persisted, double-click to reset).
+  - Moved `Check Updates` out of `HelpDialog` into a reusable `AboutUpdatesCard` in Settings (Simple & Advanced System tab) plus a quiet clickable version footer in `SidebarNav`.
+- **Inspector Layout Ergonomics**:
+  - Moved **Approve (A)**, **Reject (R)**, and **`⋯` More Actions** below the left Queue panel (with center fallback when Queue is collapsed) and made the right detail panel collapsible (`localStorage`-persisted).
+- **Hidden Developer Runtime Config (`/#/__dev`)**:
+  - Added loopback-only `/api/dev/*` endpoints and hidden `/#/__dev` console centralizing core tunables (updater repo/TTLs/timeouts, collage/thumbnail settings, KDMP caps, OCR/geocode/AI timeouts, Sheets chunk size, SSE throttle, log limits) with SQLite persistence, instant runtime reload, reset-to-defaults, and optional passphrase lock.
+- **KDMP POD Verification Hub (7,500+ rows · Google Drive Link · Combined Collage · Sheets Export)**:
+  - Added indexed SQLite tables `kdmp_sites`, `kdmp_photos`, and `kdmp_validation_logs`, bulk CSV/TSV import, Drive link sync via extended `Code.gs`, and `sharp`-backed combined collage generator.
+- **Auto-Update Checker & Zero-Data-Loss Installer Upgrades**:
+  - Added `src/services/appUpdater.js` with `releases.atom` fallback on HTTP `403`/`429`, SHA-256 verification, and `/SILENT` zero-data-loss Windows upgrades.
+- **Inspector Auto-Hide After Approve / Reject (with Quick Undo)**:
+  - Immediately hides reviewed photos from the active queue with an Undo Snackbar.
+
+### Changed
+- **Deep Modular Refactor & Performance Upgrades**:
+  - Split `src/storage/kdmpQueries.js` into `src/storage/kdmp/{normalize,identity,queries,sync,mutations}.js` + thin facade.
+  - Extracted `src/storage/snapshotBuilder.js` (single-pass counters + O(1) hash/message counts + aligned 250-log limit fixing SSE truncation), `src/controller/sseBroadcaster.js`, `src/utils/csv.js`, `src/utils/sharpLoader.js`, and `src/services/sopConstants.js`.
+  - Split `KdmpListPage.tsx` into modular hooks/components (`useKdmpTablePrefs`, `useColumnReorder`, `useColumnResize`, `useRowReorder`, `KdmpToolbar`, `KdmpColumnVisibilityPopover`, `KdmpStatusSelect`, `KdmpExportMenu`, `KdmpHeaderFilterPopover`) and extracted `inspectorDraft.ts`.
+  - Eliminated O(photos × sites) scans in `matchKdmpByText` via preloaded `buildSiteIndex`, hoisted prepared statements in bulk sync, eliminated duplicate `COUNT(*)` queries in `listKdmpSites`/`listKdmpSitesForExport`, added SQLite indexes (`sort_order`, `(photo_count, status, updated_at)`, `(nik_kdmp, source, sort_order, id)`), and wrapped `KdmpListPage` in `React.memo` with narrow props to stop unnecessary SSE re-renders.
+  - Updated in-app **Help & User Guide** (`EN` & `ID`), `README.md`, and `docs/API.md`.
+  - **Table Polish**: Autofit full 100% screen width (`ResizeObserver` distributing spare width across Name & Location and Reason / Remark while preserving 1:1 manual edge resizing), removed row dragging (`useRowReorder.ts`), added frozen left `#` row numbering, widened `TERAKHIR VALIDASI` to `176px`, bumped prefs key to `v3`, and added rich MUI hover tooltips for truncated text.
+
+---
+
 ## [0.2.0-beta.4] - 2026-12-29
 
 ### Added

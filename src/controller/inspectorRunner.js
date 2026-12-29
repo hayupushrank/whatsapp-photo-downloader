@@ -26,6 +26,7 @@ const {
     cleanupEmptyRawBatchDir,
 } = require('./validationRunner');
 const { analyzePhotoWatermarkAndLocation, findBatchKopdesReference } = require('./photoAnalysisPipeline');
+const { syncSingleInspectorDecisionToKdmp } = require('../storage/kdmpQueries');
 
 const DOC_CATEGORY_ID = '08_dokumen_bapb_surat_jalan';
 
@@ -552,6 +553,26 @@ async function applyPhotoInspectionDecision(
     }
 
     const updatedPhoto = getFreshInspectorPhoto(controller.storage, batchId, filename);
+
+    // Keep the KDMP List datatable immediately in sync on every Inspector Approve/Reject/Flag decision
+    try {
+        syncSingleInspectorDecisionToKdmp(controller.storage.db, {
+            batch,
+            photo: updatedPhoto || photo,
+            action: cleanAction,
+            validatedFolder: finalValidatedFolder || '',
+            validatedFilePath: updatedPhoto?.validatedFilePath || finalFilePath,
+            district: updatedPhoto?.district || (district !== undefined ? String(district || '').trim() : photo.district || ''),
+            village: updatedPhoto?.village || (village !== undefined ? String(village || '').trim() : photo.village || ''),
+            reviewNote: noteToSave,
+            now,
+        });
+    } catch (syncErr) {
+        controller.emitLog('warn', `KDMP table auto-sync skipped for ${filename}: ${syncErr.message}`, null, {
+            module: 'storage',
+        });
+    }
+
     const catSpec = finalSopCategory ? getSopCategoryById(finalSopCategory) : null;
     const actionLabel =
         cleanAction === 'approve'

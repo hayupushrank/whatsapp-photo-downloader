@@ -40,6 +40,7 @@ const {
     reconcileStateWithDisk,
     deleteBatchFromStorage,
 } = require('./diskReconciler');
+const { buildWatcherSnapshot } = require('./snapshotBuilder');
 
 function toFiniteOrNull(val) {
     if (val === null || val === undefined || val === '') return null;
@@ -2339,76 +2340,7 @@ class StateStorage {
     }
 
     getSnapshot() {
-        // Group in-memory photos by validatedFolder in a single O(N) pass to avoid N+1 SQLite queries on every SSE broadcast
-        const photosByValidatedFolder = new Map();
-        for (const b of this.state.batches) {
-            for (const p of Array.isArray(b.photos) ? b.photos : []) {
-                if (p && p.validatedFolder) {
-                    if (!photosByValidatedFolder.has(p.validatedFolder)) {
-                        photosByValidatedFolder.set(p.validatedFolder, []);
-                    }
-                    photosByValidatedFolder.get(p.validatedFolder).push(p);
-                }
-            }
-        }
-
-        const validatedSummaries = this.getValidatedFolderSummaries().map((vf) => {
-            if (vf.status !== 'validated') return vf;
-            const folderPhotos = photosByValidatedFolder.get(vf.folderName) || [];
-            const checklist = computeFolderSopChecklist(folderPhotos);
-            return {
-                ...vf,
-                sopCompletedRequired: checklist.completedRequired,
-                sopTotalRequired: checklist.totalRequiredCategories,
-                sopCompletedPhotos: checklist.completedRequiredPhotos,
-                sopTotalRequiredPhotos: checklist.totalRequiredPhotos,
-                sopDocWarningsCount: checklist.docAuditWarnings.length,
-            };
-        });
-
-        return {
-            settings: this.getSettings(),
-            batches: this.state.batches.map((b) => {
-                const photos = Array.isArray(b.photos) ? b.photos : [];
-                const exportedCount = photos.filter((p) => Boolean(p.sheetExportedAt)).length;
-                const driveUrlCount = photos.filter((p) => Boolean(p.driveUrl)).length;
-                const validatedCount = photos.filter((p) => p.validationStatus === 'validated').length;
-                const needsReviewCount = photos.filter((p) => p.validationStatus === 'needs_review').length;
-                const rejectedCount = photos.filter((p) => p.validationStatus === 'rejected').length;
-                const checklist = computeFolderSopChecklist(photos);
-                return {
-                    batchId: b.batchId,
-                    folderName: b.folderName,
-                    groupName: b.groupName || '',
-                    outputRoot: b.outputRoot || null,
-                    sender: b.sender,
-                    anchorKey: b.anchorKey,
-                    photoCount: b.photoCount,
-                    exportedCount,
-                    driveUrlCount,
-                    validatedCount,
-                    needsReviewCount,
-                    rejectedCount,
-                    sopCompletedRequired: checklist.completedRequired,
-                    sopTotalRequired: checklist.totalRequiredCategories,
-                    sopCompletedPhotos: checklist.completedRequiredPhotos,
-                    sopTotalRequiredPhotos: checklist.totalRequiredPhotos,
-                    sopDocWarningsCount: checklist.docAuditWarnings.length,
-                    firstTimestamp: b.firstTimestamp,
-                    lastTimestamp: b.lastTimestamp,
-                    status: b.status,
-                };
-            }),
-            validatedFolders: validatedSummaries,
-            retryQueue: this.state.retryQueue,
-            logs: this.state.logs.slice(-200),
-            stats: {
-                ...this.state.stats,
-                knownHashes: Object.keys(this.state.hashes).length,
-                knownProcessedMessages: Object.keys(this.state.processedMessageIds).length,
-            },
-            updatedAt: this.state.updatedAt,
-        };
+        return buildWatcherSnapshot(this);
     }
 }
 

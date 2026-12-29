@@ -4,7 +4,10 @@ const path = require('path');
 const crypto = require('crypto');
 
 const { StateStorage } = require('../storage/StateStorage');
+const { loadDevConfig } = require('../config/devConfig');
 const { resolveEffectiveDateRange } = require('../storage/defaults');
+const { rebuildLegacyWhatsAppKdmpRows } = require('../storage/kdmpQueries');
+const { SseBroadcaster } = require('./sseBroadcaster');
 const {
     BatchManager,
     resolveGroupOutputFolder,
@@ -116,7 +119,8 @@ class WatcherController {
         this._activeRunToken = 0;
         this._stopGraceTimeoutMs = 10000;
         this._isScanningGroups = false;
-        this._sseClients = new Set();
+        this._sse = new SseBroadcaster(() => this.getPublicStatus());
+        this._sseClients = this._sse._clients;
         this._diskSyncTimer = null;
         this._isReconcilingDisk = false;
         this._broadcastTimer = null;
@@ -159,6 +163,7 @@ class WatcherController {
 
     async init() {
         await this.storage.init();
+        loadDevConfig(this.storage.db);
         if (this.sopClassifier) {
             this.sopClassifier.syncTrainedSamplesFromStorage();
         }
@@ -169,6 +174,36 @@ class WatcherController {
             }
         }
         await this.reconcileWithDisk({ silent: false });
+        // One-time backfill: populate KDMP List automatically if empty while WhatsApp batches exist
+        try {
+            const db = this.storage.db;
+            const batches = this.storage.getBatches();
+            if (db && batches.length > 0) {
+                const migRes = rebuildLegacyWhatsAppKdmpRows(
+                    db,
+                    batches,
+                    this.storage.getSettings().driveSyncFolder
+                );
+                if (migRes.migrated && (migRes.removedLegacyRows > 0 || migRes.createdSites > 0 || migRes.indexedPhotos > 0)) {
+                    const parts = [];
+                    if (migRes.removedLegacyRows > 0) {
+                        parts.push(`cleaned ${migRes.removedLegacyRows} legacy row(s)`);
+                    }
+                    parts.push(`${migRes.createdSites} site(s), ${migRes.indexedPhotos} photo(s)`);
+                    if (migRes.restoredStatuses > 0) {
+                        parts.push(`restored ${migRes.restoredStatuses} status(es)`);
+                    }
+                    this.emitLog(
+                        'info',
+                        `Synced KDMP List from WhatsApp batches (${parts.join(', ')}).`,
+                        null,
+                        { module: 'storage' }
+                    );
+                }
+            }
+        } catch (err) {
+            this.emitLog('warn', `KDMP startup backfill skipped: ${err.message}`, null, { module: 'storage' });
+        }
         const hashCount = this.storage.getAllHashesCount();
         const msgCount = this.storage.getProcessedMessagesCount();
         this.emitLog(
@@ -713,61 +748,19 @@ class WatcherController {
 
     closeAllSseClients() {
         this._stopDiskSyncTimer();
-        if (this._broadcastTimer) {
-            clearTimeout(this._broadcastTimer);
-            this._broadcastTimer = null;
-        }
-        for (const client of this._sseClients) {
-            try {
-                client.end();
-            } catch {
-                // Ignore already-closed stream
-            }
-        }
-        this._sseClients.clear();
+        this._sse.closeAll();
     }
 
     _sendSseEvent(res, eventName, data) {
-        try {
-            res.write(`event: ${eventName}\n`);
-            res.write(`data: ${JSON.stringify(data)}\n\n`);
-        } catch {
-            this._sseClients.delete(res);
-        }
+        this._sse.send(res, eventName, data);
     }
 
     broadcast(eventName, data) {
-        for (const client of this._sseClients) {
-            this._sendSseEvent(client, eventName, data);
-        }
+        this._sse.broadcast(eventName, data);
     }
 
-    broadcastState({ immediate = false } = {}) {
-        if (this._sseClients.size === 0) return;
-        const THROTTLE_MS = 150;
-        const now = Date.now();
-        const flushNow = () => {
-            if (this._broadcastTimer) {
-                clearTimeout(this._broadcastTimer);
-                this._broadcastTimer = null;
-            }
-            this._lastBroadcastAt = Date.now();
-            if (this._sseClients.size > 0) {
-                this.broadcast('snapshot', this.getPublicStatus());
-            }
-        };
-
-        if (immediate || now - this._lastBroadcastAt >= THROTTLE_MS) {
-            flushNow();
-            return;
-        }
-        if (!this._broadcastTimer) {
-            const waitMs = Math.max(10, THROTTLE_MS - (now - this._lastBroadcastAt));
-            this._broadcastTimer = setTimeout(flushNow, waitMs);
-            if (typeof this._broadcastTimer.unref === 'function') {
-                this._broadcastTimer.unref();
-            }
-        }
+    broadcastState(options = {}) {
+        this._sse.broadcastSnapshot(options);
     }
 
     _inferLogModule(message) {

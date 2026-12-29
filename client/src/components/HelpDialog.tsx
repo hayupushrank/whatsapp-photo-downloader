@@ -80,7 +80,8 @@ export function HelpDialog({ open, initialTab = 'workflow', onClose, onStartTour
     );
 
     useEffect(() => {
-        if (open) setTab(initialTab);
+        if (!open) return;
+        setTab(initialTab);
     }, [open, initialTab]);
 
     const workflowSteps = [
@@ -351,7 +352,7 @@ export function HelpDialog({ open, initialTab = 'workflow', onClose, onStartTour
                 )}
             </DialogContent>
 
-            <DialogActions sx={{ px: 3, py: 1.75, borderTop: 1, borderColor: 'divider', justifyContent: 'space-between' }}>
+            <DialogActions sx={{ px: 3, py: 1.75, borderTop: 1, borderColor: 'divider', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
                 <Button
                     variant="contained"
                     color="primary"

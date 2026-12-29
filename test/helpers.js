@@ -96,6 +96,7 @@ module.exports = {
     httpGetBuffer,
     httpGetText,
     httpGetJson,
+    httpRequestJson,
     httpPostJson,
     httpDeleteJson,
     makeFakePng,

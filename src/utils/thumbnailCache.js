@@ -2,16 +2,8 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const crypto = require('crypto');
 
-let sharpLoader = undefined;
-function getSharp() {
-    if (sharpLoader !== undefined) return sharpLoader;
-    try {
-        sharpLoader = require('sharp');
-    } catch {
-        sharpLoader = null;
-    }
-    return sharpLoader;
-}
+const { getSharp } = require('./sharpLoader');
+const { getDevConfig } = require('../config/devConfig');
 
 const DEFAULT_THUMB_WIDTH = 320;
 const MIN_THUMB_WIDTH = 64;
@@ -64,9 +56,12 @@ class ThumbnailCache {
      * Build or retrieve a cached resized JPEG thumbnail for `filePath`.
      * Returns `{ buffer, etag, contentType, cached }` or `null` if sharp is unavailable / image unsupported.
      */
-    async getThumbnail(filePath, { width = DEFAULT_THUMB_WIDTH, quality = 74 } = {}) {
+    async getThumbnail(filePath, { width, quality } = {}) {
         const sharp = getSharp();
         if (!sharp || !filePath) return null;
+        const devCfg = getDevConfig();
+        width = width ?? (Number(devCfg.thumbDefaultWidth) || DEFAULT_THUMB_WIDTH);
+        quality = quality ?? (Number(devCfg.thumbJpegQuality) || 74);
 
         let stat;
         try {

@@ -1,4 +1,21 @@
+const fsp = require('fs/promises');
+const path = require('path');
+
 const DEFAULT_CHUNK_SIZE = 40;
+
+/**
+ * Extract a Google Drive folder ID from a Drive URL or return the trimmed ID directly.
+ */
+function extractDriveFolderId(urlOrId) {
+    const raw = String(urlOrId || '').trim();
+    if (!raw) return '';
+    const folderMatch = raw.match(/\/folders\/([a-zA-Z0-9_-]{10,})/);
+    if (folderMatch) return folderMatch[1];
+    const idParamMatch = raw.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+    if (idParamMatch) return idParamMatch[1];
+    if (/^[a-zA-Z0-9_-]{15,}$/.test(raw)) return raw;
+    return '';
+}
 
 /**
  * Ready-to-paste Google Apps Script (`Code.gs`) for zero-GCP-setup Google Sheets export
@@ -29,6 +46,21 @@ function doPost(e) {
     }
     if (action === 'export') {
       return jsonResponse(handleExport(payload));
+    }
+    if (action === 'scan_drive_folder') {
+      return jsonResponse(handleScanDriveFolder(payload));
+    }
+    if (action === 'fetch_drive_file') {
+      return jsonResponse(handleFetchDriveFile(payload));
+    }
+    if (action === 'fetch_kdmp_master') {
+      return jsonResponse(handleFetchKdmpMaster(payload));
+    }
+    if (action === 'upload_collage') {
+      return jsonResponse(handleUploadCollage(payload));
+    }
+    if (action === 'export_kdmp') {
+      return jsonResponse(handleExportKdmp(payload));
     }
     return jsonResponse({ ok: false, error: 'Unknown action: ' + action });
   } catch (err) {
@@ -323,6 +355,242 @@ function resolveFolderPath(parentFolder, parts, folderCache) {
   return current;
 }
 
+function listImageFilesInFolder(folder) {
+  var files = [];
+  var iter = folder.getFiles();
+  while (iter.hasNext()) {
+    var f = iter.next();
+    var mime = String(f.getMimeType() || '');
+    if (mime.indexOf('image/') !== 0) continue;
+    files.push({
+      fileId: f.getId(),
+      name: f.getName(),
+      mimeType: mime,
+      size: f.getSize(),
+      url: f.getUrl()
+    });
+  }
+  return files;
+}
+
+function handleScanDriveFolder(payload) {
+  var folderId = String(payload.folderId || '').trim();
+  if (!folderId) throw new Error('folderId is required');
+  var root = DriveApp.getFolderById(folderId);
+  var subfolders = [];
+  var subIter = root.getFolders();
+  while (subIter.hasNext()) {
+    var sub = subIter.next();
+    var photos = listImageFilesInFolder(sub);
+    subfolders.push({
+      folderId: sub.getId(),
+      folderName: sub.getName(),
+      folderUrl: sub.getUrl(),
+      photos: photos
+    });
+  }
+  var rootPhotos = listImageFilesInFolder(root);
+  if (rootPhotos.length > 0) {
+    subfolders.unshift({
+      folderId: root.getId(),
+      folderName: root.getName(),
+      folderUrl: root.getUrl(),
+      photos: rootPhotos
+    });
+  }
+  return {
+    ok: true,
+    folderId: root.getId(),
+    folderName: root.getName(),
+    subfolders: subfolders
+  };
+}
+
+function handleFetchDriveFile(payload) {
+  var fileId = String(payload.fileId || '').trim();
+  if (!fileId) throw new Error('fileId is required');
+  var file = DriveApp.getFileById(fileId);
+  var blob = file.getBlob();
+  return {
+    ok: true,
+    fileId: file.getId(),
+    name: file.getName(),
+    mimeType: blob.getContentType() || 'image/jpeg',
+    base64: Utilities.base64Encode(blob.getBytes())
+  };
+}
+
+function handleFetchKdmpMaster(payload) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheetName = String(payload.sheetName || '').trim();
+  var sheet = sheetName ? ss.getSheetByName(sheetName) : ss.getSheets()[0];
+  if (!sheet) throw new Error('Master sheet tab not found: ' + sheetName);
+  var values = sheet.getDataRange().getValues();
+  if (values.length < 2) return { ok: true, rows: [], sheetName: sheet.getName() };
+  var headers = values[0].map(function (h) { return String(h || '').trim().toLowerCase(); });
+  var findIdx = function (patterns) {
+    for (var i = 0; i < headers.length; i++) {
+      for (var p = 0; p < patterns.length; p++) {
+        if (headers[i].indexOf(patterns[p]) !== -1) return i;
+      }
+    }
+    return -1;
+  };
+  var nikIdx = findIdx(['nik']);
+  var namaIdx = findIdx(['nama', 'name', 'kdmp', 'kdkmp']);
+  var desaIdx = findIdx(['desa', 'kelurahan', 'village']);
+  var kecIdx = findIdx(['kecamatan', 'district']);
+  var kabIdx = findIdx(['kabupaten', 'kota', 'regency']);
+  var provIdx = findIdx(['provinsi', 'province']);
+  var driveIdx = findIdx(['drive', 'folder', 'link']);
+  var rows = [];
+  for (var r = 1; r < values.length; r++) {
+    var row = values[r];
+    var nik = nikIdx >= 0 ? String(row[nikIdx] || '').trim() : '';
+    if (!nik) continue;
+    rows.push({
+      nikKdmp: nik,
+      namaKdmp: namaIdx >= 0 ? String(row[namaIdx] || '').trim() : '',
+      desa: desaIdx >= 0 ? String(row[desaIdx] || '').trim() : '',
+      kecamatan: kecIdx >= 0 ? String(row[kecIdx] || '').trim() : '',
+      kabupaten: kabIdx >= 0 ? String(row[kabIdx] || '').trim() : '',
+      provinsi: provIdx >= 0 ? String(row[provIdx] || '').trim() : '',
+      driveFolderUrl: driveIdx >= 0 ? String(row[driveIdx] || '').trim() : ''
+    });
+  }
+  return { ok: true, sheetName: sheet.getName(), rows: rows };
+}
+
+function getOrCreateCollageFolder(parentFolderId) {
+  var parent = parentFolderId ? DriveApp.getFolderById(String(parentFolderId).trim()) : DriveApp.getRootFolder();
+  var iter = parent.getFoldersByName('KDMP_Collages');
+  if (iter.hasNext()) return iter.next();
+  return parent.createFolder('KDMP_Collages');
+}
+
+function handleUploadCollage(payload) {
+  var nik = String(payload.nikKdmp || 'KDMP').trim().replace(/[^A-Za-z0-9_-]/g, '_');
+  var base64 = String(payload.base64 || '').trim();
+  if (!base64) throw new Error('base64 image payload is required');
+  var folder = getOrCreateCollageFolder(payload.driveParentFolderId || '');
+  var fileName = nik + '.jpg';
+  var bytes = Utilities.base64Decode(base64);
+  var blob = Utilities.newBlob(bytes, 'image/jpeg', fileName);
+
+  // Replace existing collage file with the same name so Drive stays tidy
+  var existing = folder.getFilesByName(fileName);
+  while (existing.hasNext()) {
+    existing.next().setTrashed(true);
+  }
+  var created = folder.createFile(blob);
+  try {
+    created.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (err) {
+    // Ignore sharing restriction if domain blocks public link access
+  }
+  var fileId = created.getId();
+  return {
+    ok: true,
+    fileId: fileId,
+    viewUrl: 'https://drive.google.com/file/d/' + fileId + '/view',
+    thumbnailUrl: 'https://drive.google.com/thumbnail?id=' + fileId + '&sz=w1000'
+  };
+}
+
+function handleExportKdmp(payload) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var mainName = String(payload.sheetName || 'KDMP Verification').trim();
+  var logName = String(payload.logSheetName || 'Validation Log').trim();
+  var siteRows = Array.isArray(payload.sites) ? payload.sites : [];
+  var logRows = Array.isArray(payload.logs) ? payload.logs : [];
+
+  var headers = ['nik_kdmp', 'nama_kdmp', 'jumlah_photo', 'timestamp', 'status', 'reason', 'image', 'image_url'];
+
+  // 1. Upsert main tab (1 row per KDMP)
+  var mainSheet = ss.getSheetByName(mainName) || ss.insertSheet(mainName);
+  if (mainSheet.getLastRow() === 0) {
+    mainSheet.appendRow(headers);
+    mainSheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
+  }
+  var existingMap = {};
+  var lastRow = mainSheet.getLastRow();
+  if (lastRow >= 2) {
+    var existingKeys = mainSheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (var i = 0; i < existingKeys.length; i++) {
+      var k = String(existingKeys[i][0] || '').trim();
+      if (k) existingMap[k] = i + 2;
+    }
+  }
+  var inserted = 0;
+  var updated = 0;
+  var toAppend = [];
+  for (var r = 0; r < siteRows.length; r++) {
+    var s = siteRows[r];
+    var imgUrl = String(s.collageDriveUrl || '').trim();
+    var imgFormula = s.collageDriveId
+      ? '=IMAGE("https://drive.google.com/thumbnail?id=' + s.collageDriveId + '&sz=w1000")'
+      : '';
+    var rowVals = [
+      String(s.nikKdmp || ''),
+      String(s.namaKdmp || ''),
+      Number(s.photoCount) || 0,
+      String(s.timestamp || ''),
+      String(s.status || 'Waiting'),
+      String(s.reason || ''),
+      imgFormula,
+      imgUrl
+    ];
+    var targetRow = existingMap[String(s.nikKdmp || '').trim()];
+    if (targetRow) {
+      mainSheet.getRange(targetRow, 1, 1, headers.length).setValues([rowVals]);
+      updated++;
+    } else {
+      toAppend.push(rowVals);
+      inserted++;
+    }
+  }
+  if (toAppend.length > 0) {
+    mainSheet.getRange(mainSheet.getLastRow() + 1, 1, toAppend.length, headers.length).setValues(toAppend);
+  }
+
+  // 2. Append validation history events to Validation Log tab
+  var logsAppended = 0;
+  if (logRows.length > 0) {
+    var logSheet = ss.getSheetByName(logName) || ss.insertSheet(logName);
+    if (logSheet.getLastRow() === 0) {
+      logSheet.appendRow(headers);
+      logSheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
+    }
+    var logValues = [];
+    for (var l = 0; l < logRows.length; l++) {
+      var lg = logRows[l];
+      var lUrl = String(lg.collageDriveUrl || '').trim();
+      var lFormula = lg.collageDriveId
+        ? '=IMAGE("https://drive.google.com/thumbnail?id=' + lg.collageDriveId + '&sz=w1000")'
+        : '';
+      logValues.push([
+        String(lg.nikKdmp || ''),
+        String(lg.namaKdmp || ''),
+        Number(lg.photoCount) || 0,
+        String(lg.validatedAt || ''),
+        String(lg.status || ''),
+        String(lg.reason || ''),
+        lFormula,
+        lUrl
+      ]);
+    }
+    logSheet.getRange(logSheet.getLastRow() + 1, 1, logValues.length, headers.length).setValues(logValues);
+    logsAppended = logValues.length;
+  }
+
+  return {
+    ok: true,
+    inserted: inserted,
+    updated: updated,
+    logsAppended: logsAppended
+  };
+}
+
 function jsonResponse(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
@@ -457,8 +725,130 @@ async function exportPhotosToGoogleSheet({
     };
 }
 
+async function scanDriveFolderViaScript(sheetsSettings, folderUrlOrId, { fetchImpl = globalThis.fetch } = {}) {
+    const folderId = extractDriveFolderId(folderUrlOrId || sheetsSettings?.driveSourceUrl || sheetsSettings?.driveParentFolderId);
+    if (!folderId) {
+        throw new Error('Could not extract a valid Google Drive folder ID from the link provided.');
+    }
+    const res = await postToAppsScript(
+        sheetsSettings.webAppUrl,
+        { action: 'scan_drive_folder', folderId },
+        fetchImpl
+    );
+    return {
+        ok: true,
+        folderId: res.folderId || folderId,
+        folderName: res.folderName || 'Google Drive Folder',
+        subfolders: Array.isArray(res.subfolders) ? res.subfolders : [],
+    };
+}
+
+async function fetchDriveFileBuffer(sheetsSettings, fileId, { cacheDir = null, fetchImpl = globalThis.fetch } = {}) {
+    const cleanId = String(fileId || '').trim();
+    if (!cleanId) throw new Error('Drive fileId is required.');
+    const safeName = cleanId.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+    if (cacheDir) {
+        const cachedPath = path.join(cacheDir, `${safeName}.bin`);
+        const metaPath = path.join(cacheDir, `${safeName}.mime`);
+        try {
+            const buf = await fsp.readFile(cachedPath);
+            if (buf && buf.length > 0) {
+                const mimeType = await fsp.readFile(metaPath, 'utf8').catch(() => 'image/jpeg');
+                return { buffer: buf, mimeType: mimeType.trim() || 'image/jpeg', fromCache: true };
+            }
+        } catch {
+            // Cache miss
+        }
+    }
+
+    const res = await postToAppsScript(
+        sheetsSettings.webAppUrl,
+        { action: 'fetch_drive_file', fileId: cleanId },
+        fetchImpl
+    );
+    const buffer = Buffer.from(String(res.base64 || ''), 'base64');
+    const mimeType = String(res.mimeType || 'image/jpeg').trim() || 'image/jpeg';
+
+    if (cacheDir && buffer.length > 0) {
+        await fsp.mkdir(cacheDir, { recursive: true });
+        await fsp.writeFile(path.join(cacheDir, `${safeName}.bin`), buffer);
+        await fsp.writeFile(path.join(cacheDir, `${safeName}.mime`), mimeType, 'utf8');
+    }
+    return { buffer, mimeType, fromCache: false };
+}
+
+async function fetchKdmpMasterFromSheet(sheetsSettings, sheetName = '', { fetchImpl = globalThis.fetch } = {}) {
+    const res = await postToAppsScript(
+        sheetsSettings.webAppUrl,
+        {
+            action: 'fetch_kdmp_master',
+            sheetName: String(sheetName || sheetsSettings?.kdmpMasterSheetName || '').trim(),
+        },
+        fetchImpl
+    );
+    return {
+        ok: true,
+        sheetName: res.sheetName || sheetName,
+        rows: Array.isArray(res.rows) ? res.rows : [],
+    };
+}
+
+async function uploadCollageToDrive(sheetsSettings, { nikKdmp, buffer }, { fetchImpl = globalThis.fetch } = {}) {
+    const parentId =
+        extractDriveFolderId(sheetsSettings?.driveParentFolderId) ||
+        extractDriveFolderId(sheetsSettings?.driveSourceUrl) ||
+        '';
+    const res = await postToAppsScript(
+        sheetsSettings.webAppUrl,
+        {
+            action: 'upload_collage',
+            nikKdmp,
+            driveParentFolderId: parentId,
+            base64: Buffer.from(buffer).toString('base64'),
+        },
+        fetchImpl
+    );
+    return {
+        fileId: String(res.fileId || ''),
+        viewUrl: String(res.viewUrl || ''),
+        thumbnailUrl: String(res.thumbnailUrl || ''),
+    };
+}
+
+async function exportKdmpToGoogleSheet({
+    sheetsSettings,
+    sites = [],
+    logs = [],
+    fetchImpl = globalThis.fetch,
+}) {
+    const res = await postToAppsScript(
+        sheetsSettings.webAppUrl,
+        {
+            action: 'export_kdmp',
+            sheetName: sheetsSettings?.kdmpSheetName || 'KDMP Verification',
+            logSheetName: sheetsSettings?.kdmpLogSheetName || 'Validation Log',
+            sites,
+            logs,
+        },
+        fetchImpl
+    );
+    return {
+        ok: true,
+        inserted: Number(res.inserted) || 0,
+        updated: Number(res.updated) || 0,
+        logsAppended: Number(res.logsAppended) || 0,
+    };
+}
+
 module.exports = {
     getAppsScriptTemplate,
+    extractDriveFolderId,
     testSheetsConnection,
     exportPhotosToGoogleSheet,
+    scanDriveFolderViaScript,
+    fetchDriveFileBuffer,
+    fetchKdmpMasterFromSheet,
+    uploadCollageToDrive,
+    exportKdmpToGoogleSheet,
 };

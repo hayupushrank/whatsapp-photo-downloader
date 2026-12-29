@@ -2,13 +2,27 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     Alert,
     Box,
+    Button,
     Checkbox,
     CircularProgress,
     FormControlLabel,
+    IconButton,
+    ListItemIcon,
+    ListItemText,
+    Menu,
+    MenuItem,
     Paper,
+    Snackbar,
     Stack,
+    Tooltip,
     Typography,
 } from '@mui/material';
+import AutoFixHighOutlinedIcon from '@mui/icons-material/AutoFixHighOutlined';
+import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
+import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
+import CloseIcon from '@mui/icons-material/Close';
+import FlagOutlinedIcon from '@mui/icons-material/FlagOutlined';
+import MoreVertIcon from '@mui/icons-material/MoreVert';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import {
     bulkInspectorAction,
@@ -17,6 +31,7 @@ import {
     submitInspectorDecision,
 } from '../../api';
 import { getSopCategoryShortLabel } from '../../constants/defaults';
+import { useI18n } from '../../i18n/I18nContext';
 import { MONO_FONT } from '../../theme';
 import type {
     InspectorPhotoItem,
@@ -55,12 +70,15 @@ function photoKey(p: { batchId: string; filename: string }): string {
     return `${p.batchId}::${p.filename}`;
 }
 
+const RIGHT_PANEL_KEY = 'wa-drive-batcher-inspector-right-open';
+
 export function InspectorPage({
     snapshot,
     target,
     onNotify,
     onBreadcrumbContextChange,
 }: InspectorPageProps) {
+    const { t } = useI18n();
     const [selectedStatuses, setSelectedStatuses] = useState<InspectorStatusKey[]>([]);
     const [groupFilter, setGroupFilter] = useState<string>('');
     const [sopFilter, setSopFilter] = useState<string>('');
@@ -68,7 +86,28 @@ export function InspectorPage({
     const [debouncedSearch, setDebouncedSearch] = useState<string>('');
     const [autoAdvance, setAutoAdvance] = useState<boolean>(true);
     const [queueOpen, setQueueOpen] = useState<boolean>(true);
+    const [rightPanelOpen, setRightPanelOpen] = useState<boolean>(() => {
+        try {
+            const raw = window.localStorage.getItem(RIGHT_PANEL_KEY);
+            return raw === null ? true : raw === 'true';
+        } catch {
+            return true;
+        }
+    });
+    const [actionMenuAnchor, setActionMenuAnchor] = useState<HTMLElement | null>(null);
     const [focusMode, setFocusMode] = useState<boolean>(false);
+
+    const toggleRightPanel = () => {
+        setRightPanelOpen((prev) => {
+            const next = !prev;
+            try {
+                window.localStorage.setItem(RIGHT_PANEL_KEY, String(next));
+            } catch {
+                // Ignore
+            }
+            return next;
+        });
+    };
     const queueBeforeFocusRef = useRef<boolean>(true);
     const [testerOpen, setTesterOpen] = useState<boolean>(false);
 
@@ -80,6 +119,12 @@ export function InspectorPage({
 
     const [selectedKey, setSelectedKey] = useState<string>('');
     const [checkedKeys, setCheckedKeys] = useState<Set<string>>(new Set());
+    const [hiddenKeys, setHiddenKeys] = useState<Set<string>>(new Set());
+    const [undoBanner, setUndoBanner] = useState<{
+        open: boolean;
+        photo: InspectorPhotoItem | null;
+        actionLabel: string;
+    }>({ open: false, photo: null, actionLabel: '' });
     const [zoom, setZoom] = useState<number>(1);
     const [rotation, setRotation] = useState<number>(0);
     const [busy, setBusy] = useState<boolean>(false);
@@ -160,11 +205,25 @@ export function InspectorPage({
         void loadQueue(true);
     }, [loadQueue]);
 
+    // Clear temporary auto-hidden keys whenever filter criteria change explicitly
+    useEffect(() => {
+        setHiddenKeys(new Set());
+    }, [selectedStatuses, groupFilter, sopFilter, debouncedSearch]);
+
+    const isStrictReviewedView =
+        selectedStatuses.length > 0 &&
+        selectedStatuses.every((s) => s === 'validated' || s === 'rejected');
+
+    const visiblePhotos = useMemo(() => {
+        if (isStrictReviewedView || hiddenKeys.size === 0) return photos;
+        return photos.filter((p) => !hiddenKeys.has(photoKey(p)));
+    }, [photos, hiddenKeys, isStrictReviewedView]);
+
     const selectedIndex = useMemo(
-        () => photos.findIndex((p) => photoKey(p) === selectedKey),
-        [photos, selectedKey]
+        () => visiblePhotos.findIndex((p) => photoKey(p) === selectedKey),
+        [visiblePhotos, selectedKey]
     );
-    const activePhoto = selectedIndex >= 0 ? photos[selectedIndex] : null;
+    const activePhoto = selectedIndex >= 0 ? visiblePhotos[selectedIndex] : null;
 
     // Collect sibling photos in the same validated folder (or batch) for the live 34-photo SOP checklist
     const { folderPhotos, folderScopeLabel } = useMemo(() => {
@@ -192,40 +251,93 @@ export function InspectorPage({
 
     const selectIndex = useCallback(
         (idx: number) => {
-            if (idx < 0 || idx >= photos.length) return;
-            setSelectedKey(photoKey(photos[idx]));
+            if (idx < 0 || idx >= visiblePhotos.length) return;
+            setSelectedKey(photoKey(visiblePhotos[idx]));
         },
-        [photos]
+        [visiblePhotos]
     );
 
+    const handleUndoLastDecision = useCallback(async () => {
+        const targetPhoto = undoBanner.photo;
+        if (!targetPhoto) return;
+        setUndoBanner({ open: false, photo: null, actionLabel: '' });
+        const key = photoKey(targetPhoto);
+        setHiddenKeys((prev) => {
+            const next = new Set(prev);
+            next.delete(key);
+            return next;
+        });
+        try {
+            await submitInspectorDecision({
+                batchId: targetPhoto.batchId,
+                filename: targetPhoto.filename,
+                action: 'needs_review',
+                district: targetPhoto.district || '',
+                village: targetPhoto.village || '',
+                sopCategory: targetPhoto.sopCategory || undefined,
+                reviewNote: 'Restored via Undo',
+                trainModel: false,
+            });
+            pendingDeepLinkRef.current = key;
+            onNotify(`Restored ${targetPhoto.filename} back into review queue.`, 'info');
+            await loadQueue(false);
+        } catch (err: unknown) {
+            onNotify(err instanceof Error ? err.message : 'Undo failed.', 'error');
+        }
+    }, [undoBanner.photo, onNotify, loadQueue]);
+
     const handleDecision = useCallback(
-        async (action: 'approve' | 'reject' | 'needs_review', draft: InspectorDraftValues) => {
+        async (action: 'approve' | 'reject' | 'needs_review', draft?: InspectorDraftValues) => {
             if (!activePhoto || busy) return;
             setBusy(true);
             const currentIdx = selectedIndex;
+            const currentKey = photoKey(activePhoto);
             const nextPhotoAfter =
-                currentIdx >= 0 && currentIdx + 1 < photos.length
-                    ? photoKey(photos[currentIdx + 1])
+                currentIdx >= 0 && currentIdx + 1 < visiblePhotos.length
+                    ? photoKey(visiblePhotos[currentIdx + 1])
                     : currentIdx > 0
-                      ? photoKey(photos[currentIdx - 1])
+                      ? photoKey(visiblePhotos[currentIdx - 1])
                       : '';
+            const shouldAutoHide = (action === 'approve' || action === 'reject') && !isStrictReviewedView;
             try {
                 const res = await submitInspectorDecision({
                     batchId: activePhoto.batchId,
                     filename: activePhoto.filename,
                     action,
-                    district: draft.district.trim(),
-                    village: draft.village.trim(),
-                    lat: draft.lat.trim() === '' ? null : draft.lat.trim(),
-                    lng: draft.lng.trim() === '' ? null : draft.lng.trim(),
-                    sopCategory: draft.sopCategory || undefined,
-                    reviewNote: draft.reviewNote.trim(),
-                    docAuditOverride: buildDocAuditPayload(draft),
+                    district: draft ? draft.district.trim() : activePhoto.district || '',
+                    village: draft ? draft.village.trim() : activePhoto.village || '',
+                    lat: draft
+                        ? draft.lat.trim() === ''
+                            ? null
+                            : draft.lat.trim()
+                        : activePhoto.photoLat ?? null,
+                    lng: draft
+                        ? draft.lng.trim() === ''
+                            ? null
+                            : draft.lng.trim()
+                        : activePhoto.photoLng ?? null,
+                    sopCategory: draft ? draft.sopCategory || undefined : activePhoto.sopCategory || undefined,
+                    reviewNote: draft ? draft.reviewNote.trim() : activePhoto.reviewNote || '',
+                    docAuditOverride: draft ? buildDocAuditPayload(draft) : undefined,
                     trainModel: true,
                 });
-                onNotify(res.message || 'Inspection decision saved.', action === 'reject' ? 'info' : 'success');
-                if (autoAdvance && nextPhotoAfter) {
+                if (shouldAutoHide) {
+                    setHiddenKeys((prev) => {
+                        const next = new Set(prev);
+                        next.add(currentKey);
+                        return next;
+                    });
+                    setUndoBanner({
+                        open: true,
+                        photo: activePhoto,
+                        actionLabel: action === 'approve' ? 'Approved' : 'Rejected',
+                    });
+                } else {
+                    onNotify(res.message || 'Inspection decision saved.', action === 'reject' ? 'info' : 'success');
+                }
+                if ((autoAdvance || shouldAutoHide) && nextPhotoAfter) {
                     pendingDeepLinkRef.current = nextPhotoAfter;
+                    setSelectedKey(nextPhotoAfter);
                 }
                 await loadQueue(false);
             } catch (err: unknown) {
@@ -234,7 +346,7 @@ export function InspectorPage({
                 setBusy(false);
             }
         },
-        [activePhoto, busy, selectedIndex, photos, autoAdvance, onNotify, loadQueue]
+        [activePhoto, busy, selectedIndex, visiblePhotos, autoAdvance, isStrictReviewedView, onNotify, loadQueue]
     );
 
     const handleReanalyze = useCallback(async () => {
@@ -401,7 +513,7 @@ export function InspectorPage({
                 selectedStatuses={selectedStatuses}
                 onStatusesChange={setSelectedStatuses}
                 counts={counts}
-                shownCount={photos.length}
+                shownCount={visiblePhotos.length}
                 totalCount={totalMatches}
                 groupFilter={groupFilter}
                 availableGroups={availableGroups}
@@ -416,7 +528,10 @@ export function InspectorPage({
                 onToggleFocusMode={handleToggleFocusMode}
                 queueOpen={queueOpen}
                 onToggleQueue={handleToggleQueue}
-                onRefresh={() => void loadQueue(true)}
+                onRefresh={() => {
+                    setHiddenKeys(new Set());
+                    void loadQueue(true);
+                }}
                 onOpenTester={() => setTesterOpen(true)}
                 bulkBusy={bulkBusy}
                 checkedCount={checkedKeys.size}
@@ -455,15 +570,15 @@ export function InspectorPage({
                         overflow: { md: 'hidden' },
                     }}
                 >
-                    {/* Left Collapsible Queue Filmstrip (Slim 204px) */}
+                    {/* Left Collapsible Queue Filmstrip + Pinned Approve / Reject Actions */}
                     {queueOpen && !focusMode && (
                         <Paper
                             variant="outlined"
                             sx={{
-                                width: { xs: '100%', md: 204 },
+                                width: { xs: '100%', md: 234 },
                                 flexShrink: 0,
                                 borderRadius: 1.75,
-                                height: { xs: 190, md: '100%' },
+                                height: { xs: 250, md: '100%' },
                                 minHeight: 0,
                                 display: 'flex',
                                 flexDirection: 'column',
@@ -480,14 +595,14 @@ export function InspectorPage({
                                     control={
                                         <Checkbox
                                             size="small"
-                                            checked={photos.length > 0 && checkedKeys.size === photos.length}
-                                            indeterminate={checkedKeys.size > 0 && checkedKeys.size < photos.length}
+                                            checked={visiblePhotos.length > 0 && checkedKeys.size === visiblePhotos.length}
+                                            indeterminate={checkedKeys.size > 0 && checkedKeys.size < visiblePhotos.length}
                                             onChange={toggleSelectAllVisible}
                                         />
                                     }
                                     label={
                                         <Typography variant="caption" fontWeight={700}>
-                                            Queue ({photos.length})
+                                            Queue ({visiblePhotos.length})
                                         </Typography>
                                     }
                                     sx={{ m: 0 }}
@@ -495,7 +610,7 @@ export function InspectorPage({
                             </Stack>
 
                             <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', p: 0.65 }}>
-                                {photos.length === 0 ? (
+                                {visiblePhotos.length === 0 ? (
                                     <Typography
                                         variant="caption"
                                         color="text.secondary"
@@ -505,7 +620,7 @@ export function InspectorPage({
                                     </Typography>
                                 ) : (
                                     <Stack spacing={0.6}>
-                                        {photos.map((item) => {
+                                        {visiblePhotos.map((item) => {
                                             const key = photoKey(item);
                                             const isSelected = key === selectedKey;
                                             const isChecked = checkedKeys.has(key);
@@ -615,46 +730,281 @@ export function InspectorPage({
                                     </Stack>
                                 )}
                             </Box>
+
+                            {/* Pinned Approve / Reject Footer Below Left Queue */}
+                            {activePhoto && (
+                                <Box
+                                    sx={{
+                                        p: 0.85,
+                                        borderTop: 1,
+                                        borderColor: 'divider',
+                                        bgcolor: 'background.paper',
+                                        flexShrink: 0,
+                                    }}
+                                >
+                                    <Stack direction="row" spacing={0.6} alignItems="center">
+                                        <Button
+                                            fullWidth
+                                            size="small"
+                                            variant="contained"
+                                            color="success"
+                                            startIcon={
+                                                busy ? (
+                                                    <CircularProgress size={13} color="inherit" />
+                                                ) : (
+                                                    <CheckCircleOutlineIcon fontSize="small" />
+                                                )
+                                            }
+                                            disabled={busy || reanalyzing}
+                                            onClick={() =>
+                                                void handleDecision('approve', draftRef.current || undefined)
+                                            }
+                                            sx={{ py: 0.6, px: 0.75, fontSize: '0.74rem', minWidth: 0 }}
+                                        >
+                                            {t('inspector.action.approve')} (A)
+                                        </Button>
+                                        <Button
+                                            fullWidth
+                                            size="small"
+                                            variant="contained"
+                                            color="error"
+                                            startIcon={<CloseIcon fontSize="small" />}
+                                            disabled={busy || reanalyzing}
+                                            onClick={() =>
+                                                void handleDecision('reject', draftRef.current || undefined)
+                                            }
+                                            sx={{ py: 0.6, px: 0.75, fontSize: '0.74rem', minWidth: 0 }}
+                                        >
+                                            {t('inspector.action.reject')} (R)
+                                        </Button>
+                                        <Tooltip title={t('inspector.moreActions')} arrow>
+                                            <span>
+                                                <IconButton
+                                                    size="small"
+                                                    disabled={busy || reanalyzing}
+                                                    onClick={(e) => setActionMenuAnchor(e.currentTarget)}
+                                                    sx={{
+                                                        border: 1,
+                                                        borderColor: 'divider',
+                                                        borderRadius: 1.5,
+                                                        width: 30,
+                                                        height: 30,
+                                                        flexShrink: 0,
+                                                    }}
+                                                >
+                                                    {reanalyzing ? (
+                                                        <CircularProgress size={14} />
+                                                    ) : (
+                                                        <MoreVertIcon fontSize="small" />
+                                                    )}
+                                                </IconButton>
+                                            </span>
+                                        </Tooltip>
+                                    </Stack>
+                                </Box>
+                            )}
                         </Paper>
                     )}
 
                     {/* Center Interactive Photo Canvas (fills remaining width & 100% height) */}
-                    <Box sx={{ flex: 1, minWidth: 0, height: { xs: 440, md: '100%' }, minHeight: 0 }}>
-                        <PhotoCanvasViewer
-                            photo={activePhoto}
-                            index={selectedIndex}
-                            total={photos.length}
-                            zoom={zoom}
-                            rotation={rotation}
-                            onZoomChange={setZoom}
-                            onRotateLeft={() => setRotation((r) => (r - 90 + 360) % 360)}
-                            onRotateRight={() => setRotation((r) => (r + 90) % 360)}
-                            onResetView={() => {
-                                setZoom(1);
-                                setRotation(0);
-                            }}
-                            onPrev={() => selectIndex(selectedIndex - 1)}
-                            onNext={() => selectIndex(selectedIndex + 1)}
-                        />
+                    <Box
+                        sx={{
+                            flex: 1,
+                            minWidth: 0,
+                            height: { xs: 440, md: '100%' },
+                            minHeight: 0,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 0.75,
+                        }}
+                    >
+                        <Box sx={{ flex: 1, minHeight: 0 }}>
+                            <PhotoCanvasViewer
+                                photo={activePhoto}
+                                index={selectedIndex}
+                                total={visiblePhotos.length}
+                                zoom={zoom}
+                                rotation={rotation}
+                                onZoomChange={setZoom}
+                                onRotateLeft={() => setRotation((r) => (r - 90 + 360) % 360)}
+                                onRotateRight={() => setRotation((r) => (r + 90) % 360)}
+                                onResetView={() => {
+                                    setZoom(1);
+                                    setRotation(0);
+                                }}
+                                onPrev={() => selectIndex(selectedIndex - 1)}
+                                onNext={() => selectIndex(selectedIndex + 1)}
+                            />
+                        </Box>
+
+                        {/* Compact fallback Approve/Reject bar when Queue is collapsed or Focus Mode is active */}
+                        {(!queueOpen || focusMode) && activePhoto && (
+                            <Paper variant="outlined" sx={{ p: 0.75, borderRadius: 1.75, flexShrink: 0 }}>
+                                <Stack direction="row" spacing={0.75} justifyContent="center" alignItems="center">
+                                    <Button
+                                        size="small"
+                                        variant="contained"
+                                        color="success"
+                                        startIcon={
+                                            busy ? (
+                                                <CircularProgress size={14} color="inherit" />
+                                            ) : (
+                                                <CheckCircleOutlineIcon fontSize="small" />
+                                            )
+                                        }
+                                        disabled={busy || reanalyzing}
+                                        onClick={() =>
+                                            void handleDecision('approve', draftRef.current || undefined)
+                                        }
+                                        sx={{ px: 2 }}
+                                    >
+                                        {t('inspector.action.approve')} (A)
+                                    </Button>
+                                    <Button
+                                        size="small"
+                                        variant="contained"
+                                        color="error"
+                                        startIcon={<CloseIcon fontSize="small" />}
+                                        disabled={busy || reanalyzing}
+                                        onClick={() =>
+                                            void handleDecision('reject', draftRef.current || undefined)
+                                        }
+                                        sx={{ px: 2 }}
+                                    >
+                                        {t('inspector.action.reject')} (R)
+                                    </Button>
+                                    <IconButton
+                                        size="small"
+                                        disabled={busy || reanalyzing}
+                                        onClick={(e) => setActionMenuAnchor(e.currentTarget)}
+                                        sx={{ border: 1, borderColor: 'divider', borderRadius: 1.5 }}
+                                    >
+                                        <MoreVertIcon fontSize="small" />
+                                    </IconButton>
+                                </Stack>
+                            </Paper>
+                        )}
                     </Box>
 
-                    {/* Right Tabbed Detail Pane (Slim 336px / 356px so Photo Canvas gets maximum room) */}
-                    <Box sx={{ width: { xs: '100%', md: 336, xl: 356 }, flexShrink: 0, height: { md: '100%' }, minHeight: 0 }}>
-                        <InspectorDetailPane
-                            photo={activePhoto}
-                            folderPhotos={folderPhotos}
-                            folderScopeLabel={folderScopeLabel}
-                            busy={busy}
-                            reanalyzing={reanalyzing}
-                            onDecision={(action, draft) => void handleDecision(action, draft)}
-                            onReanalyze={() => void handleReanalyze()}
-                            draftRef={draftRef}
-                        />
-                    </Box>
+                    {/* Right Collapsible Detail Pane */}
+                    {rightPanelOpen ? (
+                        <Box
+                            sx={{
+                                width: { xs: '100%', md: 336, xl: 356 },
+                                flexShrink: 0,
+                                height: { md: '100%' },
+                                minHeight: 0,
+                            }}
+                        >
+                            <InspectorDetailPane
+                                photo={activePhoto}
+                                folderPhotos={folderPhotos}
+                                folderScopeLabel={folderScopeLabel}
+                                busy={busy}
+                                reanalyzing={reanalyzing}
+                                onDecision={(action, draft) => void handleDecision(action, draft)}
+                                onReanalyze={() => void handleReanalyze()}
+                                onCollapse={toggleRightPanel}
+                                draftRef={draftRef}
+                            />
+                        </Box>
+                    ) : (
+                        <Tooltip title="Expand details panel" placement="left" arrow>
+                            <Paper
+                                variant="outlined"
+                                onClick={toggleRightPanel}
+                                role="button"
+                                tabIndex={0}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                        e.preventDefault();
+                                        toggleRightPanel();
+                                    }
+                                }}
+                                sx={{
+                                    width: { xs: '100%', md: 34 },
+                                    height: { xs: 34, md: '100%' },
+                                    flexShrink: 0,
+                                    borderRadius: 1.75,
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    cursor: 'pointer',
+                                    '&:hover': { bgcolor: 'action.hover' },
+                                }}
+                            >
+                                <ChevronLeftIcon fontSize="small" color="action" />
+                            </Paper>
+                        </Tooltip>
+                    )}
+
+                    <Menu
+                        anchorEl={actionMenuAnchor}
+                        open={Boolean(actionMenuAnchor)}
+                        onClose={() => setActionMenuAnchor(null)}
+                        anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
+                        transformOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+                        slotProps={{ paper: { sx: { mb: 0.5, minWidth: 210, borderRadius: 2, boxShadow: 6 } } }}
+                    >
+                        <MenuItem
+                            disabled={busy || reanalyzing}
+                            onClick={() => {
+                                setActionMenuAnchor(null);
+                                void handleReanalyze();
+                            }}
+                            sx={{ py: 0.75 }}
+                        >
+                            <ListItemIcon>
+                                <AutoFixHighOutlinedIcon fontSize="small" color="primary" />
+                            </ListItemIcon>
+                            <ListItemText
+                                primary={t('inspector.action.reanalyze')}
+                                primaryTypographyProps={{ fontSize: '0.82rem', fontWeight: 600 }}
+                            />
+                        </MenuItem>
+                        <MenuItem
+                            disabled={busy || reanalyzing}
+                            onClick={() => {
+                                setActionMenuAnchor(null);
+                                void handleDecision('needs_review', draftRef.current || undefined);
+                            }}
+                            sx={{ py: 0.75 }}
+                        >
+                            <ListItemIcon>
+                                <FlagOutlinedIcon fontSize="small" color="warning" />
+                            </ListItemIcon>
+                            <ListItemText
+                                primary={t('inspector.action.needsReview')}
+                                primaryTypographyProps={{ fontSize: '0.82rem', fontWeight: 600 }}
+                            />
+                        </MenuItem>
+                    </Menu>
                 </Box>
             )}
 
             <LocalPhotoTesterDialog open={testerOpen} onClose={() => setTesterOpen(false)} />
+
+            <Snackbar
+                open={undoBanner.open}
+                autoHideDuration={6000}
+                onClose={() => setUndoBanner({ open: false, photo: null, actionLabel: '' })}
+                anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+            >
+                <Alert
+                    severity={undoBanner.actionLabel === 'Rejected' ? 'info' : 'success'}
+                    variant="filled"
+                    action={
+                        <Button color="inherit" size="small" onClick={() => void handleUndoLastDecision()} sx={{ fontWeight: 800 }}>
+                            Undo
+                        </Button>
+                    }
+                    onClose={() => setUndoBanner({ open: false, photo: null, actionLabel: '' })}
+                >
+                    {undoBanner.photo
+                        ? `${undoBanner.actionLabel} ${undoBanner.photo.filename} — hidden from queue`
+                        : ''}
+                </Alert>
+            </Snackbar>
         </Box>
     );
 }

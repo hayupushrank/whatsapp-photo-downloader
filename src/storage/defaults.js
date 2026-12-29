@@ -24,6 +24,11 @@ const DEFAULT_GOOGLE_SHEETS_SETTINGS = {
     sheetName: 'WA Photos',
     driveParentFolderId: '',
     linkMode: 'both', // 'both' | 'drive' | 'local'
+    driveSourceUrl: '',
+    kdmpSheetName: 'KDMP Verification',
+    kdmpLogSheetName: 'Validation Log',
+    kdmpMasterSheetName: '',
+    autoSyncKdmpOnValidate: false,
 };
 
 const DEFAULT_VALIDATION_SETTINGS = {
@@ -158,6 +163,11 @@ function normalizeGoogleSheetsSettings(raw = {}, base = DEFAULT_GOOGLE_SHEETS_SE
         sheetName: String(merged.sheetName || '').trim() || DEFAULT_GOOGLE_SHEETS_SETTINGS.sheetName,
         driveParentFolderId: String(merged.driveParentFolderId || '').trim(),
         linkMode,
+        driveSourceUrl: String(merged.driveSourceUrl || '').trim(),
+        kdmpSheetName: String(merged.kdmpSheetName || '').trim() || DEFAULT_GOOGLE_SHEETS_SETTINGS.kdmpSheetName,
+        kdmpLogSheetName: String(merged.kdmpLogSheetName || '').trim() || DEFAULT_GOOGLE_SHEETS_SETTINGS.kdmpLogSheetName,
+        kdmpMasterSheetName: String(merged.kdmpMasterSheetName || '').trim(),
+        autoSyncKdmpOnValidate: Boolean(merged.autoSyncKdmpOnValidate),
     };
 }
 

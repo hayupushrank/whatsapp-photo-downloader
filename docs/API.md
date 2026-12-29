@@ -52,6 +52,9 @@ Every HTTP response includes an `X-Request-Id` correlation header. Unhandled rou
 | `GET` | `/api/system/factory-reset/preview` | Preview what **Factory Reset** will wipe (batches, photos, folders, profiles) and confirm how many trained SOP samples will be preserved. |
 | `POST` | `/api/system/factory-reset` | Wipe runtime photos, custom folders, SQLite user tables, logs, and browser profiles while strictly preserving `sop_training_samples`, `data/models/`, and `data/tessdata/`. |
 | `POST` | `/api/system/open-app` | Loopback-only (`127.0.0.1` / `::1`) endpoint used by `Start-App.bat` / `start-app.sh` when the server is already running: opens or focuses the app in Playwright Tab 1, falling back to the default browser if Playwright cannot launch. |
+| `GET` | `/api/system/version` | Return current app version, platform, Docker mode, and `isInstalled` flag. |
+| `GET` | `/api/system/update-check` | Check GitHub Releases (6h cache, `?force=1` bypass) for a newer release and matching platform installer asset. |
+| `POST` | `/api/system/update-install` | Loopback-only (`127.0.0.1` / `::1`) endpoint that downloads the verified HTTPS `Setup.exe`, checks SHA-256 digest, launches `/SILENT`, and exits cleanly for zero-data-loss upgrade. |
 | `POST` | `/api/system/shutdown` | Loopback-only (`127.0.0.1` / `::1`) graceful shutdown used by `Stop-App.bat`, `stop-app.sh`, and the Windows System Tray to close Playwright Chromium, flush SQLite, and exit Node cleanly. |
 
 ---
@@ -137,3 +140,39 @@ Every HTTP response includes an `X-Request-Id` correlation header. Unhandled rou
 | `POST` | `/api/browse-folder` | Trigger native OS folder selection dialog (`{ "initialPath": "..." }`); returns `{ ok: false, fallbackRecommended: true }` automatically in Docker or headless environments. |
 | `GET` | `/api/fs/list` | List drives (Windows when `path` is empty) or subdirectories of `path`. |
 | `POST` | `/api/fs/mkdir` | Create a new subfolder (`{ "parentPath": "...", "name": "..." }`) with strict path-containment validation. |
+
+---
+
+## KDMP POD Verification Hub (`kdmpRoutes.js`)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/kdmp` | Paginated, searchable KDMP table (`search`, `status=all\|Waiting\|Pending\|Done`, `source`, `limit`, `offset`) with live status counts (scales to 7,500+ rows). |
+| `GET` | `/api/kdmp/:nik` | Full KDMP record with merged Drive + WhatsApp photos and validation history logs. |
+| `POST` | `/api/kdmp/import-csv` | Bulk upsert master KDMP rows from CSV/TSV (`{ "csvText": "..." }`, 10 MB limit). |
+| `POST` | `/api/kdmp/import-sheet` | Import master KDMP rows from a Google Sheet tab via Apps Script. |
+| `POST` | `/api/kdmp/sync-drive` | Scan a pasted Google Drive folder link via Apps Script (`{ "driveUrl": "..." }`) and index photos into KDMP rows. |
+| `POST` | `/api/kdmp/sync-whatsapp` | Auto-match existing WhatsApp batches to KDMP rows (exact `NIK KDMP` first, then village/name). |
+| `POST` | `/api/kdmp/link-batch` | Manually link an unmatched WhatsApp batch to a specific `nikKdmp`. |
+| `GET` | `/api/kdmp/:nik/photos/:photoId` | Stream a local WA photo or disk-cached Google Drive photo. |
+| `GET` | `/api/kdmp/:nik/collage` | Stream the generated combined collage JPEG for a KDMP. |
+| `POST` | `/api/kdmp/:nik/collage` | (Re)generate the combined collage JPEG via `sharp` (up to 60 tiles). |
+| `POST` | `/api/kdmp/:nik/validate` | Save `{ "status": "Waiting"\|"Pending"\|"Done", "reason": "...", "skipCollage": false }`, record `kdmp_validation_logs`, optionally skip collage regeneration for fast inline table edits, and optionally auto-sync Google Sheets. |
+| `POST` | `/api/kdmp/reorder` | Persist manual drag-to-reorder row positions via `{ "orderedNiks": [...], "offset": 0 }` (`sort_order` column). |
+| `POST` | `/api/kdmp/export-sheets` | Upload collages to Drive, upsert `KDMP Verification` (`=IMAGE(...)` + `image_url`), and append events to `Validation Log`. Accepts optional `filters`. |
+| `GET` | `/api/kdmp/export-csv` | Download an offline UTF-8 CSV export respecting active query/header filters. |
+| `GET` | `/api/kdmp/export-xlsx` | Download a styled Excel `.xlsx` workbook (`exceljs`) respecting active filters. |
+| `GET` | `/api/kdmp/export-pdf` | Download a landscape A4 PDF report (`pdfkit`) with embedded JPEG collage thumbnails respecting active filters. |
+
+### Hidden Developer Runtime Config *(Loopback Only)*
+
+Accessible exclusively on localhost via `/#/__dev` (never linked in normal UI navigation):
+
+| Method | Path | Description |
+| :--- | :--- | :--- |
+| `GET` | `/api/dev/status` | Report whether an optional developer passphrase is set and whether the current session token is unlocked. |
+| `POST` | `/api/dev/unlock` | Verify developer passphrase and issue a short-lived `x-dev-token`. |
+| `GET` | `/api/dev/config` | Return `{ defaults, overrides, effective, schema }` for all core runtime tunables. |
+| `PUT` | `/api/dev/config` | Validate and persist runtime config overrides into SQLite (`meta.dev_config_json`) immediately. |
+| `POST` | `/api/dev/config/reset` | Clear all overrides and restore code defaults. |
+| `PUT` | `/api/dev/passphrase` | Set, update, or clear the optional developer passphrase. |

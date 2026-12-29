@@ -5,16 +5,12 @@ import {
     Button,
     Checkbox,
     Chip,
-    CircularProgress,
     Divider,
     FormControl,
     FormControlLabel,
     IconButton,
     InputLabel,
     LinearProgress,
-    ListItemIcon,
-    ListItemText,
-    Menu,
     MenuItem,
     Paper,
     Select,
@@ -25,14 +21,10 @@ import {
     Tooltip,
     Typography,
 } from '@mui/material';
-import AutoFixHighOutlinedIcon from '@mui/icons-material/AutoFixHighOutlined';
-import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
-import CloseIcon from '@mui/icons-material/Close';
+import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import DriveFileRenameOutlineIcon from '@mui/icons-material/DriveFileRenameOutline';
 import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
-import FlagOutlinedIcon from '@mui/icons-material/FlagOutlined';
-import MoreVertIcon from '@mui/icons-material/MoreVert';
 import PhotoLibraryOutlinedIcon from '@mui/icons-material/PhotoLibraryOutlined';
 import PlaceOutlinedIcon from '@mui/icons-material/PlaceOutlined';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
@@ -45,28 +37,17 @@ import { useSopSamples } from '../../hooks/useSopSamples';
 import { useUiMode } from '../../context/UiModeContext';
 import { useI18n } from '../../i18n/I18nContext';
 import { MONO_FONT } from '../../theme';
-import type { DocAuditResult, InspectorPhotoItem } from '../../types';
+import type { InspectorPhotoItem } from '../../types';
 import { SopSampleLightbox } from '../SopSampleLightbox';
+import {
+    buildDocAuditPayload,
+    buildInitialDraft,
+    DOC_CATEGORY_ID,
+    type InspectorDraftValues,
+} from './inspectorDraft';
 import { MiniGpsMap } from './MiniGpsMap';
 
-const DOC_CATEGORY_ID = '08_dokumen_bapb_surat_jalan';
-
-export interface InspectorDraftValues {
-    district: string;
-    village: string;
-    lat: string;
-    lng: string;
-    sopCategory: string;
-    reviewNote: string;
-    docAudit: {
-        docType: string;
-        hasSignatures: boolean;
-        dateFilled: boolean;
-        stampCount: string;
-        stampOverlapsSignature: boolean;
-        hasScribbles: boolean;
-    };
-}
+export { buildDocAuditPayload, type InspectorDraftValues };
 
 interface InspectorDetailPaneProps {
     photo: InspectorPhotoItem | null;
@@ -76,59 +57,15 @@ interface InspectorDetailPaneProps {
     reanalyzing: boolean;
     onDecision: (action: 'approve' | 'reject' | 'needs_review', draft: InspectorDraftValues) => void;
     onReanalyze: () => void;
+    onCollapse?: () => void;
     draftRef?: React.MutableRefObject<InspectorDraftValues | null>;
-}
-
-function buildInitialDraft(photo: InspectorPhotoItem | null): InspectorDraftValues {
-    const audit = photo?.docAudit;
-    const normalizedDocType =
-        audit?.docType === 'SURAT_JALAN'
-            ? 'SURAT_JALAN_AUCMA'
-            : audit?.docType === 'DELIVERY_NOTE'
-              ? 'DELIVERY_NOTE_WILOG'
-              : audit?.docType || 'BAPB_P2';
-    return {
-        district: photo?.district || '',
-        village: photo?.village || '',
-        lat: photo && photo.photoLat !== null && photo.photoLat !== undefined ? String(photo.photoLat) : '',
-        lng: photo && photo.photoLng !== null && photo.photoLng !== undefined ? String(photo.photoLng) : '',
-        sopCategory: photo?.sopCategory || '',
-        reviewNote: photo?.reviewNote || '',
-        docAudit: {
-            docType: normalizedDocType,
-            hasSignatures: audit ? audit.hasSignatures !== false : true,
-            dateFilled: audit ? audit.dateFilled !== false : true,
-            stampCount:
-                audit && audit.stampCount !== null && audit.stampCount !== undefined
-                    ? String(audit.stampCount)
-                    : '2',
-            stampOverlapsSignature: Boolean(audit?.stampOverlapsSignature),
-            hasScribbles: Boolean(audit?.hasScribbles),
-        },
-    };
-}
-
-export function buildDocAuditPayload(draft: InspectorDraftValues): Partial<DocAuditResult> | undefined {
-    if (draft.sopCategory !== DOC_CATEGORY_ID) return undefined;
-    const parsedStamp = draft.docAudit.stampCount.trim() === '' ? null : Number(draft.docAudit.stampCount);
-    return {
-        docType: draft.docAudit.docType,
-        hasSignatures: draft.docAudit.hasSignatures,
-        dateFilled: draft.docAudit.dateFilled,
-        stampCount: parsedStamp !== null && Number.isFinite(parsedStamp) ? parsedStamp : null,
-        stampOverlapsSignature: draft.docAudit.stampOverlapsSignature,
-        hasScribbles: draft.docAudit.hasScribbles,
-    };
 }
 
 export function InspectorDetailPane({
     photo,
     folderPhotos,
     folderScopeLabel,
-    busy,
-    reanalyzing,
-    onDecision,
-    onReanalyze,
+    onCollapse,
     draftRef,
 }: InspectorDetailPaneProps) {
     const { t, sopLabel } = useI18n();
@@ -164,7 +101,6 @@ export function InspectorDetailPane({
     };
 
     const [sampleLightboxOpen, setSampleLightboxOpen] = useState(false);
-    const [moreMenuAnchor, setMoreMenuAnchor] = useState<HTMLElement | null>(null);
     const { samples: allSopSamples, available: hasSopSamples } = useSopSamples(Boolean(photo));
 
     // Compute live 15-item / 34-photo checklist for the active photo's folder/batch
@@ -198,11 +134,20 @@ export function InspectorDetailPane({
 
     if (!photo) {
         return (
-            <Paper variant="outlined" sx={{ p: 2.5, height: '100%', borderRadius: 2 }}>
-                <Typography variant="subtitle2" color="text.secondary">
-                    No photo selected
-                </Typography>
-                <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75 }}>
+            <Paper variant="outlined" sx={{ p: 2, height: '100%', borderRadius: 2 }}>
+                <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
+                    <Typography variant="subtitle2" color="text.secondary" fontWeight={700}>
+                        Details
+                    </Typography>
+                    {onCollapse && (
+                        <Tooltip title="Collapse details panel" arrow>
+                            <IconButton size="small" onClick={onCollapse} aria-label="Collapse details panel">
+                                <ChevronRightIcon fontSize="small" />
+                            </IconButton>
+                        </Tooltip>
+                    )}
+                </Stack>
+                <Typography variant="body2" color="text.secondary">
                     Choose a photo from the queue strip on the left to inspect OCR text, GPS coordinates, 15-item /
                     34-photo SOP progress, and Document 1 compliance.
                 </Typography>
@@ -228,100 +173,21 @@ export function InspectorDetailPane({
                 overflow: 'hidden',
             }}
         >
-            {/* Pinned Primary Action Header — Only 2 primary buttons + ⋯ menu (zero clutter!) */}
-            <Box sx={{ p: 1, borderBottom: 1, borderColor: 'divider', flexShrink: 0 }}>
-                <Stack spacing={0.75}>
-                    <Stack direction="row" spacing={0.75} alignItems="center">
-                        <Button
-                            fullWidth
-                            size="small"
-                            variant="contained"
-                            color="success"
-                            startIcon={busy ? <CircularProgress size={14} color="inherit" /> : <CheckCircleOutlineIcon />}
-                            disabled={busy || reanalyzing}
-                            onClick={() => onDecision('approve', draft)}
-                            sx={{ py: 0.6 }}
-                        >
-                            {t('inspector.action.approve')} (A)
-                        </Button>
-                        <Button
-                            fullWidth
-                            size="small"
-                            variant="contained"
-                            color="error"
-                            startIcon={<CloseIcon />}
-                            disabled={busy || reanalyzing}
-                            onClick={() => onDecision('reject', draft)}
-                            sx={{ py: 0.6 }}
-                        >
-                            {t('inspector.action.reject')} (R)
-                        </Button>
-                        <Tooltip title={t('inspector.moreActions')} arrow>
-                            <span>
-                                <IconButton
-                                    size="small"
-                                    disabled={busy || reanalyzing}
-                                    onClick={(e) => setMoreMenuAnchor(e.currentTarget)}
-                                    sx={{
-                                        border: 1,
-                                        borderColor: 'divider',
-                                        borderRadius: 1.5,
-                                        width: 34,
-                                        height: 34,
-                                        flexShrink: 0,
-                                    }}
-                                >
-                                    {reanalyzing ? (
-                                        <CircularProgress size={15} />
-                                    ) : (
-                                        <MoreVertIcon fontSize="small" />
-                                    )}
+            {/* Slim Panel Header (Approve/Reject moved below left Queue panel!) */}
+            <Box sx={{ px: 1.25, py: 0.65, borderBottom: 1, borderColor: 'divider', flexShrink: 0 }}>
+                <Stack spacing={0.6}>
+                    <Stack direction="row" alignItems="center" justifyContent="space-between">
+                        <Typography variant="caption" fontWeight={700} color="text.secondary" sx={{ letterSpacing: '0.04em' }}>
+                            {isSimple ? 'DETAIL FOTO' : 'PHOTO DETAILS'}
+                        </Typography>
+                        {onCollapse && (
+                            <Tooltip title="Collapse details panel" arrow>
+                                <IconButton size="small" onClick={onCollapse} aria-label="Collapse details panel" sx={{ p: 0.35 }}>
+                                    <ChevronRightIcon fontSize="small" />
                                 </IconButton>
-                            </span>
-                        </Tooltip>
+                            </Tooltip>
+                        )}
                     </Stack>
-
-                    <Menu
-                        anchorEl={moreMenuAnchor}
-                        open={Boolean(moreMenuAnchor)}
-                        onClose={() => setMoreMenuAnchor(null)}
-                        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
-                        transformOrigin={{ vertical: 'top', horizontal: 'right' }}
-                        slotProps={{ paper: { sx: { mt: 0.5, minWidth: 210, borderRadius: 2, boxShadow: 6 } } }}
-                    >
-                        <MenuItem
-                            disabled={busy || reanalyzing}
-                            onClick={() => {
-                                setMoreMenuAnchor(null);
-                                onReanalyze();
-                            }}
-                            sx={{ py: 0.75 }}
-                        >
-                            <ListItemIcon>
-                                <AutoFixHighOutlinedIcon fontSize="small" color="primary" />
-                            </ListItemIcon>
-                            <ListItemText
-                                primary={t('inspector.action.reanalyze')}
-                                primaryTypographyProps={{ fontSize: '0.82rem', fontWeight: 600 }}
-                            />
-                        </MenuItem>
-                        <MenuItem
-                            disabled={busy || reanalyzing}
-                            onClick={() => {
-                                setMoreMenuAnchor(null);
-                                onDecision('needs_review', draft);
-                            }}
-                            sx={{ py: 0.75 }}
-                        >
-                            <ListItemIcon>
-                                <FlagOutlinedIcon fontSize="small" color="warning" />
-                            </ListItemIcon>
-                            <ListItemText
-                                primary={t('inspector.action.needsReview')}
-                                primaryTypographyProps={{ fontSize: '0.82rem', fontWeight: 600 }}
-                            />
-                        </MenuItem>
-                    </Menu>
 
                     {photo.validationError && (
                         <Alert
