@@ -1188,12 +1188,15 @@ class StateStorage {
         const effLng = toFiniteOrNull(photoLng);
         const effAcc = toFiniteOrNull(photoAccuracyM);
 
+        const existing = this.getBatchById(batch.batchId);
+        const effectiveFolderName = batch.folderName || existing?.folderName || '';
+
         let insertedHash = false;
         if (effValStatus !== 'rejected' && !this.state.hashes[hashKey]) {
             this.state.hashes[hashKey] = {
                 batchId: batch.batchId,
                 groupName: effectiveGroup,
-                folderName: batch.folderName,
+                folderName: effectiveFolderName,
                 filename,
                 sender,
                 timestamp,
@@ -1206,7 +1209,7 @@ class StateStorage {
             this.state.processedMessageIds[messageId] = {
                 sha256,
                 batchId: batch.batchId,
-                folderName: batch.folderName,
+                folderName: effectiveFolderName,
                 filename,
                 isDuplicate: Boolean(isDuplicate),
                 ...(albumId ? { albumId } : {}),
@@ -1214,7 +1217,6 @@ class StateStorage {
             };
         }
 
-        const existing = this.getBatchById(batch.batchId);
         if (existing) {
             existing.photoCount = (existing.photoCount || 0) + 1;
             existing.lastTimestamp = timestamp > existing.lastTimestamp ? timestamp : existing.lastTimestamp;
@@ -1335,7 +1337,7 @@ class StateStorage {
                             hashKey,
                             batch.batchId,
                             effectiveGroup,
-                            batch.folderName,
+                            effectiveFolderName,
                             filename,
                             sender || '',
                             timestamp || '',
@@ -1355,7 +1357,7 @@ class StateStorage {
                             messageId,
                             sha256 || '',
                             batch.batchId,
-                            batch.folderName,
+                            effectiveFolderName,
                             filename,
                             isDuplicate ? 1 : 0,
                             albumId || null,
