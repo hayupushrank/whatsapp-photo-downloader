@@ -42,6 +42,7 @@ import {
     SOP_TOTAL_REQUIRED_PHOTOS,
 } from '../../constants/defaults';
 import { useSopSamples } from '../../hooks/useSopSamples';
+import { useUiMode } from '../../context/UiModeContext';
 import { useI18n } from '../../i18n/I18nContext';
 import { MONO_FONT } from '../../theme';
 import type { DocAuditResult, InspectorPhotoItem } from '../../types';
@@ -131,7 +132,9 @@ export function InspectorDetailPane({
     draftRef,
 }: InspectorDetailPaneProps) {
     const { t, sopLabel } = useI18n();
+    const { isSimple } = useUiMode();
     const [activeTab, setActiveTab] = useState<number>(0);
+    const [simpleChecklistOpen, setSimpleChecklistOpen] = useState<boolean>(false);
     const [draft, setDraft] = useState<InspectorDraftValues>(() => buildInitialDraft(photo));
 
     useEffect(() => {
@@ -331,6 +334,174 @@ export function InspectorDetailPane({
                 </Stack>
             </Box>
 
+            {isSimple ? (
+                <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', p: 1.5 }}>
+                    <Stack spacing={2}>
+                        {/* 1. Photo Category + View Example */}
+                        <Stack spacing={0.85}>
+                            <Typography variant="caption" fontWeight={700} color="text.secondary">
+                                {t('simple.inspector.category')}
+                            </Typography>
+                            <Stack direction="row" spacing={0.75} alignItems="center">
+                                <FormControl size="small" fullWidth>
+                                    <Select
+                                        displayEmpty
+                                        value={draft.sopCategory}
+                                        onChange={(e) =>
+                                            updateDraft((prev) => ({
+                                                ...prev,
+                                                sopCategory: String(e.target.value),
+                                            }))
+                                        }
+                                    >
+                                        <MenuItem value="">
+                                            <em>{t('inspector.unclassified')}</em>
+                                        </MenuItem>
+                                        {SOP_CATEGORY_OPTIONS.map((opt) => (
+                                            <MenuItem key={opt.id} value={opt.id}>
+                                                {sopLabel(opt.id)}
+                                                {opt.minExpectedCount > 0 ? ` (${opt.minExpectedCount})` : ''}
+                                            </MenuItem>
+                                        ))}
+                                    </Select>
+                                </FormControl>
+                                {hasSopSamples && (
+                                    <Tooltip title={t('inspector.viewSopExample')} arrow>
+                                        <IconButton
+                                            size="small"
+                                            color="primary"
+                                            onClick={() => setSampleLightboxOpen(true)}
+                                            aria-label={t('inspector.viewSopExample')}
+                                            sx={{
+                                                border: 1,
+                                                borderColor: 'divider',
+                                                borderRadius: 1.5,
+                                                flexShrink: 0,
+                                                height: 40,
+                                                width: 40,
+                                            }}
+                                        >
+                                            <PhotoLibraryOutlinedIcon fontSize="small" />
+                                        </IconButton>
+                                    </Tooltip>
+                                )}
+                            </Stack>
+                        </Stack>
+
+                        {/* 2. Simple Folder Progress Bar + Optional Collapsible Checklist */}
+                        <Box
+                            sx={{
+                                p: 1.25,
+                                borderRadius: 2,
+                                bgcolor: 'action.hover',
+                                border: 1,
+                                borderColor: 'divider',
+                            }}
+                        >
+                            <Stack spacing={0.75}>
+                                <Stack direction="row" justifyContent="space-between" alignItems="center">
+                                    <Typography variant="caption" fontWeight={700}>
+                                        {t('simple.inspector.progress', {
+                                            done: folderChecklist.completedPhotos,
+                                            total: SOP_TOTAL_REQUIRED_PHOTOS,
+                                        })}
+                                    </Typography>
+                                    <Typography variant="caption" fontWeight={700} color="primary.main">
+                                        {folderChecklist.pct}%
+                                    </Typography>
+                                </Stack>
+                                <LinearProgress
+                                    variant="determinate"
+                                    value={Math.min(100, folderChecklist.pct)}
+                                    color={folderChecklist.pct >= 100 ? 'success' : 'primary'}
+                                    sx={{ height: 6, borderRadius: 999 }}
+                                />
+                                <Button
+                                    size="small"
+                                    variant="text"
+                                    onClick={() => setSimpleChecklistOpen((v) => !v)}
+                                    sx={{ alignSelf: 'flex-start', textTransform: 'none', py: 0, px: 0.5, fontSize: '0.73rem' }}
+                                >
+                                    {simpleChecklistOpen
+                                        ? t('simple.inspector.hideChecklist')
+                                        : t('simple.inspector.showChecklist')}
+                                </Button>
+                                {simpleChecklistOpen && (
+                                    <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                                        {folderChecklist.rows.map((row) => (
+                                            <Chip
+                                                key={row.id}
+                                                size="small"
+                                                clickable
+                                                label={`${row.shortLabel.split(' ')[0]} ${row.count}/${row.minExpectedCount || 'opt'}`}
+                                                color={
+                                                    draft.sopCategory === row.id
+                                                        ? 'primary'
+                                                        : row.met
+                                                          ? 'success'
+                                                          : row.partial
+                                                            ? 'warning'
+                                                            : 'default'
+                                                }
+                                                variant={draft.sopCategory === row.id ? 'filled' : 'outlined'}
+                                                onClick={() =>
+                                                    updateDraft((prev) => ({
+                                                        ...prev,
+                                                        sopCategory: row.id,
+                                                    }))
+                                                }
+                                                sx={{ height: 22, fontSize: '0.67rem' }}
+                                            />
+                                        ))}
+                                    </Stack>
+                                )}
+                            </Stack>
+                        </Box>
+
+                        <Divider />
+
+                        {/* 3. Plain Village & District Names */}
+                        <Stack spacing={1.1}>
+                            <Typography variant="caption" fontWeight={700} color="text.secondary">
+                                {t('simple.inspector.locationTitle')}
+                            </Typography>
+                            <TextField
+                                size="small"
+                                fullWidth
+                                label={t('inspector.village')}
+                                value={draft.village}
+                                onChange={(e) =>
+                                    updateDraft((prev) => ({ ...prev, village: e.target.value }))
+                                }
+                            />
+                            <TextField
+                                size="small"
+                                fullWidth
+                                label={t('inspector.district')}
+                                value={draft.district}
+                                onChange={(e) =>
+                                    updateDraft((prev) => ({ ...prev, district: e.target.value }))
+                                }
+                            />
+                        </Stack>
+
+                        {/* 4. Optional Short Note */}
+                        <TextField
+                            size="small"
+                            fullWidth
+                            multiline
+                            minRows={2}
+                            label={t('inspector.reviewNote')}
+                            placeholder={t('simple.inspector.notePlaceholder')}
+                            value={draft.reviewNote}
+                            onChange={(e) =>
+                                updateDraft((prev) => ({ ...prev, reviewNote: e.target.value }))
+                            }
+                        />
+                    </Stack>
+                </Box>
+            ) : (
+                <>
             {/* Compact 3-Tab Switcher */}
             <Tabs
                 value={activeTab}
@@ -814,6 +985,8 @@ export function InspectorDetailPane({
                     </Stack>
                 )}
             </Box>
+                </>
+            )}
             <SopSampleLightbox
                 open={sampleLightboxOpen}
                 allSamples={allSopSamples}

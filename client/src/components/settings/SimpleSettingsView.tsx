@@ -1,0 +1,271 @@
+import {
+    alpha,
+    Box,
+    Button,
+    Chip,
+    CircularProgress,
+    Divider,
+    Paper,
+    Stack,
+    Switch,
+    TextField,
+    Typography,
+} from '@mui/material';
+import FolderOpenIcon from '@mui/icons-material/FolderOpen';
+import GroupsOutlinedIcon from '@mui/icons-material/GroupsOutlined';
+import SaveIcon from '@mui/icons-material/Save';
+import TableViewOutlinedIcon from '@mui/icons-material/TableViewOutlined';
+import TuneOutlinedIcon from '@mui/icons-material/TuneOutlined';
+import UndoIcon from '@mui/icons-material/Undo';
+import { useUiMode } from '../../context/UiModeContext';
+import { useI18n } from '../../i18n/I18nContext';
+import type { GoogleSheetsSettings, GroupConfig, Settings } from '../../types';
+import { DateRangePresetBar } from '../DateRangePresetBar';
+
+interface SimpleSettingsViewProps {
+    form: Settings;
+    dirty: boolean;
+    saving: boolean;
+    browsingTarget: string | null;
+    onChangeDriveSyncFolder: (val: string) => void;
+    onChangeDateRange: (next: { dateFrom: string; dateTo: string }) => void;
+    onChangeGroups: (groups: GroupConfig[]) => void;
+    onChangeSheets: (patch: Partial<GoogleSheetsSettings>) => void;
+    onBrowseFolder: (
+        targetKey: string,
+        initialPath: string,
+        title: string,
+        applyPath: (selected: string) => void
+    ) => void;
+    onOpenGroupPicker: () => void;
+    onDiscard: () => void;
+}
+
+export function SimpleSettingsView({
+    form,
+    dirty,
+    saving,
+    browsingTarget,
+    onChangeDriveSyncFolder,
+    onChangeDateRange,
+    onChangeGroups,
+    onChangeSheets,
+    onBrowseFolder,
+    onOpenGroupPicker,
+    onDiscard,
+}: SimpleSettingsViewProps) {
+    const { t } = useI18n();
+    const { isAdvanced, setUiMode } = useUiMode();
+
+    const handleToggleGroup = (id: string) => {
+        onChangeGroups(
+            form.groups.map((g) => (g.id === id ? { ...g, enabled: !g.enabled } : g))
+        );
+    };
+
+    const handleRemoveGroup = (id: string) => {
+        onChangeGroups(form.groups.filter((g) => g.id !== id));
+    };
+
+    return (
+        <Box sx={{ maxWidth: 740, mx: 'auto' }}>
+            <Stack spacing={2.5}>
+                <Box>
+                    <Stack direction="row" spacing={1} alignItems="center">
+                        <Typography variant="h5" fontWeight={800}>
+                            {t('simple.settings.title')}
+                        </Typography>
+                        {dirty && <Chip size="small" color="warning" label={t('settings.unsavedNotice')} />}
+                    </Stack>
+                    <Typography variant="body2" color="text.secondary" sx={{ mt: 0.4 }}>
+                        {t('simple.settings.subtitle')}
+                    </Typography>
+                </Box>
+
+                {/* Main Calm Settings Card */}
+                <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 }, borderRadius: 3 }}>
+                    <Stack spacing={3}>
+                        {/* 1. WhatsApp Groups */}
+                        <Stack spacing={1.25}>
+                            <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" useFlexGap spacing={1}>
+                                <Stack direction="row" spacing={0.75} alignItems="center">
+                                    <GroupsOutlinedIcon fontSize="small" color="primary" />
+                                    <Typography variant="subtitle1" fontWeight={700}>
+                                        WhatsApp Groups
+                                    </Typography>
+                                </Stack>
+                                <Button
+                                    size="small"
+                                    variant="contained"
+                                    startIcon={<GroupsOutlinedIcon fontSize="small" />}
+                                    onClick={onOpenGroupPicker}
+                                    sx={{ borderRadius: 2 }}
+                                >
+                                    Pick from WhatsApp
+                                </Button>
+                            </Stack>
+
+                            {form.groups.length === 0 ? (
+                                <Typography variant="body2" color="text.secondary" sx={{ py: 0.5 }}>
+                                    {t('simple.settings.noGroups')}
+                                </Typography>
+                            ) : (
+                                <Stack direction="row" spacing={0.85} flexWrap="wrap" useFlexGap>
+                                    {form.groups.map((grp) => (
+                                        <Chip
+                                            key={grp.id}
+                                            label={grp.name}
+                                            color={grp.enabled ? 'primary' : 'default'}
+                                            variant={grp.enabled ? 'filled' : 'outlined'}
+                                            onClick={() => handleToggleGroup(grp.id)}
+                                            onDelete={() => handleRemoveGroup(grp.id)}
+                                            sx={{ fontWeight: grp.enabled ? 600 : 400 }}
+                                        />
+                                    ))}
+                                </Stack>
+                            )}
+                        </Stack>
+
+                        <Divider />
+
+                        {/* 2. Download Date Range */}
+                        <DateRangePresetBar
+                            dateFrom={form.downloadDateFrom || ''}
+                            dateTo={form.downloadDateTo || ''}
+                            onChange={onChangeDateRange}
+                            helperText={t('dateRange.subtitle')}
+                        />
+
+                        <Divider />
+
+                        {/* 3. Where to Save Photos */}
+                        <Stack spacing={1}>
+                            <Stack direction="row" spacing={0.75} alignItems="center">
+                                <FolderOpenIcon fontSize="small" color="primary" />
+                                <Typography variant="subtitle1" fontWeight={700}>
+                                    {t('simple.settings.saveFolder')}
+                                </Typography>
+                            </Stack>
+                            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ xs: 'stretch', sm: 'flex-start' }}>
+                                <TextField
+                                    size="small"
+                                    fullWidth
+                                    required
+                                    value={form.driveSyncFolder}
+                                    onChange={(e) => onChangeDriveSyncFolder(e.target.value)}
+                                    helperText={t('simple.settings.saveFolderHint')}
+                                />
+                                <Button
+                                    variant="outlined"
+                                    startIcon={browsingTarget === 'root' ? <CircularProgress size={15} /> : <FolderOpenIcon />}
+                                    disabled={browsingTarget !== null}
+                                    onClick={() =>
+                                        onBrowseFolder(
+                                            'root',
+                                            form.driveSyncFolder,
+                                            t('simple.settings.saveFolder'),
+                                            onChangeDriveSyncFolder
+                                        )
+                                    }
+                                    sx={{ height: 40, borderRadius: 2, whiteSpace: 'nowrap', flexShrink: 0 }}
+                                >
+                                    Browse
+                                </Button>
+                            </Stack>
+                        </Stack>
+
+                        <Divider />
+
+                        {/* 4. Google Sheets Link (Optional) */}
+                        <Stack spacing={1.25}>
+                            <Stack direction="row" spacing={0.75} alignItems="center">
+                                <TableViewOutlinedIcon fontSize="small" color="success" />
+                                <Typography variant="subtitle1" fontWeight={700}>
+                                    {t('simple.settings.sheetsTitle')}
+                                </Typography>
+                            </Stack>
+                            <Typography variant="caption" color="text.secondary" sx={{ mt: -0.75 }}>
+                                {t('simple.settings.sheetsHint')}
+                            </Typography>
+                            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.25}>
+                                <TextField
+                                    size="small"
+                                    fullWidth
+                                    label="Web App URL"
+                                    placeholder="https://script.google.com/macros/s/…/exec"
+                                    value={form.googleSheets?.webAppUrl || ''}
+                                    onChange={(e) => onChangeSheets({ webAppUrl: e.target.value })}
+                                />
+                                <TextField
+                                    size="small"
+                                    label="Sheet Tab"
+                                    value={form.googleSheets?.sheetName || 'WA Photos'}
+                                    onChange={(e) => onChangeSheets({ sheetName: e.target.value })}
+                                    sx={{ width: { xs: '100%', sm: 180 }, flexShrink: 0 }}
+                                />
+                            </Stack>
+                        </Stack>
+
+                        {/* Save / Discard Actions */}
+                        {dirty && (
+                            <>
+                                <Divider />
+                                <Stack direction="row" spacing={1} justifyContent="flex-end">
+                                    <Button
+                                        variant="text"
+                                        color="inherit"
+                                        startIcon={<UndoIcon />}
+                                        disabled={saving}
+                                        onClick={onDiscard}
+                                    >
+                                        Discard
+                                    </Button>
+                                    <Button
+                                        type="submit"
+                                        variant="contained"
+                                        startIcon={saving ? <CircularProgress size={16} color="inherit" /> : <SaveIcon />}
+                                        disabled={saving}
+                                        sx={{ borderRadius: 2, px: 3 }}
+                                    >
+                                        {saving ? 'Saving…' : 'Save Changes'}
+                                    </Button>
+                                </Stack>
+                            </>
+                        )}
+                    </Stack>
+                </Paper>
+
+                {/* Visible Mode Switch Card */}
+                <Paper
+                    variant="outlined"
+                    sx={(theme) => ({
+                        p: 2,
+                        borderRadius: 2.5,
+                        bgcolor: isAdvanced
+                            ? alpha(theme.palette.primary.main, 0.06)
+                            : theme.palette.background.paper,
+                    })}
+                >
+                    <Stack direction="row" spacing={2} alignItems="center" justifyContent="space-between">
+                        <Stack direction="row" spacing={1.25} alignItems="center">
+                            <TuneOutlinedIcon color="action" />
+                            <Box>
+                                <Typography variant="subtitle2" fontWeight={700}>
+                                    {t('uiMode.advancedTitle')}
+                                </Typography>
+                                <Typography variant="caption" color="text.secondary">
+                                    {t('uiMode.advancedDesc')}
+                                </Typography>
+                            </Box>
+                        </Stack>
+                        <Switch
+                            checked={isAdvanced}
+                            onChange={(e) => setUiMode(e.target.checked ? 'advanced' : 'simple')}
+                            inputProps={{ 'aria-label': t('uiMode.advancedTitle') }}
+                        />
+                    </Stack>
+                </Paper>
+            </Stack>
+        </Box>
+    );
+}

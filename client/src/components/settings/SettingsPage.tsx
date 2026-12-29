@@ -8,6 +8,7 @@ import {
     Paper,
     Slide,
     Stack,
+    Switch,
     Tab,
     Tabs,
     Typography,
@@ -21,6 +22,7 @@ import TuneOutlinedIcon from '@mui/icons-material/TuneOutlined';
 import UndoIcon from '@mui/icons-material/Undo';
 import VerifiedOutlinedIcon from '@mui/icons-material/VerifiedOutlined';
 import { browseFolderNative } from '../../api';
+import { useUiMode } from '../../context/UiModeContext';
 import { useI18n } from '../../i18n/I18nContext';
 import {
     DEFAULT_GOOGLE_SHEETS,
@@ -44,6 +46,7 @@ import { GoogleSheetsSection } from './GoogleSheetsSection';
 import { GroupsSettingsSection } from './GroupsSettingsSection';
 import { MediaFiltersSection } from './MediaFiltersSection';
 import { NamingRulesSection, type FolderPreviewState } from './NamingRulesSection';
+import { SimpleSettingsView } from './SimpleSettingsView';
 import { SopFilterSection } from './SopFilterSection';
 import { SystemAndPacingSection } from './SystemAndPacingSection';
 import { ValidationSettingsSection } from './ValidationSettingsSection';
@@ -97,6 +100,7 @@ export function SettingsPage({
     onNotify,
 }: SettingsPageProps) {
     const { t } = useI18n();
+    const { isSimple, isAdvanced, setUiMode } = useUiMode();
     const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
 
     useEffect(() => {
@@ -322,6 +326,60 @@ export function SettingsPage({
         );
     }
 
+    if (isSimple) {
+        return (
+            <Box component="form" onSubmit={handleSubmit} sx={{ pb: 4 }}>
+                <SimpleSettingsView
+                    form={form}
+                    dirty={dirty}
+                    saving={saving}
+                    browsingTarget={browsingTarget}
+                    onChangeDriveSyncFolder={(val) => updateField('driveSyncFolder', val)}
+                    onChangeDateRange={({ dateFrom, dateTo }) => {
+                        setForm((prev) =>
+                            prev
+                                ? { ...prev, downloadDateFrom: dateFrom, downloadDateTo: dateTo }
+                                : prev
+                        );
+                        setDirty(true);
+                    }}
+                    onChangeGroups={(next) => updateField('groups', next)}
+                    onChangeSheets={(patch) => {
+                        setForm((prev) =>
+                            prev
+                                ? {
+                                      ...prev,
+                                      googleSheets: {
+                                          ...DEFAULT_GOOGLE_SHEETS,
+                                          ...(prev.googleSheets || {}),
+                                          ...patch,
+                                      },
+                                  }
+                                : prev
+                        );
+                        setDirty(true);
+                    }}
+                    onBrowseFolder={(targetKey, initialPath, title, applyPath) =>
+                        void handleBrowseFolder(targetKey, initialPath, title, applyPath)
+                    }
+                    onOpenGroupPicker={onOpenGroupPicker}
+                    onDiscard={handleDiscard}
+                />
+
+                <FolderBrowserDialog
+                    open={fallbackBrowser.open}
+                    initialPath={fallbackBrowser.initialPath}
+                    title={fallbackBrowser.title}
+                    onClose={() => setFallbackBrowser((prev) => ({ ...prev, open: false }))}
+                    onSelect={(selectedPath) => {
+                        fallbackBrowser.onSelect(selectedPath);
+                        setFallbackBrowser((prev) => ({ ...prev, open: false }));
+                    }}
+                />
+            </Box>
+        );
+    }
+
     return (
         <Box component="form" onSubmit={handleSubmit} sx={{ pb: dirty ? 10 : 2 }}>
             <Stack spacing={2}>
@@ -347,6 +405,18 @@ export function SettingsPage({
                                     {t('settings.subtitle')}
                                 </Typography>
                             </Box>
+                        </Stack>
+
+                        <Stack direction="row" spacing={1} alignItems="center">
+                            <Typography variant="caption" fontWeight={700} color="text.secondary">
+                                {t('uiMode.advancedTitle')}
+                            </Typography>
+                            <Switch
+                                size="small"
+                                checked={isAdvanced}
+                                onChange={(e) => setUiMode(e.target.checked ? 'advanced' : 'simple')}
+                                inputProps={{ 'aria-label': t('uiMode.advancedTitle') }}
+                            />
                         </Stack>
                     </Stack>
 

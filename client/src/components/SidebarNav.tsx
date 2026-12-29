@@ -22,6 +22,7 @@ import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 import ReceiptLongOutlinedIcon from '@mui/icons-material/ReceiptLongOutlined';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import VerifiedOutlinedIcon from '@mui/icons-material/VerifiedOutlined';
+import { useUiMode } from '../context/UiModeContext';
 import { useI18n } from '../i18n/I18nContext';
 
 export type NavSection = 'dashboard' | 'batches' | 'inspector' | 'validated' | 'logs' | 'settings';
@@ -71,11 +72,49 @@ export function SidebarNav({
 }: SidebarNavProps) {
     const theme = useTheme();
     const { t } = useI18n();
+    const { isSimple } = useUiMode();
     const isDesktop = useMediaQuery(theme.breakpoints.up('md'));
     const effectiveCollapsed = isDesktop && collapsed;
     const width = effectiveCollapsed ? SIDEBAR_WIDTH_COLLAPSED : SIDEBAR_WIDTH_EXPANDED;
 
-    const groups: Array<{ heading: string; items: NavItemDef[] }> = [
+    const groups: Array<{ heading: string; items: NavItemDef[] }> = isSimple
+        ? [
+              {
+                  heading: '',
+                  items: [
+                      {
+                          id: 'dashboard',
+                          label: t('simple.nav.home'),
+                          helper: '',
+                          icon: <DashboardOutlinedIcon />,
+                      },
+                      {
+                          id: 'inspector',
+                          label: t('simple.nav.review'),
+                          helper: '',
+                          icon: <FactCheckOutlinedIcon />,
+                          badgeContent: inspectorBadgeCount,
+                          badgeColor: 'warning',
+                      },
+                      {
+                          id: 'validated',
+                          label: t('simple.nav.folders'),
+                          helper: '',
+                          icon: <VerifiedOutlinedIcon />,
+                          countLabel: validatedFoldersCount > 0 ? `${validatedFoldersCount}` : undefined,
+                      },
+                      {
+                          id: 'settings',
+                          label: t('simple.nav.settings'),
+                          helper: '',
+                          icon: <SettingsOutlinedIcon />,
+                          badgeDot: needsGroupConfig,
+                          badgeColor: 'warning',
+                      },
+                  ],
+              },
+          ]
+        : [
         {
             heading: t('nav.group.overview'),
             items: [

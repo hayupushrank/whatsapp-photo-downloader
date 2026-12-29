@@ -39,6 +39,7 @@ import PlayCircleOutlineIcon from '@mui/icons-material/PlayCircleOutline';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import RouteOutlinedIcon from '@mui/icons-material/RouteOutlined';
 import StopIcon from '@mui/icons-material/Stop';
+import { useUiMode } from '../context/UiModeContext';
 import type { StreamHealth } from '../hooks/useWatcherStream';
 import { useI18n } from '../i18n/I18nContext';
 import type { AppLang, TranslationKey } from '../i18n/translations';
@@ -98,6 +99,7 @@ export function TopAppBar({
     onLogout,
 }: TopAppBarProps) {
     const { lang, setLang, t } = useI18n();
+    const { isSimple } = useUiMode();
     const state = snapshot?.runtime.state ?? 'Idle';
     const progressPhase = snapshot?.runtime.progress?.phase ?? 'idle';
     const enabledGroupCount = (snapshot?.settings.groups || []).filter((g) => g.enabled).length;
@@ -496,16 +498,7 @@ export function TopAppBar({
                                 {t('topbar.chooseGroups')}
                             </Button>
                         ) : isRunning ? (
-                            <>
-                                <Button
-                                    variant="outlined"
-                                    size="small"
-                                    startIcon={<PauseIcon />}
-                                    onClick={onPause}
-                                    sx={{ height: 32, borderRadius: 1.5 }}
-                                >
-                                    {t('topbar.pause')}
-                                </Button>
+                            isSimple ? (
                                 <Button
                                     variant="outlined"
                                     color="error"
@@ -516,7 +509,29 @@ export function TopAppBar({
                                 >
                                     {t('topbar.stop')}
                                 </Button>
-                            </>
+                            ) : (
+                                <>
+                                    <Button
+                                        variant="outlined"
+                                        size="small"
+                                        startIcon={<PauseIcon />}
+                                        onClick={onPause}
+                                        sx={{ height: 32, borderRadius: 1.5 }}
+                                    >
+                                        {t('topbar.pause')}
+                                    </Button>
+                                    <Button
+                                        variant="outlined"
+                                        color="error"
+                                        size="small"
+                                        startIcon={<StopIcon />}
+                                        onClick={() => onStop(false)}
+                                        sx={{ height: 32, borderRadius: 1.5 }}
+                                    >
+                                        {t('topbar.stop')}
+                                    </Button>
+                                </>
+                            )
                         ) : isPaused ? (
                             <>
                                 <Button
@@ -563,16 +578,18 @@ export function TopAppBar({
                             </Button>
                         )}
 
-                        <Tooltip title={t('topbar.moreActions')}>
-                            <IconButton
-                                size="small"
-                                aria-label={t('topbar.moreActions')}
-                                onClick={(e) => setMenuAnchor(e.currentTarget)}
-                                sx={{ borderRadius: 1.5 }}
-                            >
-                                <MoreVertIcon fontSize="small" />
-                            </IconButton>
-                        </Tooltip>
+                        {!isSimple && (
+                            <Tooltip title={t('topbar.moreActions')}>
+                                <IconButton
+                                    size="small"
+                                    aria-label={t('topbar.moreActions')}
+                                    onClick={(e) => setMenuAnchor(e.currentTarget)}
+                                    sx={{ borderRadius: 1.5 }}
+                                >
+                                    <MoreVertIcon fontSize="small" />
+                                </IconButton>
+                            </Tooltip>
+                        )}
                     </Stack>
 
                     <Menu

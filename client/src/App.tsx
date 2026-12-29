@@ -37,6 +37,7 @@ import { BatchesTable } from './components/BatchesTable';
 import { FloatingNoticeDock } from './components/FloatingNoticeDock';
 import { GroupPickerDialog } from './components/GroupPickerDialog';
 import { HelpDialog, type HelpDialogTab } from './components/HelpDialog';
+import { SimpleHomePage } from './components/home/SimpleHomePage';
 import { LoginGate } from './components/LoginGate';
 import { LogsAndRetryPanel } from './components/LogsAndRetryPanel';
 import { SheetsExportDialog } from './components/SheetsExportDialog';
@@ -46,6 +47,7 @@ import type { SettingsTabId } from './components/settings/SettingsPage';
 import { TopAppBar, type BreadcrumbItem } from './components/TopAppBar';
 import { ValidatedFoldersPanel } from './components/ValidatedFoldersPanel';
 import { useWatcherStream } from './hooks/useWatcherStream';
+import { useUiMode } from './context/UiModeContext';
 import { useI18n } from './i18n/I18nContext';
 import { buildAppTheme } from './theme';
 import type { BatchSummary, InspectorStatusFilter, InspectorTarget, Settings } from './types';
@@ -90,6 +92,7 @@ function getInitialSidebarCollapsed(): boolean {
 
 export function App() {
     const { t } = useI18n();
+    const { isSimple } = useUiMode();
     const [mode, setMode] = useState<PaletteMode>(getInitialThemeMode);
     const [activeSection, setActiveSection] = useState<NavSection>(getInitialActiveSection);
     const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(getInitialSidebarCollapsed);
@@ -107,6 +110,13 @@ export function App() {
             // Ignore storage errors
         }
     }, [activeSection]);
+
+    // When switching from Advanced -> Simple while on an Advanced-only route, return to Home cleanly
+    useEffect(() => {
+        if (isSimple && (activeSection === 'batches' || activeSection === 'logs')) {
+            setActiveSection('dashboard');
+        }
+    }, [isSimple, activeSection]);
 
     const [batchDrill, setBatchDrill] = useState<{ group: string; search: string; nonce: number }>({
         group: '',
@@ -476,7 +486,7 @@ export function App() {
     const breadcrumbs = useMemo<BreadcrumbItem[]>(() => {
         const homeCrumb: BreadcrumbItem = {
             id: 'home',
-            label: t('nav.dashboard'),
+            label: isSimple ? t('simple.nav.home') : t('nav.dashboard'),
             icon: <HomeOutlinedIcon sx={{ fontSize: '0.98rem' }} />,
             onClick: activeSection !== 'dashboard' ? () => setActiveSection('dashboard') : undefined,
         };
@@ -486,10 +496,10 @@ export function App() {
 
         const sectionLabels: Record<Exclude<NavSection, 'dashboard'>, string> = {
             batches: t('nav.batches'),
-            inspector: t('nav.inspector'),
-            validated: t('nav.validated'),
+            inspector: isSimple ? t('simple.nav.review') : t('nav.inspector'),
+            validated: isSimple ? t('simple.nav.folders') : t('nav.validated'),
             logs: t('nav.logs'),
-            settings: t('nav.settings'),
+            settings: isSimple ? t('simple.nav.settings') : t('nav.settings'),
         };
 
         const items: BreadcrumbItem[] = [homeCrumb];
@@ -532,25 +542,29 @@ export function App() {
         } else if (activeSection === 'logs') {
             items.push({ id: 'logs', label: sectionLabels.logs });
         } else if (activeSection === 'settings') {
-            const tabLabels: Record<SettingsTabId, string> = {
-                groups: t('settings.tab.groups'),
-                naming: t('settings.tab.naming'),
-                sop: t('settings.tab.sop'),
-                validation: t('settings.tab.validation'),
-                system: t('settings.tab.system'),
-            };
-            items.push({
-                id: 'settings',
-                label: sectionLabels.settings,
-                onClick:
-                    activeSettingsTab !== 'groups'
-                        ? () => handleOpenSettings('groups')
-                        : undefined,
-            });
-            items.push({
-                id: `settings-${activeSettingsTab}`,
-                label: tabLabels[activeSettingsTab] || activeSettingsTab,
-            });
+            if (isSimple) {
+                items.push({ id: 'settings', label: sectionLabels.settings });
+            } else {
+                const tabLabels: Record<SettingsTabId, string> = {
+                    groups: t('settings.tab.groups'),
+                    naming: t('settings.tab.naming'),
+                    sop: t('settings.tab.sop'),
+                    validation: t('settings.tab.validation'),
+                    system: t('settings.tab.system'),
+                };
+                items.push({
+                    id: 'settings',
+                    label: sectionLabels.settings,
+                    onClick:
+                        activeSettingsTab !== 'groups'
+                            ? () => handleOpenSettings('groups')
+                            : undefined,
+                });
+                items.push({
+                    id: `settings-${activeSettingsTab}`,
+                    label: tabLabels[activeSettingsTab] || activeSettingsTab,
+                });
+            }
         }
         return items;
     }, [
@@ -560,6 +574,7 @@ export function App() {
         batchDrill.search,
         handleOpenSettings,
         inspectorBreadcrumb,
+        isSimple,
         t,
         validatedDrill.search,
     ]);
@@ -670,30 +685,50 @@ export function App() {
                                             : undefined
                                     }
                                 >
-                                    {activeSection === 'dashboard' && (
-                                        <Suspense
-                                            fallback={
-                                                <Paper sx={{ p: 6, textAlign: 'center' }}>
-                                                    <CircularProgress size={28} />
-                                                    <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
-                                                        Loading analytics overview…
-                                                    </Typography>
-                                                </Paper>
-                                            }
-                                        >
-                                            <DashboardPage
+                                    {activeSection === 'dashboard' &&
+                                        (isSimple ? (
+                                            <SimpleHomePage
                                                 snapshot={snapshot}
-                                                onOpenGroupPicker={() => setGroupPickerOpen(true)}
+                                                needCheckCount={needsReviewTotal}
+                                                villageFolderCount={
+                                                    validatedFolders.filter((f) => f.status === 'validated').length
+                                                }
                                                 onStartWatcher={handleStart}
-                                                onDrillToBatches={handleDrillToBatches}
-                                                onDrillToInspector={() => setActiveSection('inspector')}
-                                                onDrillToValidated={handleDrillToValidated}
+                                                onStopWatcher={() =>
+                                                    void runAction(() => stopWatcher(false), 'Watcher stopped.')
+                                                }
+                                                onOpenGroupPicker={() => setGroupPickerOpen(true)}
+                                                onGoToReview={() => setActiveSection('inspector')}
+                                                onOpenValidatedFolder={() => handleOpenValidatedFolder()}
                                                 onOpenSheetsExport={() =>
                                                     handleOpenSheetsExport({ batch: null, filteredBatchIds: [] })
                                                 }
+                                                onOpenSettings={() => handleOpenSettings('groups')}
                                             />
-                                        </Suspense>
-                                    )}
+                                        ) : (
+                                            <Suspense
+                                                fallback={
+                                                    <Paper sx={{ p: 6, textAlign: 'center' }}>
+                                                        <CircularProgress size={28} />
+                                                        <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
+                                                            Loading analytics overview…
+                                                        </Typography>
+                                                    </Paper>
+                                                }
+                                            >
+                                                <DashboardPage
+                                                    snapshot={snapshot}
+                                                    onOpenGroupPicker={() => setGroupPickerOpen(true)}
+                                                    onStartWatcher={handleStart}
+                                                    onDrillToBatches={handleDrillToBatches}
+                                                    onDrillToInspector={() => setActiveSection('inspector')}
+                                                    onDrillToValidated={handleDrillToValidated}
+                                                    onOpenSheetsExport={() =>
+                                                        handleOpenSheetsExport({ batch: null, filteredBatchIds: [] })
+                                                    }
+                                                />
+                                            </Suspense>
+                                        ))}
 
                                     {activeSection === 'batches' && (
                                         <BatchesTable

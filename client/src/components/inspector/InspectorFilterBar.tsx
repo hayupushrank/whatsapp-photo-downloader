@@ -37,6 +37,7 @@ import SearchIcon from '@mui/icons-material/Search';
 import TuneOutlinedIcon from '@mui/icons-material/TuneOutlined';
 import ViewSidebarOutlinedIcon from '@mui/icons-material/ViewSidebarOutlined';
 import { SOP_CATEGORY_OPTIONS } from '../../constants/defaults';
+import { useUiMode } from '../../context/UiModeContext';
 import { useI18n } from '../../i18n/I18nContext';
 import type { TranslationKey } from '../../i18n/translations';
 import { MONO_FONT } from '../../theme';
@@ -81,23 +82,26 @@ interface FilterOption {
 const STATUS_OPTIONS: Array<{
     id: InspectorStatusKey;
     dotColor: string;
+    simpleVisible?: boolean;
 }> = [
-    { id: 'pending', dotColor: 'text.disabled' },
-    { id: 'needs_review', dotColor: 'warning.main' },
-    { id: 'rejected', dotColor: 'error.main' },
-    { id: 'validated', dotColor: 'success.main' },
-    { id: 'doc_warnings', dotColor: 'warning.dark' },
-    { id: 'unreviewed', dotColor: 'info.main' },
+    { id: 'pending', dotColor: 'text.disabled', simpleVisible: true },
+    { id: 'needs_review', dotColor: 'warning.main', simpleVisible: true },
+    { id: 'rejected', dotColor: 'error.main', simpleVisible: true },
+    { id: 'validated', dotColor: 'success.main', simpleVisible: true },
+    { id: 'doc_warnings', dotColor: 'warning.dark', simpleVisible: false },
+    { id: 'unreviewed', dotColor: 'info.main', simpleVisible: false },
 ];
 
 function StatusChecklistPill({
     selectedStatuses,
     counts,
     onChange,
+    simpleMode = false,
 }: {
     selectedStatuses: InspectorStatusKey[];
     counts: InspectorPhotosCounts;
     onChange: (next: InspectorStatusKey[]) => void;
+    simpleMode?: boolean;
 }) {
     const { t } = useI18n();
     const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
@@ -285,7 +289,7 @@ function StatusChecklistPill({
 
                 <Divider sx={{ my: 0.4 }} />
 
-                {STATUS_OPTIONS.map((item) => {
+                {STATUS_OPTIONS.filter((item) => !simpleMode || item.simpleVisible).map((item) => {
                     const checked = selectedStatuses.includes(item.id);
                     const count = counts[item.id] ?? 0;
                     return (
@@ -646,6 +650,7 @@ export function InspectorFilterBar({
     onClearSelection,
 }: InspectorFilterBarProps) {
     const { t, sopLabel } = useI18n();
+    const { isSimple } = useUiMode();
     const [toolsAnchor, setToolsAnchor] = useState<HTMLElement | null>(null);
 
     const groupOptions = useMemo<FilterOption[]>(
@@ -759,6 +764,7 @@ export function InspectorFilterBar({
                         selectedStatuses={selectedStatuses}
                         counts={counts}
                         onChange={onStatusesChange}
+                        simpleMode={isSimple}
                     />
 
                     <FilterMenuPill
@@ -896,48 +902,52 @@ export function InspectorFilterBar({
                         transformOrigin={{ vertical: 'top', horizontal: 'right' }}
                         slotProps={{ paper: { sx: { mt: 0.5, minWidth: 250, borderRadius: 2, boxShadow: 6 } } }}
                     >
-                        <MenuItem
-                            disabled={bulkBusy || reclassifyTargetCount === 0}
-                            onClick={() => {
-                                setToolsAnchor(null);
-                                onBulkAction('reclassify', { reclassifyPending: checkedCount === 0 });
-                            }}
-                            sx={{ py: 0.8 }}
-                        >
-                            <ListItemIcon>
-                                {bulkBusy ? (
-                                    <CircularProgress size={16} />
-                                ) : (
-                                    <AutoFixHighOutlinedIcon fontSize="small" color="primary" />
-                                )}
-                            </ListItemIcon>
-                            <ListItemText
-                                primary={
-                                    bulkBusy
-                                        ? t('inspector.action.reclassifying')
-                                        : t('inspector.action.reclassifySop')
-                                }
-                                secondary={t('inspector.reclassifyHint', { count: reclassifyTargetCount })}
-                                primaryTypographyProps={{ fontSize: '0.81rem', fontWeight: 600 }}
-                                secondaryTypographyProps={{ fontSize: '0.7rem' }}
-                            />
-                        </MenuItem>
+                        {!isSimple && (
+                            <>
+                                <MenuItem
+                                    disabled={bulkBusy || reclassifyTargetCount === 0}
+                                    onClick={() => {
+                                        setToolsAnchor(null);
+                                        onBulkAction('reclassify', { reclassifyPending: checkedCount === 0 });
+                                    }}
+                                    sx={{ py: 0.8 }}
+                                >
+                                    <ListItemIcon>
+                                        {bulkBusy ? (
+                                            <CircularProgress size={16} />
+                                        ) : (
+                                            <AutoFixHighOutlinedIcon fontSize="small" color="primary" />
+                                        )}
+                                    </ListItemIcon>
+                                    <ListItemText
+                                        primary={
+                                            bulkBusy
+                                                ? t('inspector.action.reclassifying')
+                                                : t('inspector.action.reclassifySop')
+                                        }
+                                        secondary={t('inspector.reclassifyHint', { count: reclassifyTargetCount })}
+                                        primaryTypographyProps={{ fontSize: '0.81rem', fontWeight: 600 }}
+                                        secondaryTypographyProps={{ fontSize: '0.7rem' }}
+                                    />
+                                </MenuItem>
 
-                        <MenuItem
-                            onClick={() => {
-                                setToolsAnchor(null);
-                                onOpenTester();
-                            }}
-                            sx={{ py: 0.8 }}
-                        >
-                            <ListItemIcon>
-                                <ScienceOutlinedIcon fontSize="small" color="primary" />
-                            </ListItemIcon>
-                            <ListItemText
-                                primary={t('inspector.testLocal')}
-                                primaryTypographyProps={{ fontSize: '0.81rem', fontWeight: 600 }}
-                            />
-                        </MenuItem>
+                                <MenuItem
+                                    onClick={() => {
+                                        setToolsAnchor(null);
+                                        onOpenTester();
+                                    }}
+                                    sx={{ py: 0.8 }}
+                                >
+                                    <ListItemIcon>
+                                        <ScienceOutlinedIcon fontSize="small" color="primary" />
+                                    </ListItemIcon>
+                                    <ListItemText
+                                        primary={t('inspector.testLocal')}
+                                        primaryTypographyProps={{ fontSize: '0.81rem', fontWeight: 600 }}
+                                    />
+                                </MenuItem>
+                            </>
+                        )}
 
                         <MenuItem
                             onClick={() => {
