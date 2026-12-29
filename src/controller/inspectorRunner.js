@@ -235,6 +235,7 @@ async function applyPhotoInspectionDecision(
         reviewNote = undefined,
         docAuditOverride = undefined,
         trainModel = true,
+        skipKdmpSync = false,
         fetchImpl = globalThis.fetch,
     }
 ) {
@@ -555,22 +556,27 @@ async function applyPhotoInspectionDecision(
     const updatedPhoto = getFreshInspectorPhoto(controller.storage, batchId, filename);
 
     // Keep the KDMP List datatable immediately in sync on every Inspector Approve/Reject/Flag decision
-    try {
-        syncSingleInspectorDecisionToKdmp(controller.storage.db, {
-            batch,
-            photo: updatedPhoto || photo,
-            action: cleanAction,
-            validatedFolder: finalValidatedFolder || '',
-            validatedFilePath: updatedPhoto?.validatedFilePath || finalFilePath,
-            district: updatedPhoto?.district || (district !== undefined ? String(district || '').trim() : photo.district || ''),
-            village: updatedPhoto?.village || (village !== undefined ? String(village || '').trim() : photo.village || ''),
-            reviewNote: noteToSave,
-            now,
-        });
-    } catch (syncErr) {
-        controller.emitLog('warn', `KDMP table auto-sync skipped for ${filename}: ${syncErr.message}`, null, {
-            module: 'storage',
-        });
+    if (!skipKdmpSync) {
+        try {
+            const kdmpRes = syncSingleInspectorDecisionToKdmp(controller.storage.db, {
+                batch,
+                photo: updatedPhoto || photo,
+                action: cleanAction,
+                validatedFolder: finalValidatedFolder || '',
+                validatedFilePath: updatedPhoto?.validatedFilePath || finalFilePath,
+                district: updatedPhoto?.district || (district !== undefined ? String(district || '').trim() : photo.district || ''),
+                village: updatedPhoto?.village || (village !== undefined ? String(village || '').trim() : photo.village || ''),
+                reviewNote: noteToSave,
+                now,
+            });
+            if (kdmpRes && typeof controller.notifyKdmpUpdated === 'function') {
+                controller.notifyKdmpUpdated({ source: 'inspector', nikKdmp: kdmpRes.nikKdmp });
+            }
+        } catch (syncErr) {
+            controller.emitLog('warn', `KDMP table auto-sync skipped for ${filename}: ${syncErr.message}`, null, {
+                module: 'storage',
+            });
+        }
     }
 
     const catSpec = finalSopCategory ? getSopCategoryById(finalSopCategory) : null;

@@ -1,8 +1,10 @@
+import { useState } from 'react';
 import {
     alpha,
     Box,
     Button,
     Chip,
+    CircularProgress,
     LinearProgress,
     Paper,
     Stack,
@@ -15,9 +17,11 @@ import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined';
 import GroupsOutlinedIcon from '@mui/icons-material/GroupsOutlined';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
-import StopIcon from '@mui/icons-material/Stop';
+import PreviewOutlinedIcon from '@mui/icons-material/PreviewOutlined';
+import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
 import TableViewOutlinedIcon from '@mui/icons-material/TableViewOutlined';
 import TuneOutlinedIcon from '@mui/icons-material/TuneOutlined';
+import { finishScanNow } from '../../api';
 import { useI18n } from '../../i18n/I18nContext';
 import type { WatcherSnapshot } from '../../types';
 import { deriveWatcherProgressDisplay } from '../../utils/statusBadges';
@@ -29,12 +33,13 @@ interface SimpleHomePageProps {
     needCheckCount: number;
     villageFolderCount: number;
     onStartWatcher: () => void;
-    onStopWatcher: () => void;
     onOpenGroupPicker: () => void;
+    onOpenCaptionDownload?: () => void;
     onGoToReview: () => void;
     onOpenValidatedFolder: () => void;
     onOpenSheetsExport: () => void;
     onOpenSettings: () => void;
+    onNotify?: (message: string, severity?: 'success' | 'error' | 'info') => void;
 }
 
 export function SimpleHomePage({
@@ -42,15 +47,20 @@ export function SimpleHomePage({
     needCheckCount,
     villageFolderCount,
     onStartWatcher,
-    onStopWatcher,
     onOpenGroupPicker,
+    onOpenCaptionDownload,
     onGoToReview,
     onOpenValidatedFolder,
     onOpenSheetsExport,
     onOpenSettings,
+    onNotify,
 }: SimpleHomePageProps) {
-    const { t } = useI18n();
+    const { t, lang } = useI18n();
+    const [finishingScan, setFinishingScan] = useState(false);
     const state = snapshot?.runtime.state ?? 'Idle';
+    const progressPhase = snapshot?.runtime.progress?.phase ?? 'idle';
+    const matchedCount = snapshot?.runtime.progress?.matchedCount ?? 0;
+    const isScanning = progressPhase === 'scanning';
     const qrDataUrl = snapshot?.runtime.qrDataUrl || null;
     const progressDisplay = deriveWatcherProgressDisplay(snapshot);
 
@@ -69,9 +79,22 @@ export function SimpleHomePage({
         state === 'Running' ||
         state === 'Starting' ||
         state === 'Waiting for QR' ||
-        state === 'Selecting Groups';
+        state === 'Selecting Groups' ||
+        state === 'Confirming Download';
 
-    const recommendedStep = !hasGroups || totalSaved === 0 ? 1 : needCheckCount > 0 ? 2 : 3;
+    const recommendedStep = isRunning || !hasGroups || totalSaved === 0 ? 1 : needCheckCount > 0 ? 2 : 3;
+
+    const handleFinishScanEarly = async () => {
+        setFinishingScan(true);
+        try {
+            const res = await finishScanNow();
+            onNotify?.(res.message, 'info');
+        } catch (err: unknown) {
+            onNotify?.(err instanceof Error ? err.message : 'Failed to stop scan early.', 'error');
+        } finally {
+            setFinishingScan(false);
+        }
+    };
 
     const headlineStatus = isRunning
         ? t('simple.home.running')
@@ -82,7 +105,8 @@ export function SimpleHomePage({
             : t('simple.home.ready');
 
     return (
-        <Box sx={{ maxWidth: 920, mx: 'auto', py: { xs: 1, md: 2.5 } }}>
+        <Box sx={{ width: '100%', display: 'flex', justifyContent: 'center' }}>
+        <Box sx={{ width: '100%', maxWidth: 920, py: { xs: 1, md: 2.5 } }}>
             <Stack spacing={3}>
                 {/* Calm Hero Greeting */}
                 <Box sx={{ textAlign: 'center', px: 1 }}>
@@ -104,8 +128,8 @@ export function SimpleHomePage({
                         sx={{ p: 2, borderRadius: 2.5, bgcolor: 'background.paper' }}
                     >
                         <Stack spacing={1}>
-                            <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
-                                <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>
+                            <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between" flexWrap="wrap" useFlexGap>
+                                <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0, flex: 1 }}>
                                     <Box
                                         sx={{
                                             width: 9,
@@ -123,12 +147,41 @@ export function SimpleHomePage({
                                     <Typography variant="body2" fontWeight={600} noWrap>
                                         {progressDisplay.label}
                                     </Typography>
+                                    {isScanning && matchedCount > 0 && (
+                                        <Chip
+                                            size="small"
+                                            color="primary"
+                                            label={lang === 'id' ? `${matchedCount} cocok` : `${matchedCount} matched`}
+                                            sx={{ height: 20, fontSize: '0.68rem', fontWeight: 700, flexShrink: 0 }}
+                                        />
+                                    )}
                                 </Stack>
-                                {progressDisplay.showBar && !progressDisplay.indeterminate && (
-                                    <Typography variant="caption" fontWeight={700} color="primary.main">
-                                        {Math.round(progressDisplay.percent)}%
-                                    </Typography>
-                                )}
+                                <Stack direction="row" spacing={1} alignItems="center" flexShrink={0}>
+                                    {isScanning && (
+                                        <Button
+                                            size="small"
+                                            variant="outlined"
+                                            color="warning"
+                                            disabled={finishingScan}
+                                            startIcon={
+                                                finishingScan ? (
+                                                    <CircularProgress size={12} color="inherit" />
+                                                ) : (
+                                                    <PreviewOutlinedIcon fontSize="small" />
+                                                )
+                                            }
+                                            onClick={() => void handleFinishScanEarly()}
+                                            sx={{ borderRadius: 1.5, py: 0.25, px: 1.15, fontSize: '0.72rem', fontWeight: 700, whiteSpace: 'nowrap' }}
+                                        >
+                                            {lang === 'id' ? 'Hentikan & Tinjau' : 'Stop & Review Found'}
+                                        </Button>
+                                    )}
+                                    {progressDisplay.showBar && !progressDisplay.indeterminate && (
+                                        <Typography variant="caption" fontWeight={700} color="primary.main">
+                                            {Math.round(progressDisplay.percent)}%
+                                        </Typography>
+                                    )}
+                                </Stack>
                             </Stack>
                             {progressDisplay.showBar && (
                                 <LinearProgress
@@ -205,18 +258,7 @@ export function SimpleHomePage({
                                 >
                                     {t('simple.home.step1.pickGroups')}
                                 </Button>
-                                {isRunning ? (
-                                    <Button
-                                        variant="contained"
-                                        color="error"
-                                        size="medium"
-                                        startIcon={<StopIcon />}
-                                        onClick={onStopWatcher}
-                                        sx={{ borderRadius: 2, minWidth: 120 }}
-                                    >
-                                        {t('simple.home.step1.stop')}
-                                    </Button>
-                                ) : (
+                                {!isRunning && (
                                     <Button
                                         variant="contained"
                                         size="medium"
@@ -225,6 +267,17 @@ export function SimpleHomePage({
                                         sx={{ borderRadius: 2, minWidth: 155 }}
                                     >
                                         {t('simple.home.step1.start')}
+                                    </Button>
+                                )}
+                                {onOpenCaptionDownload && !isRunning && (
+                                    <Button
+                                        variant="text"
+                                        size="small"
+                                        startIcon={<SearchOutlinedIcon fontSize="small" />}
+                                        onClick={onOpenCaptionDownload}
+                                        sx={{ borderRadius: 2, whiteSpace: 'nowrap' }}
+                                    >
+                                        {lang === 'id' ? 'Unduh per Caption' : 'By Caption'}
                                     </Button>
                                 )}
                             </Stack>
@@ -416,6 +469,7 @@ export function SimpleHomePage({
                     </Button>
                 </Stack>
             </Stack>
+        </Box>
         </Box>
     );
 }

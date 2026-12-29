@@ -93,6 +93,51 @@ function createWatcherRouter(controller) {
         })
     );
 
+    // One-off on-demand Download by Caption (does not alter saved settings or live monitoring)
+    router.post(
+        '/api/watcher/download-by-caption',
+        asyncHandler(async (req, res) => {
+            try {
+                const result = await controller.startDownloadByCaption(req.body || {});
+                res.json({ ok: true, ...result });
+            } catch (err) {
+                throw err instanceof AppError ? err : new ValidationError(err.message);
+            }
+        })
+    );
+
+    // Confirm selected items after a group scan pauses in 'Confirming Download'
+    router.post(
+        '/api/watcher/confirm-download',
+        asyncHandler(async (req, res) => {
+            try {
+                const selectedKeys = Array.isArray(req.body?.selectedKeys) ? req.body.selectedKeys : [];
+                const result = controller.confirmScanDownload(selectedKeys);
+                res.json(result);
+            } catch (err) {
+                throw err instanceof AppError ? err : new ValidationError(err.message);
+            }
+        })
+    );
+
+    // Skip / cancel downloading scanned items held in 'Confirming Download'
+    router.post(
+        '/api/watcher/cancel-download',
+        asyncHandler(async (_req, res) => {
+            const result = controller.cancelScanDownload();
+            res.json(result);
+        })
+    );
+
+    // Stop an active group scan early and open the preview dialog with photos found so far
+    router.post(
+        '/api/watcher/finish-scan',
+        asyncHandler(async (_req, res) => {
+            const result = controller.finishScanAndReview();
+            res.json(result);
+        })
+    );
+
     // Retry failed queue items
     router.post(
         '/api/retry',

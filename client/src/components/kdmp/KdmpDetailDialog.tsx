@@ -3,12 +3,14 @@ import {
     Alert,
     Box,
     Button,
+    Checkbox,
     Chip,
     CircularProgress,
     Dialog,
     DialogContent,
     DialogTitle,
     Divider,
+    FormControlLabel,
     Grid,
     IconButton,
     Paper,
@@ -19,6 +21,7 @@ import {
     Tooltip,
     Typography,
 } from '@mui/material';
+import CheckIcon from '@mui/icons-material/Check';
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
@@ -31,6 +34,7 @@ import PendingActionsOutlinedIcon from '@mui/icons-material/PendingActionsOutlin
 import RefreshIcon from '@mui/icons-material/Refresh';
 import SaveIcon from '@mui/icons-material/Save';
 import {
+    decideKdmpPhotos,
     fetchKdmpDetail,
     regenerateKdmpCollage,
     validateKdmp,
@@ -79,6 +83,8 @@ export function KdmpDetailDialog({
     const [draftStatus, setDraftStatus] = useState<KdmpStatus>('Done');
     const [draftReason, setDraftReason] = useState('');
     const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
+    const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+    const [decidingPhotos, setDecidingPhotos] = useState(false);
 
     const loadDetail = useCallback(async (targetNik: string) => {
         setLoading(true);
@@ -101,6 +107,7 @@ export function KdmpDetailDialog({
         if (nikKdmp) {
             setViewTab(0);
             setLightboxIdx(null);
+            setSelectedIds(new Set());
             void loadDetail(nikKdmp);
         }
     }, [nikKdmp, loadDetail]);
@@ -169,6 +176,58 @@ export function KdmpDetailDialog({
         }
     };
 
+    const handleToggleSelect = (photoId: number) => {
+        setSelectedIds((prev) => {
+            const next = new Set(prev);
+            if (next.has(photoId)) next.delete(photoId);
+            else next.add(photoId);
+            return next;
+        });
+    };
+
+    const handleToggleSelectAll = () => {
+        if (selectedIds.size === photos.length && photos.length > 0) {
+            setSelectedIds(new Set());
+        } else {
+            setSelectedIds(new Set(photos.map((p) => p.id)));
+        }
+    };
+
+    const handleDecidePhotos = async (photoIds: number[], action: 'approve' | 'reject') => {
+        if (!site || photoIds.length === 0 || decidingPhotos) return;
+        setDecidingPhotos(true);
+        setError(null);
+        try {
+            const res = await decideKdmpPhotos(site.nikKdmp, {
+                photoIds,
+                action,
+                reviewNote: draftReason.trim(),
+            });
+            setSite(res.site);
+            setPhotos(res.photos);
+            setLogs(res.validationLogs);
+            setDraftStatus(res.site.status === 'Waiting' ? 'Done' : res.site.status);
+            setSelectedIds((prev) => {
+                const next = new Set(prev);
+                for (const id of photoIds) next.delete(id);
+                return next;
+            });
+            onNotify(
+                res.failedCount > 0 ? `${res.message} (${res.failedCount} failed)` : res.message,
+                res.failedCount > 0 ? 'info' : 'success'
+            );
+            onSaved();
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : 'Failed to update photos.';
+            setError(msg);
+            onNotify(msg, 'error');
+        } finally {
+            setDecidingPhotos(false);
+        }
+    };
+
+    const approvedPhotoCount = photos.filter((p) => p.validationStatus === 'validated').length;
+    const rejectedPhotoCount = photos.filter((p) => p.validationStatus === 'rejected').length;
     const activeLightboxPhoto = lightboxIdx !== null ? photos[lightboxIdx] || null : null;
 
     return (
@@ -286,55 +345,272 @@ export function KdmpDetailDialog({
                                                 </Typography>
                                             </Box>
                                         ) : (
-                                            <Grid container spacing={1.25}>
-                                                {photos.map((p, idx) => (
-                                                    <Grid key={p.id} size={{ xs: 6, sm: 4, lg: 3 }}>
-                                                        <Paper
-                                                            variant="outlined"
-                                                            onClick={() => setLightboxIdx(idx)}
-                                                            sx={{
-                                                                overflow: 'hidden',
-                                                                borderRadius: 1.5,
-                                                                cursor: 'pointer',
-                                                                transition: 'transform 120ms, box-shadow 120ms',
-                                                                '&:hover': { transform: 'translateY(-1px)', boxShadow: 3 },
-                                                            }}
-                                                        >
-                                                            <Box sx={{ position: 'relative', aspectRatio: '4 / 3', bgcolor: '#0b1017' }}>
-                                                                <Box
-                                                                    component="img"
-                                                                    src={p.imageUrl}
-                                                                    alt={p.filename}
-                                                                    loading="lazy"
-                                                                    sx={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-                                                                />
+                                            <Stack spacing={1.25}>
+                                                {/* Sticky Batch Selection & Approve/Reject Bar */}
+                                                <Paper
+                                                    variant="outlined"
+                                                    sx={{
+                                                        px: 1.25,
+                                                        py: 0.6,
+                                                        borderRadius: 1.75,
+                                                        position: 'sticky',
+                                                        top: 0,
+                                                        zIndex: 5,
+                                                        bgcolor: 'background.paper',
+                                                    }}
+                                                >
+                                                    <Stack
+                                                        direction="row"
+                                                        spacing={1}
+                                                        alignItems="center"
+                                                        justifyContent="space-between"
+                                                        flexWrap="wrap"
+                                                        useFlexGap
+                                                    >
+                                                        <Stack direction="row" spacing={1} alignItems="center">
+                                                            <FormControlLabel
+                                                                control={
+                                                                    <Checkbox
+                                                                        size="small"
+                                                                        checked={photos.length > 0 && selectedIds.size === photos.length}
+                                                                        indeterminate={selectedIds.size > 0 && selectedIds.size < photos.length}
+                                                                        onChange={handleToggleSelectAll}
+                                                                        sx={{ p: 0.35 }}
+                                                                    />
+                                                                }
+                                                                label={
+                                                                    <Typography variant="caption" fontWeight={700}>
+                                                                        {selectedIds.size > 0
+                                                                            ? isId
+                                                                                ? `${selectedIds.size} dipilih`
+                                                                                : `${selectedIds.size} selected`
+                                                                            : isId
+                                                                              ? 'Pilih semua'
+                                                                              : 'Select all'}
+                                                                    </Typography>
+                                                                }
+                                                                sx={{ m: 0, mr: 0.5 }}
+                                                            />
+                                                            <Chip
+                                                                size="small"
+                                                                color="success"
+                                                                variant="outlined"
+                                                                label={`${approvedPhotoCount} ✓`}
+                                                                sx={{ height: 20, fontSize: '0.66rem', fontWeight: 700 }}
+                                                            />
+                                                            {rejectedPhotoCount > 0 && (
                                                                 <Chip
                                                                     size="small"
-                                                                    label={`${String(idx + 1).padStart(2, '0')} · ${p.source === 'drive' ? 'Drive' : 'WA'}`}
-                                                                    sx={{
-                                                                        position: 'absolute',
-                                                                        top: 6,
-                                                                        left: 6,
-                                                                        height: 19,
-                                                                        fontSize: '0.62rem',
-                                                                        fontWeight: 700,
-                                                                        bgcolor: 'rgba(15,23,42,0.78)',
-                                                                        color: '#f8fafc',
-                                                                    }}
+                                                                    color="error"
+                                                                    variant="outlined"
+                                                                    label={`${rejectedPhotoCount} ✕`}
+                                                                    sx={{ height: 20, fontSize: '0.66rem', fontWeight: 700 }}
                                                                 />
-                                                            </Box>
-                                                            <Typography
-                                                                variant="caption"
-                                                                noWrap
-                                                                sx={{ display: 'block', px: 0.85, py: 0.45, fontFamily: MONO_FONT, fontSize: '0.65rem' }}
-                                                                title={p.filename}
-                                                            >
-                                                                {p.filename}
-                                                            </Typography>
-                                                        </Paper>
-                                                    </Grid>
-                                                ))}
-                                            </Grid>
+                                                            )}
+                                                        </Stack>
+                                                        {selectedIds.size > 0 && (
+                                                            <Stack direction="row" spacing={0.75} alignItems="center">
+                                                                <Button
+                                                                    size="small"
+                                                                    variant="contained"
+                                                                    color="success"
+                                                                    disabled={decidingPhotos}
+                                                                    startIcon={
+                                                                        decidingPhotos ? (
+                                                                            <CircularProgress size={12} color="inherit" />
+                                                                        ) : (
+                                                                            <CheckIcon fontSize="small" />
+                                                                        )
+                                                                    }
+                                                                    onClick={() =>
+                                                                        void handleDecidePhotos(Array.from(selectedIds), 'approve')
+                                                                    }
+                                                                    sx={{ py: 0.3, px: 1.25, fontSize: '0.72rem', fontWeight: 700, whiteSpace: 'nowrap' }}
+                                                                >
+                                                                    {isId
+                                                                        ? `Setujui (${selectedIds.size})`
+                                                                        : `Approve (${selectedIds.size})`}
+                                                                </Button>
+                                                                <Button
+                                                                    size="small"
+                                                                    variant="contained"
+                                                                    color="error"
+                                                                    disabled={decidingPhotos}
+                                                                    startIcon={<CloseIcon fontSize="small" />}
+                                                                    onClick={() =>
+                                                                        void handleDecidePhotos(Array.from(selectedIds), 'reject')
+                                                                    }
+                                                                    sx={{ py: 0.3, px: 1.25, fontSize: '0.72rem', fontWeight: 700, whiteSpace: 'nowrap' }}
+                                                                >
+                                                                    {isId
+                                                                        ? `Tolak (${selectedIds.size})`
+                                                                        : `Reject (${selectedIds.size})`}
+                                                                </Button>
+                                                            </Stack>
+                                                        )}
+                                                    </Stack>
+                                                </Paper>
+
+                                                <Grid container spacing={1.25}>
+                                                    {photos.map((p, idx) => {
+                                                        const isSelected = selectedIds.has(p.id);
+                                                        const isApproved = p.validationStatus === 'validated';
+                                                        const isRejected = p.validationStatus === 'rejected';
+                                                        const isFlagged = p.validationStatus === 'needs_review';
+                                                        return (
+                                                            <Grid key={p.id} size={{ xs: 6, sm: 4, lg: 3 }}>
+                                                                <Paper
+                                                                    variant="outlined"
+                                                                    sx={{
+                                                                        overflow: 'hidden',
+                                                                        borderRadius: 1.5,
+                                                                        borderColor: isSelected
+                                                                            ? 'primary.main'
+                                                                            : isRejected
+                                                                              ? 'error.main'
+                                                                              : isApproved
+                                                                                ? 'success.main'
+                                                                                : 'divider',
+                                                                        borderWidth: isSelected ? 2 : 1,
+                                                                        opacity: isRejected ? 0.62 : 1,
+                                                                        transition: 'transform 120ms, box-shadow 120ms, opacity 120ms',
+                                                                        '&:hover': { transform: 'translateY(-1px)', boxShadow: 3 },
+                                                                    }}
+                                                                >
+                                                                    <Box
+                                                                        onClick={() => setLightboxIdx(idx)}
+                                                                        sx={{ position: 'relative', aspectRatio: '4 / 3', bgcolor: '#0b1017', cursor: 'pointer' }}
+                                                                    >
+                                                                        <Box
+                                                                            component="img"
+                                                                            src={p.imageUrl}
+                                                                            alt={p.filename}
+                                                                            loading="lazy"
+                                                                            sx={{
+                                                                                width: '100%',
+                                                                                height: '100%',
+                                                                                objectFit: 'cover',
+                                                                                display: 'block',
+                                                                                filter: isRejected ? 'grayscale(0.75)' : 'none',
+                                                                            }}
+                                                                        />
+                                                                        <Stack
+                                                                            direction="row"
+                                                                            spacing={0.4}
+                                                                            alignItems="center"
+                                                                            sx={{ position: 'absolute', top: 5, left: 5 }}
+                                                                        >
+                                                                            <Checkbox
+                                                                                size="small"
+                                                                                checked={isSelected}
+                                                                                onClick={(e) => {
+                                                                                    e.stopPropagation();
+                                                                                    handleToggleSelect(p.id);
+                                                                                }}
+                                                                                sx={{
+                                                                                    p: 0.15,
+                                                                                    bgcolor: 'rgba(15,23,42,0.72)',
+                                                                                    color: '#f8fafc',
+                                                                                    borderRadius: 0.75,
+                                                                                    '&.Mui-checked': { color: '#60a5fa' },
+                                                                                }}
+                                                                            />
+                                                                            <Chip
+                                                                                size="small"
+                                                                                label={`${String(idx + 1).padStart(2, '0')} · ${p.source === 'drive' ? 'Drive' : 'WA'}`}
+                                                                                sx={{
+                                                                                    height: 19,
+                                                                                    fontSize: '0.62rem',
+                                                                                    fontWeight: 700,
+                                                                                    bgcolor: 'rgba(15,23,42,0.78)',
+                                                                                    color: '#f8fafc',
+                                                                                }}
+                                                                            />
+                                                                        </Stack>
+                                                                        {(isApproved || isRejected || isFlagged) && (
+                                                                            <Chip
+                                                                                size="small"
+                                                                                color={isApproved ? 'success' : isRejected ? 'error' : 'warning'}
+                                                                                label={
+                                                                                    isApproved
+                                                                                        ? isId
+                                                                                            ? 'Disetujui'
+                                                                                            : 'Approved'
+                                                                                        : isRejected
+                                                                                          ? isId
+                                                                                              ? 'Ditolak'
+                                                                                              : 'Rejected'
+                                                                                          : isId
+                                                                                            ? 'Tinjau'
+                                                                                            : 'Review'
+                                                                                }
+                                                                                sx={{
+                                                                                    position: 'absolute',
+                                                                                    top: 5,
+                                                                                    right: 5,
+                                                                                    height: 19,
+                                                                                    fontSize: '0.6rem',
+                                                                                    fontWeight: 700,
+                                                                                }}
+                                                                            />
+                                                                        )}
+                                                                    </Box>
+                                                                    <Stack
+                                                                        direction="row"
+                                                                        alignItems="center"
+                                                                        justifyContent="space-between"
+                                                                        spacing={0.5}
+                                                                        sx={{ px: 0.75, py: 0.35 }}
+                                                                    >
+                                                                        <Typography
+                                                                            variant="caption"
+                                                                            noWrap
+                                                                            sx={{ fontFamily: MONO_FONT, fontSize: '0.64rem', minWidth: 0, flex: 1 }}
+                                                                            title={p.filename}
+                                                                        >
+                                                                            {p.filename}
+                                                                        </Typography>
+                                                                        <Stack direction="row" spacing={0.25} flexShrink={0}>
+                                                                            <Tooltip title={isId ? 'Setujui foto' : 'Approve photo'} arrow>
+                                                                                <span>
+                                                                                    <IconButton
+                                                                                        size="small"
+                                                                                        color={isApproved ? 'success' : 'default'}
+                                                                                        disabled={decidingPhotos}
+                                                                                        onClick={(e) => {
+                                                                                            e.stopPropagation();
+                                                                                            void handleDecidePhotos([p.id], 'approve');
+                                                                                        }}
+                                                                                        sx={{ p: 0.3 }}
+                                                                                    >
+                                                                                        <CheckIcon sx={{ fontSize: '0.95rem' }} />
+                                                                                    </IconButton>
+                                                                                </span>
+                                                                            </Tooltip>
+                                                                            <Tooltip title={isId ? 'Tolak foto' : 'Reject photo'} arrow>
+                                                                                <span>
+                                                                                    <IconButton
+                                                                                        size="small"
+                                                                                        color={isRejected ? 'error' : 'default'}
+                                                                                        disabled={decidingPhotos}
+                                                                                        onClick={(e) => {
+                                                                                            e.stopPropagation();
+                                                                                            void handleDecidePhotos([p.id], 'reject');
+                                                                                        }}
+                                                                                        sx={{ p: 0.3 }}
+                                                                                    >
+                                                                                        <CloseIcon sx={{ fontSize: '0.95rem' }} />
+                                                                                    </IconButton>
+                                                                                </span>
+                                                                            </Tooltip>
+                                                                        </Stack>
+                                                                    </Stack>
+                                                                </Paper>
+                                                            </Grid>
+                                                        );
+                                                    })}
+                                                </Grid>
+                                            </Stack>
                                         )
                                     ) : site?.hasCollage && site.collageUrl ? (
                                         <Stack spacing={1.25} alignItems="center">
@@ -525,15 +801,51 @@ export function KdmpDetailDialog({
                 fullWidth
                 PaperProps={{ sx: { bgcolor: '#0b1017', color: '#f8fafc' } }}
             >
-                <DialogTitle sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', py: 1 }}>
-                    <Typography variant="caption" sx={{ fontFamily: MONO_FONT }}>
-                        {activeLightboxPhoto
-                            ? `${(lightboxIdx ?? 0) + 1} / ${photos.length} · ${activeLightboxPhoto.filename}`
-                            : ''}
-                    </Typography>
-                    <IconButton size="small" onClick={() => setLightboxIdx(null)} sx={{ color: '#e2e8f0' }}>
-                        <CloseIcon fontSize="small" />
-                    </IconButton>
+                <DialogTitle sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', py: 1, gap: 1 }}>
+                    <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>
+                        <Typography variant="caption" sx={{ fontFamily: MONO_FONT }} noWrap>
+                            {activeLightboxPhoto
+                                ? `${(lightboxIdx ?? 0) + 1} / ${photos.length} · ${activeLightboxPhoto.filename}`
+                                : ''}
+                        </Typography>
+                        {activeLightboxPhoto?.validationStatus === 'validated' && (
+                            <Chip size="small" color="success" label={isId ? 'Disetujui' : 'Approved'} sx={{ height: 20, fontSize: '0.64rem', fontWeight: 700 }} />
+                        )}
+                        {activeLightboxPhoto?.validationStatus === 'rejected' && (
+                            <Chip size="small" color="error" label={isId ? 'Ditolak' : 'Rejected'} sx={{ height: 20, fontSize: '0.64rem', fontWeight: 700 }} />
+                        )}
+                    </Stack>
+                    <Stack direction="row" spacing={0.75} alignItems="center" flexShrink={0}>
+                        {activeLightboxPhoto && (
+                            <>
+                                <Button
+                                    size="small"
+                                    variant="contained"
+                                    color="success"
+                                    disabled={decidingPhotos}
+                                    startIcon={<CheckIcon fontSize="small" />}
+                                    onClick={() => void handleDecidePhotos([activeLightboxPhoto.id], 'approve')}
+                                    sx={{ py: 0.25, px: 1.25, fontSize: '0.72rem', fontWeight: 700, whiteSpace: 'nowrap' }}
+                                >
+                                    {isId ? 'Setujui' : 'Approve'}
+                                </Button>
+                                <Button
+                                    size="small"
+                                    variant="contained"
+                                    color="error"
+                                    disabled={decidingPhotos}
+                                    startIcon={<CloseIcon fontSize="small" />}
+                                    onClick={() => void handleDecidePhotos([activeLightboxPhoto.id], 'reject')}
+                                    sx={{ py: 0.25, px: 1.25, fontSize: '0.72rem', fontWeight: 700, whiteSpace: 'nowrap' }}
+                                >
+                                    {isId ? 'Tolak' : 'Reject'}
+                                </Button>
+                            </>
+                        )}
+                        <IconButton size="small" onClick={() => setLightboxIdx(null)} sx={{ color: '#e2e8f0' }}>
+                            <CloseIcon fontSize="small" />
+                        </IconButton>
+                    </Stack>
                 </DialogTitle>
                 <DialogContent sx={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '70vh', p: 2 }}>
                     {activeLightboxPhoto && (

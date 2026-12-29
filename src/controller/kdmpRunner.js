@@ -25,6 +25,10 @@ const { escapeCsvCell } = require('../utils/csv');
 const { buildKdmpXlsxBuffer, buildKdmpPdfBuffer } = require('../services/kdmpExporter');
 const { generateKdmpCollage } = require('../services/collageGenerator');
 const {
+    syncKdmpPhotosWithValidatedFolder,
+    applyKdmpPhotosDecision,
+} = require('./kdmpValidatedSync');
+const {
     extractDriveFolderId,
     scanDriveFolderViaScript,
     fetchDriveFileBuffer,
@@ -217,6 +221,38 @@ async function validateKdmpSite(controller, { nikKdmp, status, reason = '', skip
     if (!detailBefore) throw new Error(`KDMP "${nikKdmp}" not found.`);
 
     const shouldSkipCollage = Boolean(skipCollage);
+    let validatedSync = null;
+    if (!shouldSkipCollage && detailBefore.photos.length > 0) {
+        try {
+            validatedSync = await syncKdmpPhotosWithValidatedFolder(controller, {
+                site: detailBefore.site,
+                photos: detailBefore.photos,
+                nextStatus: status,
+                reason,
+                resolveDriveBuffer: resolvePhotoBuffer,
+            });
+            if (validatedSync.copiedCount > 0) {
+                controller.emitLog(
+                    'info',
+                    `Copied ${validatedSync.copiedCount} photo(s) for ${nikKdmp} to validated/${validatedSync.folderName}${validatedSync.skippedMissing > 0 ? ` (${validatedSync.skippedMissing} missing skipped)` : ''}.`,
+                    null,
+                    { module: 'storage' }
+                );
+            } else if (validatedSync.movedToReviewCount > 0) {
+                controller.emitLog(
+                    'info',
+                    `Moved ${validatedSync.movedToReviewCount} photo(s) for ${nikKdmp} to validated/_needs_review/.`,
+                    null,
+                    { module: 'storage' }
+                );
+            }
+        } catch (err) {
+            controller.emitLog('warn', `Validated folder sync skipped for ${nikKdmp}: ${err.message}`, null, {
+                module: 'storage',
+            });
+        }
+    }
+
     let collageLocalPath = null;
     if (!shouldSkipCollage && detailBefore.photos.length > 0) {
         try {
@@ -238,6 +274,13 @@ async function validateKdmpSite(controller, { nikKdmp, status, reason = '', skip
         reason,
         collageLocalPath,
     });
+
+    if (typeof controller.notifyKdmpUpdated === 'function') {
+        controller.notifyKdmpUpdated({ source: 'validate', nikKdmp });
+    }
+    if (!shouldSkipCollage && typeof controller.broadcastState === 'function') {
+        controller.broadcastState({ immediate: true });
+    }
 
     controller.emitLog(
         'success',
@@ -261,14 +304,22 @@ async function validateKdmpSite(controller, { nikKdmp, status, reason = '', skip
         }
     }
 
+    const folderNote =
+        validatedSync?.copiedCount > 0
+            ? ` (${validatedSync.copiedCount} copied to validated/${validatedSync.folderName})`
+            : validatedSync?.movedToReviewCount > 0
+              ? ` (${validatedSync.movedToReviewCount} moved to validated/_needs_review)`
+              : '';
+
     return {
         ok: true,
         ...saved.detail,
+        validatedSync,
         autoExported,
         autoExportError,
         message: autoExported
-            ? `Saved ${nikKdmp} as ${saved.detail.site.status} & synced to Google Sheets.`
-            : `Saved ${nikKdmp} as ${saved.detail.site.status}.`,
+            ? `Saved ${nikKdmp} as ${saved.detail.site.status}${folderNote} & synced to Google Sheets.`
+            : `Saved ${nikKdmp} as ${saved.detail.site.status}${folderNote}.`,
     };
 }
 
@@ -416,6 +467,13 @@ async function syncDriveIntoKdmp(controller, driveUrl = '') {
         null,
         { module: 'sheets' }
     );
+    if (typeof controller.notifyKdmpUpdated === 'function') {
+        controller.notifyKdmpUpdated({
+            source: 'drive',
+            indexedPhotos: saved.indexedPhotos,
+            createdSites: saved.createdSites,
+        });
+    }
     return {
         ok: true,
         folderName: scanned.folderName,
@@ -430,6 +488,9 @@ async function importKdmpMasterFromSheet(controller, sheetName = '') {
         fetchImpl: controller._fetchImpl || globalThis.fetch,
     });
     const res = upsertKdmpMasterRows(controller.storage.db, fetched.rows);
+    if (typeof controller.notifyKdmpUpdated === 'function') {
+        controller.notifyKdmpUpdated({ source: 'import-sheet', inserted: res.inserted, updated: res.updated });
+    }
     return {
         ok: true,
         sheetName: fetched.sheetName,
@@ -441,6 +502,9 @@ async function importKdmpMasterFromSheet(controller, sheetName = '') {
 function importKdmpMasterCsv(controller, csvText) {
     const rows = parseKdmpCsvText(csvText);
     const res = upsertKdmpMasterRows(controller.storage.db, rows);
+    if (typeof controller.notifyKdmpUpdated === 'function') {
+        controller.notifyKdmpUpdated({ source: 'import-csv', inserted: res.inserted, updated: res.updated });
+    }
     return {
         ok: true,
         parsedRows: rows.length,
@@ -457,10 +521,34 @@ function syncWhatsAppIntoKdmp(controller) {
         settings.driveSyncFolder,
         { autoCreate: Boolean(getDevConfig().kdmpAutoCreateOnSync) }
     );
+    const unlinkedCount = Array.isArray(res.unmatchedBatches) ? res.unmatchedBatches.length : 0;
+    const unlinkedPhotos = unlinkedCount
+        ? res.unmatchedBatches.reduce((sum, b) => sum + (Number(b.photoCount) || 0), 0)
+        : 0;
+    if (unlinkedCount > 0) {
+        controller.emitLog(
+            'warn',
+            `Sync WA: ${unlinkedCount} batch(es) (${unlinkedPhotos} photo(s)) without caption/location stayed unlinked.`,
+            null,
+            { module: 'storage' }
+        );
+    }
+    if (typeof controller.notifyKdmpUpdated === 'function') {
+        controller.notifyKdmpUpdated({
+            source: 'whatsapp',
+            indexedPhotos: res.indexedPhotos,
+            createdSites: res.createdSites,
+            unlinkedBatches: unlinkedCount,
+        });
+    }
+    const unlinkedSuffix =
+        unlinkedCount > 0 ? ` (${unlinkedPhotos} photo(s) without caption/location stayed unlinked)` : '';
     return {
         ok: true,
         ...res,
-        message: `Synced ${res.indexedPhotos} photo(s) across ${res.touchedCount || 0} KDMP site(s) (${res.createdSites || 0} new).`,
+        unlinkedBatchesCount: unlinkedCount,
+        unlinkedPhotosCount: unlinkedPhotos,
+        message: `Synced ${res.indexedPhotos} photo(s) across ${res.touchedCount || 0} KDMP site(s) (${res.createdSites || 0} new)${unlinkedSuffix}.`,
     };
 }
 
@@ -469,6 +557,9 @@ function manualLinkBatchToKdmp(controller, { batchId, nikKdmp }) {
     if (!batch) throw new Error('WhatsApp batch not found.');
     const settings = controller.storage.getSettings();
     const res = linkBatchToKdmp(controller.storage.db, batch, nikKdmp, settings.driveSyncFolder);
+    if (typeof controller.notifyKdmpUpdated === 'function') {
+        controller.notifyKdmpUpdated({ source: 'manual-link', nikKdmp: res.nikKdmp });
+    }
     return {
         ok: true,
         ...res,
@@ -483,6 +574,9 @@ function updateKdmpRecord(controller, currentNik, patch = {}) {
         if (extracted) cleanPatch.driveFolderId = extracted;
     }
     const res = updateKdmpSite(controller.storage.db, currentNik, cleanPatch);
+    if (typeof controller.notifyKdmpUpdated === 'function') {
+        controller.notifyKdmpUpdated({ source: 'edit', nikKdmp: res.nikKdmp });
+    }
     controller.emitLog(
         'info',
         res.renamed
@@ -502,6 +596,9 @@ function updateKdmpRecord(controller, currentNik, patch = {}) {
 
 async function deleteKdmpRecord(controller, nikKdmp) {
     const res = deleteKdmpSite(controller.storage.db, nikKdmp);
+    if (typeof controller.notifyKdmpUpdated === 'function') {
+        controller.notifyKdmpUpdated({ source: 'delete', nikKdmp: res.nikKdmp });
+    }
     if (res.collageLocalPath && fs.existsSync(res.collageLocalPath)) {
         await fsp.rm(res.collageLocalPath, { force: true }).catch(() => {});
     }
@@ -522,6 +619,16 @@ function reorderKdmpRows(controller, { orderedNiks = [], offset = 0 } = {}) {
     return reorderKdmpSites(controller.storage.db, orderedNiks, offset);
 }
 
+function decideKdmpPhotos(controller, { nikKdmp, photoIds, action, reviewNote }) {
+    return applyKdmpPhotosDecision(controller, {
+        nikKdmp,
+        photoIds,
+        action,
+        reviewNote,
+        resolveDriveBuffer: resolvePhotoBuffer,
+    });
+}
+
 module.exports = {
     parseKdmpCsvText,
     buildKdmpExportCsv,
@@ -530,6 +637,7 @@ module.exports = {
     resolvePhotoBuffer,
     buildAndSaveKdmpCollage,
     validateKdmpSite,
+    decideKdmpPhotos,
     updateKdmpRecord,
     deleteKdmpRecord,
     reorderKdmpRows,

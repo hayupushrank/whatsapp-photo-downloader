@@ -1,7 +1,12 @@
 const express = require('express');
 const fs = require('fs');
 
-const { listKdmpSites, getKdmpDetail, getKdmpPhotoById } = require('../../storage/kdmpQueries');
+const {
+    listKdmpSites,
+    getKdmpDetail,
+    getKdmpPhotoById,
+    listLocationSuggestions,
+} = require('../../storage/kdmpQueries');
 const {
     buildKdmpExportCsv,
     buildKdmpExportXlsx,
@@ -9,6 +14,7 @@ const {
     resolvePhotoBuffer,
     buildAndSaveKdmpCollage,
     validateKdmpSite,
+    decideKdmpPhotos,
     updateKdmpRecord,
     deleteKdmpRecord,
     reorderKdmpRows,
@@ -48,6 +54,12 @@ function createKdmpRouter(controller) {
             offset: req.query.offset !== undefined ? Number(req.query.offset) : 0,
         });
         return res.json({ ok: true, ...data });
+    });
+
+    // Distinct Village & District autocomplete suggestions (from kdmp_sites + batch photos)
+    router.get('/api/kdmp/locations', (_req, res) => {
+        const suggestions = listLocationSuggestions(controller.storage.db);
+        return res.json({ ok: true, ...suggestions });
     });
 
     // Offline CSV export (respects active header/search/status filters)
@@ -252,6 +264,33 @@ function createKdmpRouter(controller) {
                 return res.json(await deleteKdmpRecord(controller, req.params.nik));
             } catch (err) {
                 const msg = err.message || 'Delete failed.';
+                if (/not found/i.test(msg)) throw new NotFoundError(msg);
+                throw err instanceof AppError ? err : new ValidationError(msg);
+            }
+        })
+    );
+
+    // Individual or batch Approve/Reject for photos inside the KDMP Detail Modal
+    router.post(
+        '/api/kdmp/:nik/photos/decision',
+        asyncHandler(async (req, res) => {
+            const body = req.body && typeof req.body === 'object' ? req.body : {};
+            const photoIds = Array.isArray(body.photoIds) ? body.photoIds : [];
+            const action = String(body.action || '').trim();
+            if (photoIds.length === 0 || !action) {
+                throw new ValidationError('photoIds and action ("approve" | "reject") are required.');
+            }
+            try {
+                return res.json(
+                    await decideKdmpPhotos(controller, {
+                        nikKdmp: req.params.nik,
+                        photoIds,
+                        action,
+                        reviewNote: String(body.reviewNote || ''),
+                    })
+                );
+            } catch (err) {
+                const msg = err.message || 'Photo decision failed.';
                 if (/not found/i.test(msg)) throw new NotFoundError(msg);
                 throw err instanceof AppError ? err : new ValidationError(msg);
             }

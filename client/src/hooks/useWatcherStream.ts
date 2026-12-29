@@ -8,6 +8,7 @@ export function useWatcherStream(enabled = true) {
     const [snapshot, setSnapshot] = useState<WatcherSnapshot | null>(null);
     const [logs, setLogs] = useState<LogEntry[]>([]);
     const [streamHealth, setStreamHealth] = useState<StreamHealth>('connecting');
+    const [kdmpRevision, setKdmpRevision] = useState(0);
     const pollTimerRef = useRef<number | null>(null);
 
     const stopPolling = useCallback(() => {
@@ -86,6 +87,10 @@ export function useWatcherStream(enabled = true) {
             }
         });
 
+        es.addEventListener('kdmp-updated', () => {
+            setKdmpRevision((prev) => prev + 1);
+        });
+
         es.onerror = () => {
             setStreamHealth('polling');
             startPolling();
@@ -98,5 +103,5 @@ export function useWatcherStream(enabled = true) {
         };
     }, [applySnapshot, enabled, refresh, startPolling, stopPolling]);
 
-    return { snapshot, logs, streamHealth };
+    return { snapshot, logs, streamHealth, kdmpRevision };
 }

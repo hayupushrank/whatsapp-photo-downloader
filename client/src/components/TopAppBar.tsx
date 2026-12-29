@@ -106,7 +106,11 @@ export function TopAppBar({
     const needsGroupConfig = Boolean(snapshot && enabledGroupCount === 0 && !snapshot.settings.groupName?.trim());
 
     const isSelectingGroups = state === 'Selecting Groups';
-    const isRunning = state === 'Running' || state === 'Starting' || state === 'Waiting for QR';
+    const isRunning =
+        state === 'Running' ||
+        state === 'Starting' ||
+        state === 'Waiting for QR' ||
+        state === 'Confirming Download';
     const isPaused = state === 'Paused';
     const isBusyStopping = state === 'Stopping' || state === 'Pausing';
     const canRescan =

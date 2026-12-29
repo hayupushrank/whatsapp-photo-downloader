@@ -23,6 +23,7 @@ import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import CloseIcon from '@mui/icons-material/Close';
 import FlagOutlinedIcon from '@mui/icons-material/FlagOutlined';
 import MoreVertIcon from '@mui/icons-material/MoreVert';
+import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import {
     bulkInspectorAction,
@@ -52,6 +53,7 @@ import { PhotoCanvasViewer } from './PhotoCanvasViewer';
 interface InspectorPageProps {
     snapshot: WatcherSnapshot | null;
     target?: InspectorTarget | null;
+    onOpenCaptionDownload?: () => void;
     onNotify: (message: string, severity?: 'success' | 'error' | 'info') => void;
     onBreadcrumbContextChange?: (ctx: { label: string; mono?: boolean } | null) => void;
 }
@@ -75,11 +77,12 @@ const RIGHT_PANEL_KEY = 'wa-drive-batcher-inspector-right-open';
 export function InspectorPage({
     snapshot,
     target,
+    onOpenCaptionDownload,
     onNotify,
     onBreadcrumbContextChange,
 }: InspectorPageProps) {
     const { t } = useI18n();
-    const [selectedStatuses, setSelectedStatuses] = useState<InspectorStatusKey[]>([]);
+    const [selectedStatuses, setSelectedStatuses] = useState<InspectorStatusKey[]>(['needs_review']);
     const [groupFilter, setGroupFilter] = useState<string>('');
     const [sopFilter, setSopFilter] = useState<string>('');
     const [searchText, setSearchText] = useState<string>('');
@@ -509,35 +512,52 @@ export function InspectorPage({
             }}
         >
             {/* Single-Line Filter & Minimal Utility Header */}
-            <InspectorFilterBar
-                selectedStatuses={selectedStatuses}
-                onStatusesChange={setSelectedStatuses}
-                counts={counts}
-                shownCount={visiblePhotos.length}
-                totalCount={totalMatches}
-                groupFilter={groupFilter}
-                availableGroups={availableGroups}
-                onGroupChange={setGroupFilter}
-                sopFilter={sopFilter}
-                onSopChange={setSopFilter}
-                searchText={searchText}
-                onSearchChange={setSearchText}
-                autoAdvance={autoAdvance}
-                onAutoAdvanceChange={setAutoAdvance}
-                focusMode={focusMode}
-                onToggleFocusMode={handleToggleFocusMode}
-                queueOpen={queueOpen}
-                onToggleQueue={handleToggleQueue}
-                onRefresh={() => {
-                    setHiddenKeys(new Set());
-                    void loadQueue(true);
-                }}
-                onOpenTester={() => setTesterOpen(true)}
-                bulkBusy={bulkBusy}
-                checkedCount={checkedKeys.size}
-                onBulkAction={(action, opts) => void handleBulkAction(action, opts)}
-                onClearSelection={() => setCheckedKeys(new Set())}
-            />
+            <Stack direction="row" spacing={0.75} alignItems="center" sx={{ flexShrink: 0 }}>
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                    <InspectorFilterBar
+                        selectedStatuses={selectedStatuses}
+                        onStatusesChange={setSelectedStatuses}
+                        counts={counts}
+                        shownCount={visiblePhotos.length}
+                        totalCount={totalMatches}
+                        groupFilter={groupFilter}
+                        availableGroups={availableGroups}
+                        onGroupChange={setGroupFilter}
+                        sopFilter={sopFilter}
+                        onSopChange={setSopFilter}
+                        searchText={searchText}
+                        onSearchChange={setSearchText}
+                        autoAdvance={autoAdvance}
+                        onAutoAdvanceChange={setAutoAdvance}
+                        focusMode={focusMode}
+                        onToggleFocusMode={handleToggleFocusMode}
+                        queueOpen={queueOpen}
+                        onToggleQueue={handleToggleQueue}
+                        onRefresh={() => {
+                            setHiddenKeys(new Set());
+                            void loadQueue(true);
+                        }}
+                        onOpenTester={() => setTesterOpen(true)}
+                        bulkBusy={bulkBusy}
+                        checkedCount={checkedKeys.size}
+                        onBulkAction={(action, opts) => void handleBulkAction(action, opts)}
+                        onClearSelection={() => setCheckedKeys(new Set())}
+                    />
+                </Box>
+                {onOpenCaptionDownload && (
+                    <Tooltip title="Download only WhatsApp photos matching a caption" arrow>
+                        <Button
+                            size="small"
+                            variant="outlined"
+                            startIcon={<SearchOutlinedIcon fontSize="small" />}
+                            onClick={onOpenCaptionDownload}
+                            sx={{ flexShrink: 0, whiteSpace: 'nowrap', borderRadius: 1.5, height: 38 }}
+                        >
+                            By Caption
+                        </Button>
+                    </Tooltip>
+                )}
+            </Stack>
 
             {error && <Alert severity="error" sx={{ flexShrink: 0 }}>{error}</Alert>}
 
@@ -609,7 +629,7 @@ export function InspectorPage({
                                 />
                             </Stack>
 
-                            <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', p: 0.65 }}>
+                            <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', p: 0.65, pb: 1.5 }}>
                                 {visiblePhotos.length === 0 ? (
                                     <Typography
                                         variant="caption"
@@ -730,79 +750,6 @@ export function InspectorPage({
                                     </Stack>
                                 )}
                             </Box>
-
-                            {/* Pinned Approve / Reject Footer Below Left Queue */}
-                            {activePhoto && (
-                                <Box
-                                    sx={{
-                                        p: 0.85,
-                                        borderTop: 1,
-                                        borderColor: 'divider',
-                                        bgcolor: 'background.paper',
-                                        flexShrink: 0,
-                                    }}
-                                >
-                                    <Stack direction="row" spacing={0.6} alignItems="center">
-                                        <Button
-                                            fullWidth
-                                            size="small"
-                                            variant="contained"
-                                            color="success"
-                                            startIcon={
-                                                busy ? (
-                                                    <CircularProgress size={13} color="inherit" />
-                                                ) : (
-                                                    <CheckCircleOutlineIcon fontSize="small" />
-                                                )
-                                            }
-                                            disabled={busy || reanalyzing}
-                                            onClick={() =>
-                                                void handleDecision('approve', draftRef.current || undefined)
-                                            }
-                                            sx={{ py: 0.6, px: 0.75, fontSize: '0.74rem', minWidth: 0 }}
-                                        >
-                                            {t('inspector.action.approve')} (A)
-                                        </Button>
-                                        <Button
-                                            fullWidth
-                                            size="small"
-                                            variant="contained"
-                                            color="error"
-                                            startIcon={<CloseIcon fontSize="small" />}
-                                            disabled={busy || reanalyzing}
-                                            onClick={() =>
-                                                void handleDecision('reject', draftRef.current || undefined)
-                                            }
-                                            sx={{ py: 0.6, px: 0.75, fontSize: '0.74rem', minWidth: 0 }}
-                                        >
-                                            {t('inspector.action.reject')} (R)
-                                        </Button>
-                                        <Tooltip title={t('inspector.moreActions')} arrow>
-                                            <span>
-                                                <IconButton
-                                                    size="small"
-                                                    disabled={busy || reanalyzing}
-                                                    onClick={(e) => setActionMenuAnchor(e.currentTarget)}
-                                                    sx={{
-                                                        border: 1,
-                                                        borderColor: 'divider',
-                                                        borderRadius: 1.5,
-                                                        width: 30,
-                                                        height: 30,
-                                                        flexShrink: 0,
-                                                    }}
-                                                >
-                                                    {reanalyzing ? (
-                                                        <CircularProgress size={14} />
-                                                    ) : (
-                                                        <MoreVertIcon fontSize="small" />
-                                                    )}
-                                                </IconButton>
-                                            </span>
-                                        </Tooltip>
-                                    </Stack>
-                                </Box>
-                            )}
                         </Paper>
                     )}
 
@@ -837,47 +784,51 @@ export function InspectorPage({
                             />
                         </Box>
 
-                        {/* Compact fallback Approve/Reject bar when Queue is collapsed or Focus Mode is active */}
-                        {(!queueOpen || focusMode) && activePhoto && (
+                        {/* Compact fallback Approve/Reject bar when Right Panel is collapsed or Focus Mode is active */}
+                        {(!rightPanelOpen || focusMode) && activePhoto && (
                             <Paper variant="outlined" sx={{ p: 0.75, borderRadius: 1.75, flexShrink: 0 }}>
                                 <Stack direction="row" spacing={0.75} justifyContent="center" alignItems="center">
-                                    <Button
-                                        size="small"
-                                        variant="contained"
-                                        color="success"
-                                        startIcon={
-                                            busy ? (
-                                                <CircularProgress size={14} color="inherit" />
-                                            ) : (
-                                                <CheckCircleOutlineIcon fontSize="small" />
-                                            )
-                                        }
-                                        disabled={busy || reanalyzing}
-                                        onClick={() =>
-                                            void handleDecision('approve', draftRef.current || undefined)
-                                        }
-                                        sx={{ px: 2 }}
-                                    >
-                                        {t('inspector.action.approve')} (A)
-                                    </Button>
-                                    <Button
-                                        size="small"
-                                        variant="contained"
-                                        color="error"
-                                        startIcon={<CloseIcon fontSize="small" />}
-                                        disabled={busy || reanalyzing}
-                                        onClick={() =>
-                                            void handleDecision('reject', draftRef.current || undefined)
-                                        }
-                                        sx={{ px: 2 }}
-                                    >
-                                        {t('inspector.action.reject')} (R)
-                                    </Button>
+                                    <Tooltip title={`${t('inspector.action.approve')} (A)`} arrow>
+                                        <Button
+                                            size="small"
+                                            variant="contained"
+                                            color="success"
+                                            startIcon={
+                                                busy ? (
+                                                    <CircularProgress size={14} color="inherit" />
+                                                ) : (
+                                                    <CheckCircleOutlineIcon fontSize="small" />
+                                                )
+                                            }
+                                            disabled={busy || reanalyzing}
+                                            onClick={() =>
+                                                void handleDecision('approve', draftRef.current || undefined)
+                                            }
+                                            sx={{ px: 2.25, height: 34, whiteSpace: 'nowrap', fontWeight: 700 }}
+                                        >
+                                            {t('inspector.action.approve')}
+                                        </Button>
+                                    </Tooltip>
+                                    <Tooltip title={`${t('inspector.action.reject')} (R)`} arrow>
+                                        <Button
+                                            size="small"
+                                            variant="contained"
+                                            color="error"
+                                            startIcon={<CloseIcon fontSize="small" />}
+                                            disabled={busy || reanalyzing}
+                                            onClick={() =>
+                                                void handleDecision('reject', draftRef.current || undefined)
+                                            }
+                                            sx={{ px: 2.25, height: 34, whiteSpace: 'nowrap', fontWeight: 700 }}
+                                        >
+                                            {t('inspector.action.reject')}
+                                        </Button>
+                                    </Tooltip>
                                     <IconButton
                                         size="small"
                                         disabled={busy || reanalyzing}
                                         onClick={(e) => setActionMenuAnchor(e.currentTarget)}
-                                        sx={{ border: 1, borderColor: 'divider', borderRadius: 1.5 }}
+                                        sx={{ border: 1, borderColor: 'divider', borderRadius: 1.5, width: 34, height: 34 }}
                                     >
                                         <MoreVertIcon fontSize="small" />
                                     </IconButton>
@@ -904,6 +855,7 @@ export function InspectorPage({
                                 reanalyzing={reanalyzing}
                                 onDecision={(action, draft) => void handleDecision(action, draft)}
                                 onReanalyze={() => void handleReanalyze()}
+                                onOpenActionMenu={(anchor) => setActionMenuAnchor(anchor)}
                                 onCollapse={toggleRightPanel}
                                 draftRef={draftRef}
                             />

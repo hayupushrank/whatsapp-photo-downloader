@@ -386,7 +386,7 @@ export function SidebarNav({
                                 sx={{ fontFamily: 'monospace', fontSize: '0.67rem', fontWeight: 600 }}
                                 noWrap
                             >
-                                {effectiveCollapsed ? `v${appVersion.split('.')[0]}` : `v${appVersion}`}
+                                {effectiveCollapsed ? appVersion.split('-')[0] : `v${appVersion}`}
                             </Typography>
                             {hasUpdate && (
                                 <Box

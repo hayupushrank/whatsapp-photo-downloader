@@ -76,6 +76,7 @@ interface BatchesTableProps {
     onSyncDisk: () => Promise<void> | void;
     onDeleteBatch: (batch: BatchSummary, deleteFiles: boolean) => Promise<void> | void;
     onOpenSheetsExport: (options: { batch: BatchSummary | null; filteredBatchIds: string[] }) => void;
+    onOpenCaptionDownload?: () => void;
     onValidateBatch: (batch: BatchSummary) => void;
     onInspectPhoto?: (target: { batchId: string; filename: string }) => void;
     onStartWatcher?: () => void;
@@ -308,6 +309,7 @@ export function BatchesTable({
     onSyncDisk,
     onDeleteBatch,
     onOpenSheetsExport,
+    onOpenCaptionDownload,
     onValidateBatch,
     onInspectPhoto,
     onStartWatcher,
@@ -644,6 +646,20 @@ export function BatchesTable({
                             <MenuItem value="Partial/Error">Partial/Error</MenuItem>
                         </Select>
                     </FormControl>
+
+                    {onOpenCaptionDownload && (
+                        <Tooltip title="Download only WhatsApp photos matching a caption">
+                            <Button
+                                size="small"
+                                variant="outlined"
+                                startIcon={<SearchIcon fontSize="small" />}
+                                onClick={onOpenCaptionDownload}
+                                sx={{ whiteSpace: 'nowrap' }}
+                            >
+                                By Caption
+                            </Button>
+                        </Tooltip>
+                    )}
 
                     <Tooltip title="Export photo paths and/or Google Drive URLs to Google Sheets">
                         <span>

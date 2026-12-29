@@ -82,6 +82,15 @@ async function apiRequest<T>(
     return data as T;
 }
 
+export function fetchLocationSuggestions(): Promise<{
+    ok: boolean;
+    villages: string[];
+    districts: string[];
+    villageToDistrict: Record<string, string>;
+}> {
+    return apiRequest('/api/kdmp/locations');
+}
+
 export function fetchStatus(): Promise<WatcherSnapshot> {
     return apiRequest<WatcherSnapshot>('/api/status');
 }
@@ -142,6 +151,49 @@ export function resetWhatsAppProfile(): Promise<{ ok: boolean; removed: string[]
 
 export function rescanHistory(): Promise<{ ok: boolean; message: string }> {
     return apiRequest('/api/watcher/rescan', { method: 'POST' });
+}
+
+export function startDownloadByCaption(payload: {
+    groupNames: string[];
+    query: string;
+    matchMode: 'any' | 'all' | 'regex';
+    dateFrom?: string;
+    dateTo?: string;
+    includeCompanions?: boolean;
+}): Promise<{ ok: boolean; started: boolean; message: string }> {
+    return apiRequest('/api/watcher/download-by-caption', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+    });
+}
+
+export function confirmScanDownload(selectedKeys: string[]): Promise<{
+    ok: boolean;
+    selectedCount: number;
+    message: string;
+}> {
+    return apiRequest('/api/watcher/confirm-download', {
+        method: 'POST',
+        body: JSON.stringify({ selectedKeys }),
+    });
+}
+
+export function cancelScanDownload(): Promise<{
+    ok: boolean;
+    message: string;
+}> {
+    return apiRequest('/api/watcher/cancel-download', {
+        method: 'POST',
+    });
+}
+
+export function finishScanNow(): Promise<{
+    ok: boolean;
+    message: string;
+}> {
+    return apiRequest('/api/watcher/finish-scan', {
+        method: 'POST',
+    });
 }
 
 export function retryFailed(id?: string): Promise<{ ok: boolean; retried?: number; succeeded?: number; message?: string }> {
@@ -673,6 +725,16 @@ export function syncWhatsAppToKdmp(): Promise<{
     message: string;
 }> {
     return apiRequest('/api/kdmp/sync-whatsapp', { method: 'POST' });
+}
+
+export function decideKdmpPhotos(
+    nikKdmp: string,
+    payload: { photoIds: number[]; action: 'approve' | 'reject'; reviewNote?: string }
+): Promise<KdmpDetailResponse & { updatedCount: number; failedCount: number; errors?: string[]; message: string }> {
+    return apiRequest(`/api/kdmp/${encodeURIComponent(nikKdmp)}/photos/decision`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+    });
 }
 
 export function validateKdmp(

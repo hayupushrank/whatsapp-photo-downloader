@@ -3,6 +3,7 @@ const { getDevConfig } = require('../../config/devConfig');
 const { normalizeNikKdmp, normalizeKdmpStatus, slugPart, slugifyFolderToNik } = require('./normalize');
 const { extractKdmpIdentity, buildSiteIndex, addSiteToIndex, matchKdmpByText } = require('./identity');
 const { recalcSiteCountsInDb } = require('./mutations');
+const { applyAutoStatusToSite } = require('./status');
 
 /**
  * Upgrade an existing `kdkmp_<desa>` primary key to `kdkmp_<desa>_<kecamatan>` cleanly
@@ -134,7 +135,7 @@ function resolvePhotoKdmpTarget(
  * Sync existing WhatsApp batch photos into `kdmp_photos` grouped PER PHOTO caption/location.
  * Preloads site index & hoists SQLite prepared statements for fast O(N) execution.
  */
-function syncWhatsAppBatchPhotosToKdmp(db, batches, defaultDriveRoot, { autoCreate } = {}) {
+function syncWhatsAppBatchPhotosToKdmp(db, batches, defaultDriveRoot, { autoCreate, autoStatus = true } = {}) {
     if (!db || !Array.isArray(batches)) {
         return { matchedBatches: 0, createdSites: 0, unmatchedBatches: [], indexedPhotos: 0, touchedCount: 0 };
     }
@@ -143,8 +144,6 @@ function syncWhatsAppBatchPhotosToKdmp(db, batches, defaultDriveRoot, { autoCrea
     const siteIndex = buildSiteIndex(db);
 
     const selectExistsStmt = db.prepare('SELECT nik_kdmp FROM kdmp_sites WHERE nik_kdmp = ?');
-    const selectStatusStmt = db.prepare('SELECT status, last_validated_at FROM kdmp_sites WHERE nik_kdmp = ?');
-    const updateStatusStmt = db.prepare('UPDATE kdmp_sites SET status = ?, updated_at = ? WHERE nik_kdmp = ?');
     const ensureSite = db.prepare(
         `INSERT INTO kdmp_sites (
             nik_kdmp, nama_kdmp, desa, kecamatan, status, updated_at
@@ -256,16 +255,7 @@ function syncWhatsAppBatchPhotosToKdmp(db, batches, defaultDriveRoot, { autoCrea
             indexedPhotos += 1;
         });
 
-        for (const [nik, grpPhotos] of groupedForStatus.entries()) {
-            const siteRow = selectStatusStmt.get(nik);
-            if (!siteRow || (siteRow.status !== 'Waiting' && siteRow.last_validated_at)) continue;
-            const hasFlagged = grpPhotos.some((p) => p.validationStatus === 'needs_review');
-            const hasValidated = grpPhotos.some((p) => p.validationStatus === 'validated');
-            const hasRejected = grpPhotos.some((p) => p.validationStatus === 'rejected');
-            const nextStatus = hasFlagged ? 'Pending' : hasValidated ? 'Done' : hasRejected ? 'Pending' : 'Waiting';
-            if (nextStatus !== siteRow.status) {
-                updateStatusStmt.run(nextStatus, now, nik);
-            }
+        for (const nik of groupedForStatus.keys()) {
             touchedNiks.add(nik);
         }
 
@@ -282,6 +272,7 @@ function syncWhatsAppBatchPhotosToKdmp(db, batches, defaultDriveRoot, { autoCrea
 
     for (const nik of touchedNiks) {
         recalcSiteCountsInDb(db, nik);
+        if (autoStatus) applyAutoStatusToSite(db, nik);
     }
 
     return { matchedBatches, createdSites, unmatchedBatches, indexedPhotos, touchedCount: touchedNiks.size };
@@ -343,7 +334,7 @@ function rebuildLegacyWhatsAppKdmpRows(db, batches, defaultDriveRoot) {
             db.prepare('DELETE FROM kdmp_validation_logs WHERE nik_kdmp = ?').run(row.nik_kdmp);
             db.prepare('DELETE FROM kdmp_sites WHERE nik_kdmp = ?').run(row.nik_kdmp);
         }
-        syncRes = syncWhatsAppBatchPhotosToKdmp(db, batches, defaultDriveRoot, { autoCreate: true });
+        syncRes = syncWhatsAppBatchPhotosToKdmp(db, batches, defaultDriveRoot, { autoCreate: true, autoStatus: false });
 
         const newSites = db.prepare('SELECT nik_kdmp, nama_kdmp, desa, kecamatan, status, reason FROM kdmp_sites').all();
         for (const s of newSites) {
@@ -373,6 +364,7 @@ function rebuildLegacyWhatsAppKdmpRows(db, batches, defaultDriveRoot) {
                 ).run(bestSnap.status, bestSnap.reason, bestSnap.lastValidatedAt, now, s.nik_kdmp);
                 restoredStatuses += 1;
             }
+            applyAutoStatusToSite(db, s.nik_kdmp);
         }
         db.exec('COMMIT');
     } catch (err) {
@@ -420,7 +412,6 @@ function syncSingleInspectorDecisionToKdmp(
     const siteDesa = identity?.desa || village || '';
     const siteKec = identity?.kecamatan || district || '';
 
-    const nextStatus = action === 'approve' ? 'Done' : 'Pending';
     const nextReason =
         action === 'approve'
             ? String(reviewNote || '').trim()
@@ -429,7 +420,7 @@ function syncSingleInspectorDecisionToKdmp(
     db.prepare(
         `INSERT INTO kdmp_sites (
             nik_kdmp, nama_kdmp, desa, kecamatan, status, reason, last_validated_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, 'Pending', ?, ?, ?)
         ON CONFLICT(nik_kdmp) DO UPDATE SET
             nama_kdmp = CASE
                 WHEN kdmp_sites.nama_kdmp = kdmp_sites.nik_kdmp AND excluded.nama_kdmp != '' THEN excluded.nama_kdmp
@@ -437,11 +428,10 @@ function syncSingleInspectorDecisionToKdmp(
             END,
             desa = COALESCE(NULLIF(excluded.desa, ''), kdmp_sites.desa),
             kecamatan = COALESCE(NULLIF(excluded.kecamatan, ''), kdmp_sites.kecamatan),
-            status = excluded.status,
             reason = CASE WHEN excluded.reason != '' THEN excluded.reason ELSE kdmp_sites.reason END,
             last_validated_at = excluded.last_validated_at,
             updated_at = excluded.updated_at`
-    ).run(nik, siteName || nik, siteDesa, siteKec, nextStatus, nextReason, now, now);
+    ).run(nik, siteName || nik, siteDesa, siteKec, nextReason, now, now);
 
     const sourceKey = `${batch.batchId}::${photo.filename}`;
     if (action === 'reject') {
@@ -463,7 +453,9 @@ function syncSingleInspectorDecisionToKdmp(
     }
 
     recalcSiteCountsInDb(db, nik);
-    const updatedSite = db.prepare('SELECT nama_kdmp, photo_count FROM kdmp_sites WHERE nik_kdmp = ?').get(nik);
+    const autoRes = applyAutoStatusToSite(db, nik);
+    const finalStatus = autoRes ? autoRes.status : 'Pending';
+    const updatedSite = db.prepare('SELECT nama_kdmp, photo_count, reason FROM kdmp_sites WHERE nik_kdmp = ?').get(nik);
     db.prepare(
         `INSERT INTO kdmp_validation_logs (
             nik_kdmp, nama_kdmp, photo_count, status, reason, collage_drive_url, validated_at
@@ -472,12 +464,12 @@ function syncSingleInspectorDecisionToKdmp(
         nik,
         updatedSite?.nama_kdmp || nik,
         Number(updatedSite?.photo_count) || 0,
-        nextStatus,
-        nextReason,
+        finalStatus,
+        nextReason || updatedSite?.reason || '',
         now
     );
 
-    return { nikKdmp: nik, status: nextStatus, photoCount: Number(updatedSite?.photo_count) || 0 };
+    return { nikKdmp: nik, status: finalStatus, photoCount: Number(updatedSite?.photo_count) || 0 };
 }
 
 function linkBatchToKdmp(db, batch, nikKdmp, defaultDriveRoot) {
@@ -516,6 +508,7 @@ function linkBatchToKdmp(db, batch, nikKdmp, defaultDriveRoot) {
     });
 
     recalcSiteCountsInDb(db, norm);
+    applyAutoStatusToSite(db, norm);
     return { nikKdmp: norm, linkedPhotos: count };
 }
 
@@ -528,9 +521,15 @@ function upsertDriveFolderPhotos(db, folders) {
     const selectExistsStmt = db.prepare('SELECT nik_kdmp FROM kdmp_sites WHERE nik_kdmp = ?');
     const ensureSite = db.prepare(
         `INSERT INTO kdmp_sites (
-            nik_kdmp, nama_kdmp, drive_folder_id, drive_folder_url, status, updated_at
-        ) VALUES (?, ?, ?, ?, 'Waiting', ?)
+            nik_kdmp, nama_kdmp, desa, kecamatan, drive_folder_id, drive_folder_url, status, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'Waiting', ?)
         ON CONFLICT(nik_kdmp) DO UPDATE SET
+            nama_kdmp = CASE
+                WHEN kdmp_sites.nama_kdmp = kdmp_sites.nik_kdmp AND excluded.nama_kdmp != '' THEN excluded.nama_kdmp
+                ELSE kdmp_sites.nama_kdmp
+            END,
+            desa = COALESCE(NULLIF(kdmp_sites.desa, ''), excluded.desa),
+            kecamatan = COALESCE(NULLIF(kdmp_sites.kecamatan, ''), excluded.kecamatan),
             drive_folder_id = COALESCE(NULLIF(excluded.drive_folder_id, ''), kdmp_sites.drive_folder_id),
             drive_folder_url = COALESCE(NULLIF(excluded.drive_folder_url, ''), kdmp_sites.drive_folder_url),
             updated_at = excluded.updated_at`
@@ -556,23 +555,30 @@ function upsertDriveFolderPhotos(db, folders) {
             const photos = Array.isArray(folder.photos) ? folder.photos : [];
             if (photos.length === 0) continue;
 
+            const identity = extractKdmpIdentity({ texts: [folder.folderName] });
             let nik = matchKdmpByText(db, { texts: [folder.folderName] }, siteIndex);
             if (!nik) {
-                nik = slugifyFolderToNik(folder.folderName);
+                nik = identity?.nikKdmp || slugifyFolderToNik(folder.folderName);
                 const existing = selectExistsStmt.get(nik);
                 if (!existing) createdSites += 1;
             } else {
                 matchedFolders += 1;
             }
 
+            const siteName = identity?.namaKdmp || String(folder.folderName || nik).trim();
+            const siteDesa = identity?.desa || '';
+            const siteKec = identity?.kecamatan || '';
+
             ensureSite.run(
                 nik,
-                String(folder.folderName || nik).trim(),
+                siteName,
+                siteDesa,
+                siteKec,
                 String(folder.folderId || '').trim(),
                 String(folder.folderUrl || '').trim(),
                 now
             );
-            addSiteToIndex(siteIndex, { nikKdmp: nik, namaKdmp: folder.folderName });
+            addSiteToIndex(siteIndex, { nikKdmp: nik, namaKdmp: siteName, desa: siteDesa, kecamatan: siteKec });
             touchedNiks.add(nik);
 
             photos.forEach((p, idx) => {
@@ -593,6 +599,7 @@ function upsertDriveFolderPhotos(db, folders) {
         }
         for (const nik of touchedNiks) {
             recalcSiteCountsInDb(db, nik);
+            applyAutoStatusToSite(db, nik);
         }
         db.exec('COMMIT');
     } catch (err) {

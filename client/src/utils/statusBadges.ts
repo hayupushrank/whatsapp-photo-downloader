@@ -10,10 +10,11 @@ export function getWatcherStateChip(state: WatcherState): { label: string; color
         case 'Selecting Groups':
             return { label: state, color: 'info' };
         case 'Waiting for QR':
+        case 'Confirming Download':
         case 'Paused':
         case 'Pausing':
         case 'Stopping':
-            return { label: state, color: 'warning' };
+            return { label: state === 'Confirming Download' ? 'Confirm Download' : state, color: 'warning' };
         case 'Error':
             return { label: 'Error', color: 'error' };
         default:
@@ -102,9 +103,14 @@ export function deriveWatcherProgressDisplay(snapshot: WatcherSnapshot | null): 
         active: isWatcherActive,
         label: progress.currentLabel || statusDetail,
         percent: progress.percent || 0,
-        indeterminate: progress.phase === 'scanning' || state === 'Starting',
+        indeterminate:
+            progress.phase === 'scanning' ||
+            (state === 'Starting' && progress.phase !== 'confirming'),
         chipLabel: chip.label,
         color: chip.color,
-        showBar: progress.phase === 'scanning' || progress.phase === 'downloading' || state === 'Starting',
+        showBar:
+            progress.phase === 'scanning' ||
+            progress.phase === 'downloading' ||
+            state === 'Starting',
     };
 }

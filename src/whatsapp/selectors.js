@@ -26,10 +26,34 @@ const SELECTORS = {
 
     sidebarSearchBox: [
         'div[role="textbox"][contenteditable="true"][data-tab="3"]',
+        'input[data-tab="3"]',
+        '#side input[type="search"]',
+        '#side input[type="text"]',
+        '#side input[role="textbox"]',
+        '#side input[aria-label*="Search" i]',
+        '#side input[aria-label*="Cari" i]',
+        '#side input[placeholder*="Search" i]',
+        '#side input[placeholder*="Cari" i]',
         '#side div[contenteditable="true"][role="textbox"]',
         '#side [aria-label*="Search" i][contenteditable="true"]',
         '#side [aria-label*="Cari" i][contenteditable="true"]',
         '#side div[contenteditable="true"]',
+        'input[aria-label*="Search or start" i]',
+        'input[aria-label*="Cari atau mulai" i]',
+        'input[placeholder*="Search or start" i]',
+        'input[placeholder*="Cari atau mulai" i]',
+        '[role="textbox"][aria-label*="Search" i]',
+        '[role="textbox"][aria-label*="Cari" i]',
+    ],
+
+    sidebarSearchTrigger: [
+        '#side button[aria-label*="Search" i]',
+        '#side button[aria-label*="Cari" i]',
+        '#side div[role="button"][aria-label*="Search" i]',
+        '#side div[role="button"][aria-label*="Cari" i]',
+        '#side span[data-icon="search-refreshed"]',
+        '#side span[data-icon="search-alt"]',
+        '#side span[data-icon="search"]',
     ],
 
     mainPanel: '#main',
@@ -39,6 +63,26 @@ const SELECTORS = {
         '#main header h2',
         '#main header [dir="auto"]',
         '#main header span[title]',
+    ],
+
+    mainHeaderSearchButton: [
+        '#main header button[data-testid="conversation-header-search"]',
+        '#main header button[aria-label*="Search" i]',
+        '#main header button[aria-label*="Cari" i]',
+        '#main header div[role="button"][aria-label*="Search" i]',
+        '#main header div[role="button"][aria-label*="Cari" i]',
+        '#main header span[data-icon="search-refreshed"]',
+        '#main header span[data-icon="search-alt"]',
+        '#main header span[data-icon="search"]',
+    ],
+
+    inChatSearchCloseButton: [
+        'div[data-testid="search-drawer"] button[aria-label*="Close" i]',
+        'div[data-testid="search-drawer"] button[aria-label*="Tutup" i]',
+        'div[data-testid="msg-search-drawer"] button[aria-label*="Close" i]',
+        'div[data-testid="msg-search-drawer"] button[aria-label*="Tutup" i]',
+        'button[aria-label*="Close search" i]',
+        'button[aria-label*="Tutup pencarian" i]',
     ],
 
     dialogOverlay: 'div[data-wds-dialog-overlay="true"]',

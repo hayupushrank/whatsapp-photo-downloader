@@ -6,7 +6,11 @@ const crypto = require('crypto');
 const { StateStorage } = require('../storage/StateStorage');
 const { loadDevConfig } = require('../config/devConfig');
 const { resolveEffectiveDateRange } = require('../storage/defaults');
-const { rebuildLegacyWhatsAppKdmpRows } = require('../storage/kdmpQueries');
+const {
+    rebuildLegacyWhatsAppKdmpRows,
+    syncWhatsAppBatchPhotosToKdmp,
+    recalculateAllKdmpStatuses,
+} = require('../storage/kdmpQueries');
 const { SseBroadcaster } = require('./sseBroadcaster');
 const {
     BatchManager,
@@ -54,6 +58,7 @@ const {
     runHistoryScanAndDownload,
     runWatcherLoop,
 } = require('./historyScanner');
+const { runDownloadByCaption } = require('./captionDownloadRunner');
 const {
     getMessageKey,
     saveExtractedPhoto,
@@ -91,11 +96,13 @@ class WatcherController {
             });
 
         this.startedAt = new Date().toISOString();
-        this.state = 'Idle'; // Idle | Starting | Waiting for QR | Selecting Groups | Running | Pausing | Paused | Stopping | Error
+        this.state = 'Idle'; // Idle | Starting | Waiting for QR | Selecting Groups | Confirming Download | Running | Pausing | Paused | Stopping | Error
         this.statusDetail = 'Ready to start';
         this.qrDataUrl = null;
         this.qrUpdatedAt = null;
         this.currentBatch = null;
+        this.pendingScanReview = null;
+        this._pendingScanConfirm = null;
         this.progress = createInitialProgress();
         this.validationProgress = createInitialValidationProgress();
         this._validationCancelRequested = false;
@@ -112,6 +119,7 @@ class WatcherController {
         this.pauseRequested = false;
         this.stopRequested = false;
         this.rescanRequested = false;
+        this.finishScanRequested = false;
         this.isRetrying = false;
         this._historyDoneGroups = new Set();
         this._loopPromise = null;
@@ -196,6 +204,42 @@ class WatcherController {
                     this.emitLog(
                         'info',
                         `Synced KDMP List from WhatsApp batches (${parts.join(', ')}).`,
+                        null,
+                        { module: 'storage' }
+                    );
+                } else if (!migRes.migrated) {
+                    const syncRes = syncWhatsAppBatchPhotosToKdmp(
+                        db,
+                        batches,
+                        this.storage.getSettings().driveSyncFolder
+                    );
+                    if (syncRes.createdSites > 0 || syncRes.indexedPhotos > 0) {
+                        this.emitLog(
+                            'info',
+                            `Synced KDMP List from WhatsApp batches (${syncRes.createdSites} new site(s), ${syncRes.indexedPhotos} photo(s) indexed).`,
+                            null,
+                            { module: 'storage' }
+                        );
+                    }
+                    if (Array.isArray(syncRes.unmatchedBatches) && syncRes.unmatchedBatches.length > 0) {
+                        const unlinkedPhotos = syncRes.unmatchedBatches.reduce(
+                            (sum, b) => sum + (Number(b.photoCount) || 0),
+                            0
+                        );
+                        this.emitLog(
+                            'warn',
+                            `${syncRes.unmatchedBatches.length} WhatsApp batch(es) (${unlinkedPhotos} photo(s)) without caption/location remain unlinked in KDMP List.`,
+                            null,
+                            { module: 'storage' }
+                        );
+                    }
+                }
+                // Recalculate auto-status (Waiting / Pending / Done 34-SOP) for rows without manual notes
+                const statusRes = recalculateAllKdmpStatuses(db, { onlyIfEmptyReason: true });
+                if (statusRes.updatedCount > 0) {
+                    this.emitLog(
+                        'info',
+                        `Updated auto-status for ${statusRes.updatedCount} KDMP row(s) (${statusRes.waitingCount} Waiting, ${statusRes.pendingCount} Pending, ${statusRes.doneCount} Done).`,
                         null,
                         { module: 'storage' }
                     );
@@ -708,6 +752,7 @@ class WatcherController {
                 state: this.state,
                 statusDetail: this.statusDetail,
                 currentBatch: this.currentBatch,
+                pendingScanReview: this.pendingScanReview,
                 progress: { ...this.progress },
                 validation: { ...this.validationProgress },
                 discoveredChats: {
@@ -763,6 +808,10 @@ class WatcherController {
         this._sse.broadcastSnapshot(options);
     }
 
+    notifyKdmpUpdated(meta = {}) {
+        this.broadcast('kdmp-updated', { at: new Date().toISOString(), ...meta });
+    }
+
     _inferLogModule(message) {
         const m = String(message || '').toLowerCase();
         if (/google sheets|apps script|drive url/.test(m)) return 'sheets';
@@ -790,7 +839,12 @@ class WatcherController {
         if (this.state === 'Stopping') {
             return { started: false, message: 'Watcher is currently stopping. Wait a moment or click Force Stop.' };
         }
-        if (this.state === 'Running' || this.state === 'Starting' || this.state === 'Waiting for QR') {
+        if (
+            this.state === 'Running' ||
+            this.state === 'Starting' ||
+            this.state === 'Waiting for QR' ||
+            this.state === 'Confirming Download'
+        ) {
             return { started: false, message: `Watcher is already ${this.state}.` };
         }
 
@@ -856,6 +910,7 @@ class WatcherController {
         this.pauseRequested = false;
         this.stopRequested = false;
         this.rescanRequested = false;
+        this.finishScanRequested = false;
         this._historyDoneGroups.clear();
         this.progress = createInitialProgress();
         this.state = 'Starting';
@@ -873,6 +928,60 @@ class WatcherController {
         });
 
         return { started: true, message: `Watcher started (${enabledGroups.length} group(s)).` };
+    }
+
+    async startDownloadByCaption(options = {}) {
+        if (
+            this.state === 'Running' ||
+            this.state === 'Starting' ||
+            this.state === 'Waiting for QR' ||
+            this.state === 'Confirming Download'
+        ) {
+            throw new Error(`Stop the watcher first before starting a Caption Download (currently ${this.state}).`);
+        }
+        if (this.state === 'Stopping') {
+            throw new Error('Watcher is currently stopping. Wait a moment and try again.');
+        }
+
+        const { parseCaptionQuery } = require('../whatsapp/captionMatcher');
+        const compiled = parseCaptionQuery({ query: options.query, matchMode: options.matchMode });
+        const groupNames = Array.isArray(options.groupNames)
+            ? options.groupNames.map((g) => String(g || '').trim()).filter(Boolean)
+            : [];
+        if (groupNames.length === 0) {
+            throw new Error('Select at least one WhatsApp group.');
+        }
+
+        this.pauseRequested = false;
+        this.stopRequested = false;
+        this.rescanRequested = false;
+        this.finishScanRequested = false;
+        this.progress = createInitialProgress();
+        this.state = 'Starting';
+        this.statusDetail = `Preparing caption search "${compiled.raw}"...`;
+        this.broadcastState({ immediate: true });
+
+        this._activeRunToken += 1;
+        const runToken = this._activeRunToken;
+        this._loopPromise = runDownloadByCaption(
+            this,
+            {
+                ...options,
+                groupNames,
+                query: compiled.raw,
+                matchMode: compiled.mode,
+            },
+            runToken
+        ).finally(() => {
+            if (this._activeRunToken === runToken) {
+                this._loopPromise = null;
+            }
+        });
+
+        return {
+            started: true,
+            message: `Scanning ${groupNames.length} group(s) for caption "${compiled.raw}"...`,
+        };
     }
 
     async _runFirstTimeGroupDiscovery() {
@@ -1168,7 +1277,181 @@ class WatcherController {
         };
     }
 
+    _buildScanReviewKey(item, index) {
+        if (!item) return `item-${index}`;
+        const base =
+            item.kind === 'album' ? item.albumId || item.messageId : getMessageKey(item);
+        return String(base || `item-${index}`);
+    }
+
+    _clearPendingScanConfirm(result = { confirmed: false, selectedItems: [] }) {
+        const pending = this._pendingScanConfirm;
+        this._pendingScanConfirm = null;
+        this.pendingScanReview = null;
+        if (pending && typeof pending.resolve === 'function') {
+            pending.resolve(result);
+        }
+    }
+
+    /**
+     * Pause after scanning a group and hold matched items in memory until the user
+     * explicitly confirms which items to download (or skips / stops).
+     */
+    awaitScanConfirmation(pendingPhotos, meta = {}) {
+        const items = Array.isArray(pendingPhotos) ? pendingPhotos : [];
+        if (items.length === 0) {
+            return Promise.resolve({ confirmed: false, selectedItems: [] });
+        }
+        this._clearPendingScanConfirm({ confirmed: false, selectedItems: [] });
+
+        const byKey = new Map();
+        const reviewItems = items.map((item, idx) => {
+            let key = this._buildScanReviewKey(item, idx);
+            if (byKey.has(key)) key = `${key}#${idx}`;
+            byKey.set(key, item);
+            const photoCount = Math.max(
+                1,
+                Number(item.estimatedRemaining || item.estimatedCount || 1)
+            );
+            return {
+                key,
+                kind: item.kind === 'album' ? 'album' : 'photo',
+                sender: String(item.senderNumber || item.sender || 'UnknownSender'),
+                timestamp: String(item.timestamp || ''),
+                caption: String(item.caption || ''),
+                photoCount,
+            };
+        });
+
+        const estimatedPhotos = reviewItems.reduce((sum, r) => sum + r.photoCount, 0);
+        const review = {
+            id: crypto.randomUUID(),
+            mode: meta.mode === 'caption' ? 'caption' : 'history',
+            groupName: String(meta.groupName || ''),
+            query: String(meta.query || ''),
+            scannedTotal: Number(meta.scannedTotal) || estimatedPhotos,
+            alreadyDownloaded: Number(meta.alreadyDownloaded) || 0,
+            skippedOutOfRange: Number(meta.skippedOutOfRange) || 0,
+            estimatedPhotos,
+            items: reviewItems,
+        };
+
+        this.pendingScanReview = review;
+        this.state = 'Confirming Download';
+        this.progress = {
+            ...this.progress,
+            phase: 'confirming',
+            currentGroup: review.groupName,
+            scannedTotal: review.scannedTotal,
+            alreadyDownloaded: review.alreadyDownloaded,
+            totalToDownload: estimatedPhotos,
+            completed: 0,
+            percent: 0,
+            currentLabel:
+                review.mode === 'caption'
+                    ? `Waiting to confirm ${estimatedPhotos} photo(s) matching "${review.query}" in "${review.groupName}"`
+                    : `Waiting to confirm ${estimatedPhotos} photo(s) in "${review.groupName}"`,
+        };
+        this.statusDetail = this.progress.currentLabel;
+        this.emitLog(
+            'info',
+            `Scan paused for confirmation: ${reviewItems.length} item(s) (~${estimatedPhotos} photo(s)) ready in "${review.groupName}".`,
+            null,
+            { module: 'whatsapp' }
+        );
+        this.broadcastState({ immediate: true });
+
+        return new Promise((resolve) => {
+            this._pendingScanConfirm = { reviewId: review.id, byKey, resolve };
+        });
+    }
+
+    confirmScanDownload(selectedKeys = []) {
+        if (!this._pendingScanConfirm || !this.pendingScanReview) {
+            throw new Error('No scanned photos are currently waiting for confirmation.');
+        }
+        const keys = Array.isArray(selectedKeys) ? selectedKeys.map((k) => String(k)) : [];
+        const { byKey } = this._pendingScanConfirm;
+        const selectedItems = [];
+        const seen = new Set();
+        for (const key of keys) {
+            if (seen.has(key)) continue;
+            const item = byKey.get(key);
+            if (item) {
+                seen.add(key);
+                selectedItems.push(item);
+            }
+        }
+        if (selectedItems.length === 0) {
+            throw new Error('Select at least one photo or album to download.');
+        }
+
+        const estimatedSelected = selectedItems.reduce(
+            (sum, item) => sum + Math.max(1, Number(item.estimatedRemaining || item.estimatedCount || 1)),
+            0
+        );
+        const groupName = this.pendingScanReview.groupName;
+        this.state = 'Running';
+        this.statusDetail = `Starting download of ~${estimatedSelected} selected photo(s) from "${groupName}"...`;
+        this._clearPendingScanConfirm({ confirmed: true, selectedItems });
+        this.emitLog(
+            'info',
+            `Confirmed download of ${selectedItems.length} item(s) (~${estimatedSelected} photo(s)) from "${groupName}".`,
+            null,
+            { module: 'whatsapp' }
+        );
+        this.broadcastState({ immediate: true });
+        return {
+            ok: true,
+            selectedCount: selectedItems.length,
+            message: `Starting download of ${estimatedSelected} selected photo(s) from "${groupName}".`,
+        };
+    }
+
+    cancelScanDownload() {
+        if (!this._pendingScanConfirm || !this.pendingScanReview) {
+            return { ok: true, message: 'No pending scan review to cancel.' };
+        }
+        const groupName = this.pendingScanReview.groupName;
+        this.state = 'Running';
+        this.statusDetail = `Skipped downloading scanned photos from "${groupName}".`;
+        this._clearPendingScanConfirm({ confirmed: false, selectedItems: [] });
+        this.emitLog(
+            'info',
+            `Skipped downloading scanned photos from "${groupName}".`,
+            null,
+            { module: 'whatsapp' }
+        );
+        this.broadcastState({ immediate: true });
+        return {
+            ok: true,
+            message: `Skipped downloading photos from "${groupName}".`,
+        };
+    }
+
+    finishScanAndReview() {
+        if (this.progress.phase !== 'scanning') {
+            return { ok: false, message: 'No group scan is currently running.' };
+        }
+        this.finishScanRequested = true;
+        this.statusDetail = 'Finishing scan early — preparing matched photos for review...';
+        this.emitLog(
+            'info',
+            'Early scan finish requested — opening review with photos found so far.',
+            null,
+            { module: 'whatsapp' }
+        );
+        this.broadcastState({ immediate: true });
+        return {
+            ok: true,
+            message: 'Stopping scan and opening review with photos found so far.',
+        };
+    }
+
     async requestRescan() {
+        if (this.state === 'Confirming Download') {
+            return { ok: false, message: 'Confirm or skip the pending scan review first.' };
+        }
         if (this.state === 'Running') {
             if (this.progress.phase === 'scanning' || this.progress.phase === 'downloading') {
                 return { ok: false, message: 'A history scan or download pass is already in progress.' };
@@ -1208,6 +1491,8 @@ class WatcherController {
         const prevState = this.state;
         this.stopRequested = true;
         this.pauseRequested = false;
+        this.finishScanRequested = false;
+        this._clearPendingScanConfirm({ confirmed: false, selectedItems: [] });
 
         if (typeof this.extractor.abortActiveLaunch === 'function') {
             this.extractor.abortActiveLaunch();

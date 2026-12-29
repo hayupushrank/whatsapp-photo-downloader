@@ -37,9 +37,11 @@ import {
 } from './api';
 import HomeOutlinedIcon from '@mui/icons-material/HomeOutlined';
 import { BatchesTable } from './components/BatchesTable';
+import { DownloadByCaptionDialog } from './components/DownloadByCaptionDialog';
 import { FloatingNoticeDock } from './components/FloatingNoticeDock';
 import { GroupPickerDialog } from './components/GroupPickerDialog';
 import { HelpDialog, type HelpDialogTab } from './components/HelpDialog';
+import { ScanPreviewDialog } from './components/ScanPreviewDialog';
 import { SimpleHomePage } from './components/home/SimpleHomePage';
 import { LoginGate } from './components/LoginGate';
 import { LogsAndRetryPanel } from './components/LogsAndRetryPanel';
@@ -165,6 +167,7 @@ export function App() {
         return () => window.clearTimeout(timer);
     }, [authState.checked, authState.authRequired, authState.authenticated]);
     const [groupPickerOpen, setGroupPickerOpen] = useState(false);
+    const [captionDialogOpen, setCaptionDialogOpen] = useState(false);
     const [syncingDisk, setSyncingDisk] = useState(false);
     const prevStateRef = useRef<string | null>(null);
     const [sheetsExportDialog, setSheetsExportDialog] = useState<{
@@ -237,7 +240,7 @@ export function App() {
         return () => window.removeEventListener('wa:auth-expired', handleExpired);
     }, []);
 
-    const { snapshot, logs, streamHealth } = useWatcherStream(authState.checked && authState.authenticated);
+    const { snapshot, logs, streamHealth, kdmpRevision } = useWatcherStream(authState.checked && authState.authenticated);
     const theme = useMemo(() => buildAppTheme(mode), [mode]);
 
     const handleLogout = useCallback(() => {
@@ -723,14 +726,12 @@ export function App() {
                             <Container
                                 maxWidth={false}
                                 sx={{
-                                    maxWidth:
-                                        activeSection === 'logs' || activeSection === 'inspector'
-                                            ? '100%'
-                                            : 1600,
+                                    maxWidth: '100%',
+                                    mx: 'auto',
                                     px:
                                         activeSection === 'logs' || activeSection === 'inspector'
                                             ? { xs: 1, sm: 1.25 }
-                                            : undefined,
+                                            : { xs: 1.5, sm: 2.5, lg: 3.5 },
                                     py:
                                         activeSection === 'logs' || activeSection === 'inspector'
                                             ? 1
@@ -767,16 +768,15 @@ export function App() {
                                                     validatedFolders.filter((f) => f.status === 'validated').length
                                                 }
                                                 onStartWatcher={handleStart}
-                                                onStopWatcher={() =>
-                                                    void runAction(() => stopWatcher(false), 'Watcher stopped.')
-                                                }
                                                 onOpenGroupPicker={() => setGroupPickerOpen(true)}
+                                                onOpenCaptionDownload={() => setCaptionDialogOpen(true)}
                                                 onGoToReview={() => setActiveSection('kdmp')}
                                                 onOpenValidatedFolder={() => handleOpenValidatedFolder()}
                                                 onOpenSheetsExport={() =>
                                                     handleOpenSheetsExport({ batch: null, filteredBatchIds: [] })
                                                 }
                                                 onOpenSettings={() => handleOpenSettings('groups')}
+                                                onNotify={showToast}
                                             />
                                         ) : (
                                             <Suspense
@@ -818,6 +818,7 @@ export function App() {
                                                 sheetsConfigured={sheetsConfigured}
                                                 defaultMasterSheetName={kdmpMasterSheetName}
                                                 defaultDriveSourceUrl={kdmpDriveSourceUrl}
+                                                kdmpRevision={kdmpRevision}
                                                 onOpenSettings={handleOpenKdmpSettings}
                                                 onNotify={showToast}
                                             />
@@ -831,6 +832,7 @@ export function App() {
                                             onSyncDisk={handleSyncDisk}
                                             onDeleteBatch={handleDeleteBatch}
                                             onOpenSheetsExport={handleOpenSheetsExport}
+                                            onOpenCaptionDownload={() => setCaptionDialogOpen(true)}
                                             onValidateBatch={(batch) =>
                                                 handleValidatePhotos({ batchIds: [batch.batchId] })
                                             }
@@ -876,6 +878,7 @@ export function App() {
                                             <InspectorPage
                                                 snapshot={snapshot}
                                                 target={inspectorTarget}
+                                                onOpenCaptionDownload={() => setCaptionDialogOpen(true)}
                                                 onNotify={showToast}
                                                 onBreadcrumbContextChange={setInspectorBreadcrumb}
                                             />
@@ -939,6 +942,19 @@ export function App() {
                         sheetsSettings={snapshot?.settings.googleSheets ?? null}
                         onClose={() => setSheetsExportDialog((prev) => ({ ...prev, open: false }))}
                         onOpenSettings={() => handleOpenSettings('system')}
+                        onNotify={showToast}
+                    />
+
+                    <DownloadByCaptionDialog
+                        open={captionDialogOpen}
+                        groups={snapshot?.settings.groups ?? []}
+                        fallbackGroupName={snapshot?.settings.groupName ?? ''}
+                        onClose={() => setCaptionDialogOpen(false)}
+                        onStarted={(msg) => showToast(msg, 'info')}
+                    />
+
+                    <ScanPreviewDialog
+                        review={snapshot?.runtime.pendingScanReview ?? null}
                         onNotify={showToast}
                     />
 

@@ -247,6 +247,10 @@ function initializeSchema(db) {
             db.exec('ALTER TABLE kdmp_sites ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;');
         }
         db.exec('CREATE INDEX IF NOT EXISTS idx_kdmp_sites_sort_order ON kdmp_sites(sort_order ASC, photo_count DESC);');
+        const kdmpPhotoCols = db.prepare('PRAGMA table_info(kdmp_photos)').all();
+        if (kdmpPhotoCols.length > 0 && !kdmpPhotoCols.some((c) => c.name === 'review_status')) {
+            db.exec("ALTER TABLE kdmp_photos ADD COLUMN review_status TEXT NOT NULL DEFAULT '';");
+        }
     } catch {
         // Ignore if table not yet created
     }

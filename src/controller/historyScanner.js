@@ -2,6 +2,7 @@ const {
     extractAnchorCode,
     resolveGroupOutputFolder,
 } = require('../services/batcher');
+const { syncWhatsAppBatchPhotosToKdmp } = require('../storage/kdmpQueries');
 const { resolveEffectiveDateRange } = require('../storage/defaults');
 const {
     evaluateDateRange,
@@ -23,12 +24,13 @@ const {
 
 function createInitialProgress() {
     return {
-        phase: 'idle', // 'idle' | 'scanning' | 'downloading' | 'monitoring'
+        phase: 'idle', // 'idle' | 'scanning' | 'confirming' | 'downloading' | 'monitoring'
         currentGroup: null,
         groupIndex: 0,
         totalGroups: 0,
         scannedTotal: 0,
         alreadyDownloaded: 0,
+        matchedCount: 0,
         totalToDownload: 0,
         completed: 0,
         savedCount: 0,
@@ -313,12 +315,58 @@ async function downloadPhotoQueue(controller, pendingItems, uploader, settings, 
     }
 
     // Finalize batch status from 'Saving' -> 'Done' (unless already 'Partial/Error')
+    const touchedBatches = [];
     for (const batchId of touchedBatchIds) {
         const batch = controller.storage.getBatchById(batchId);
         if (batch && batch.status === 'Saving') {
             await controller.storage.setBatchStatus(batchId, 'Done');
         }
+        const refreshed = controller.storage.getBatchById(batchId);
+        if (refreshed) touchedBatches.push(refreshed);
     }
+
+    // Automatically index newly downloaded WhatsApp batches into the KDMP datatable
+    if (touchedBatches.length > 0 && controller.storage.db) {
+        try {
+            const syncRes = syncWhatsAppBatchPhotosToKdmp(
+                controller.storage.db,
+                touchedBatches,
+                settings.driveSyncFolder
+            );
+            if (syncRes.indexedPhotos > 0 || syncRes.createdSites > 0) {
+                controller.emitLog(
+                    'info',
+                    `Auto-synced ${syncRes.indexedPhotos} new WhatsApp photo(s) to KDMP List (${syncRes.createdSites} new site(s)).`,
+                    null,
+                    { module: 'storage' }
+                );
+                if (typeof controller.notifyKdmpUpdated === 'function') {
+                    controller.notifyKdmpUpdated({
+                        source: 'whatsapp',
+                        indexedPhotos: syncRes.indexedPhotos,
+                        createdSites: syncRes.createdSites,
+                    });
+                }
+            }
+            if (Array.isArray(syncRes.unmatchedBatches) && syncRes.unmatchedBatches.length > 0) {
+                const unlinkedPhotos = syncRes.unmatchedBatches.reduce(
+                    (sum, b) => sum + (Number(b.photoCount) || 0),
+                    0
+                );
+                controller.emitLog(
+                    'warn',
+                    `${syncRes.unmatchedBatches.length} newly downloaded batch(es) (${unlinkedPhotos} photo(s)) had no caption/location and stayed unlinked in KDMP List.`,
+                    null,
+                    { module: 'storage' }
+                );
+            }
+        } catch (err) {
+            controller.emitLog('warn', `Auto-sync to KDMP List skipped: ${err.message}`, null, {
+                module: 'storage',
+            });
+        }
+    }
+
     await controller.storage.flush();
     controller.broadcastState();
 
@@ -388,15 +436,17 @@ async function runHistoryScanAndDownload(controller, uploader, settings, shouldI
                 totalGroups,
                 scannedTotal,
                 alreadyDownloaded,
+                matchedCount: pendingCount,
                 totalToDownload: pendingCount,
                 scrollSteps,
                 percent: 0,
-                currentLabel: `Scanning "${groupName}" (step ${scrollSteps}) — found ${scannedTotal} photo(s): ${pendingCount} not downloaded yet, ${alreadyDownloaded} already saved${skipNote}`,
+                currentLabel: `Scanning "${groupName}" (${groupIndex}/${totalGroups}, step ${scrollSteps}) — found ${scannedTotal} photo(s): ${pendingCount} not downloaded yet, ${alreadyDownloaded} already saved${skipNote}`,
             };
             controller.statusDetail = controller.progress.currentLabel;
             controller.broadcastState();
         },
         shouldInterrupt,
+        shouldFinishEarly: () => Boolean(controller.finishScanRequested),
         scrollDelayMinMs: settings.scrollDelayMinMs,
         scrollDelayMaxMs: settings.scrollDelayMaxMs,
         maxSteps,
@@ -448,7 +498,43 @@ async function runHistoryScanAndDownload(controller, uploader, settings, shouldI
         return true;
     }
 
-    await downloadPhotoQueue(controller, pendingPhotos, uploader, settings, {
+    let itemsToDownload = pendingPhotos;
+    const wasFinishedEarly = Boolean(scanResult.finishedEarly || controller.finishScanRequested);
+    controller.finishScanRequested = false;
+    if (!groupCtx.skipConfirm && typeof controller.awaitScanConfirmation === 'function') {
+        const decision = await controller.awaitScanConfirmation(pendingPhotos, {
+            mode: 'history',
+            groupName,
+            scannedTotal: scanResult.scannedTotal,
+            alreadyDownloaded: scanResult.alreadyDownloadedCount,
+            skippedOutOfRange,
+        });
+        if (controller.stopRequested) return false;
+        if (!decision || !decision.confirmed || !decision.selectedItems?.length) {
+            controller.progress = {
+                ...createInitialProgress(),
+                phase: 'monitoring',
+                currentGroup: groupName,
+                groupIndex,
+                totalGroups,
+                scannedTotal: scanResult.scannedTotal,
+                alreadyDownloaded: scanResult.alreadyDownloadedCount,
+                totalToDownload: 0,
+                completed: 0,
+                percent: 100,
+                scrollSteps: scanResult.scrollSteps,
+                currentLabel: wasFinishedEarly
+                    ? `Stopped scan early and skipped download for "${groupName}".`
+                    : `Skipped download for "${groupName}" (${estimatedPendingTotal} matched photo(s) left undownloaded). Monitoring for new photos.`,
+            };
+            controller.statusDetail = controller.progress.currentLabel;
+            controller.broadcastState();
+            return true;
+        }
+        itemsToDownload = decision.selectedItems;
+    }
+
+    await downloadPhotoQueue(controller, itemsToDownload, uploader, settings, {
         groupName,
         outputRoot,
         groupIndex,

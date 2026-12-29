@@ -689,7 +689,9 @@ async function scanFullGroupHistory(extractor, {
     dateRange = null,
     earlyStopBufferSteps = 2,
     onProgress,
+    countMatched,
     shouldInterrupt,
+    shouldFinishEarly,
     scrollDelayMinMs = 2000,
     scrollDelayMaxMs = 4500,
     maxSteps = 5000,
@@ -714,6 +716,7 @@ async function scanFullGroupHistory(extractor, {
     let scrollSteps = 0;
     let reachedTop = false;
     let stoppedEarlyByDate = false;
+    let finishedEarly = false;
     let beforeStartStreak = 0;
     let interrupted = false;
 
@@ -749,7 +752,11 @@ async function scanFullGroupHistory(extractor, {
             }
         }
 
-        return { scannedTotal, alreadyDownloaded, pendingCount, skippedOutOfRangeCount, scrollSteps };
+        const matchedCount =
+            typeof countMatched === 'function'
+                ? countMatched(orderedIds.map((id) => itemsById.get(id)).filter(Boolean))
+                : pendingCount;
+        return { scannedTotal, alreadyDownloaded, pendingCount, matchedCount, skippedOutOfRangeCount, scrollSteps };
     };
 
     const checkEarlyStop = (viewportItems) => {
@@ -779,6 +786,10 @@ async function scanFullGroupHistory(extractor, {
             interrupted = true;
             break;
         }
+        if (shouldFinishEarly && shouldFinishEarly()) {
+            finishedEarly = true;
+            break;
+        }
 
         if (checkEarlyStop(visiblePhotos)) {
             stoppedEarlyByDate = true;
@@ -806,7 +817,7 @@ async function scanFullGroupHistory(extractor, {
         }
     }
 
-    if (!interrupted && !stoppedEarlyByDate) {
+    if (!interrupted && !stoppedEarlyByDate && !finishedEarly) {
         const topPhotos = await scanVisiblePhotoMessages(extractor.page, mediaFilters);
         mergeChronologicalPhotoPass(orderedIds, itemsById, topPhotos);
         if (typeof onProgress === 'function') onProgress(computeCounts());
@@ -840,6 +851,7 @@ async function scanFullGroupHistory(extractor, {
         scrollSteps,
         reachedTop,
         stoppedEarlyByDate,
+        finishedEarly,
         interrupted,
     };
 }

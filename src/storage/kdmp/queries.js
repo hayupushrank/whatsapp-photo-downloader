@@ -47,6 +47,7 @@ function mapPhotoRow(r) {
         mimeType: r.mime_type || 'image/jpeg',
         sortOrder: Number(r.sort_order) || 0,
         createdAt: r.created_at || '',
+        reviewStatus: r.review_status || '',
         imageUrl: baseUrl,
         thumbUrl: `${baseUrl}?thumb=1`,
     };
@@ -240,6 +241,46 @@ function getKdmpDetail(db, nikKdmp) {
         .prepare('SELECT * FROM kdmp_photos WHERE nik_kdmp = ? ORDER BY source ASC, sort_order ASC, id ASC')
         .all(norm)
         .map(mapPhotoRow);
+
+    // Enrich each photo with live validation_status, sop_category & batchId from `photos` table
+    const batchIds = new Set();
+    const parsedByPhotoId = new Map();
+    for (const p of photos) {
+        if (p.source === 'whatsapp' && p.sourceKey && p.sourceKey.includes('::')) {
+            const sep = p.sourceKey.indexOf('::');
+            const batchId = p.sourceKey.slice(0, sep);
+            const waFilename = p.sourceKey.slice(sep + 2);
+            batchIds.add(batchId);
+            parsedByPhotoId.set(p.id, { batchId, waFilename });
+        }
+    }
+    const metaByKey = new Map();
+    if (batchIds.size > 0) {
+        try {
+            const ids = Array.from(batchIds);
+            const ph = ids.map(() => '?').join(',');
+            const metaRows = db
+                .prepare(
+                    `SELECT batch_id, filename, validation_status, sop_category, review_note
+                     FROM photos WHERE batch_id IN (${ph})`
+                )
+                .all(...ids);
+            for (const m of metaRows) {
+                metaByKey.set(`${m.batch_id}::${m.filename}`, m);
+            }
+        } catch {
+            // `photos` table may be absent in stripped unit tests
+        }
+    }
+    for (const p of photos) {
+        const parsed = parsedByPhotoId.get(p.id);
+        const meta = parsed ? metaByKey.get(`${parsed.batchId}::${parsed.waFilename}`) : null;
+        p.batchId = parsed ? parsed.batchId : '';
+        p.waFilename = parsed ? parsed.waFilename : '';
+        p.sopCategory = meta?.sop_category || '';
+        p.validationStatus = meta?.validation_status || p.reviewStatus || 'pending';
+        p.reviewNote = meta?.review_note || '';
+    }
     const validationLogs = db
         .prepare(
             'SELECT id, nik_kdmp AS nikKdmp, nama_kdmp AS namaKdmp, photo_count AS photoCount, status, reason, collage_drive_url AS collageDriveUrl, validated_at AS validatedAt, exported_at AS exportedAt FROM kdmp_validation_logs WHERE nik_kdmp = ? ORDER BY id DESC LIMIT 40'
@@ -261,6 +302,66 @@ function getKdmpPhotoById(db, nikKdmp, photoId) {
     return row ? mapPhotoRow(row) : null;
 }
 
+/**
+ * Distinct Village (Desa) and District (Kecamatan) suggestions merged from `kdmp_sites`
+ * and existing batch photos, with village -> district mapping for auto-fill UX.
+ */
+function listLocationSuggestions(db) {
+    const villageMap = new Map(); // lower -> display
+    const districtMap = new Map(); // lower -> display
+    const villageToDistricts = new Map(); // lowerVillage -> Map(lowerDist -> displayDist)
+
+    const record = (villageRaw, districtRaw) => {
+        const v = String(villageRaw || '').trim();
+        const d = String(districtRaw || '').trim();
+        if (v) {
+            const vk = v.toLowerCase();
+            if (!villageMap.has(vk)) villageMap.set(vk, v);
+            if (d) {
+                if (!villageToDistricts.has(vk)) villageToDistricts.set(vk, new Map());
+                villageToDistricts.get(vk).set(d.toLowerCase(), d);
+            }
+        }
+        if (d) {
+            const dk = d.toLowerCase();
+            if (!districtMap.has(dk)) districtMap.set(dk, d);
+        }
+    };
+
+    if (db) {
+        try {
+            const sites = db
+                .prepare("SELECT DISTINCT desa, kecamatan FROM kdmp_sites WHERE desa != '' OR kecamatan != ''")
+                .all();
+            for (const s of sites) record(s.desa, s.kecamatan);
+        } catch {
+            // Table may not exist yet in stripped unit tests
+        }
+        try {
+            const photos = db
+                .prepare("SELECT DISTINCT village, district FROM photos WHERE village != '' OR district != ''")
+                .all();
+            for (const p of photos) record(p.village, p.district);
+        } catch {
+            // Table may not exist yet in stripped unit tests
+        }
+    }
+
+    const pairs = {};
+    for (const [vk, distMap] of villageToDistricts.entries()) {
+        if (distMap.size === 1) {
+            pairs[vk] = Array.from(distMap.values())[0];
+        }
+    }
+
+    const sortAlpha = (a, b) => a.localeCompare(b, 'id', { sensitivity: 'base' });
+    return {
+        villages: Array.from(villageMap.values()).sort(sortAlpha),
+        districts: Array.from(districtMap.values()).sort(sortAlpha),
+        villageToDistrict: pairs,
+    };
+}
+
 module.exports = {
     mapSiteRow,
     mapPhotoRow,
@@ -271,4 +372,5 @@ module.exports = {
     listKdmpSitesForExport,
     getKdmpDetail,
     getKdmpPhotoById,
+    listLocationSuggestions,
 };

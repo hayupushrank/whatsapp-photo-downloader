@@ -5,6 +5,7 @@ import {
     Button,
     Checkbox,
     Chip,
+    CircularProgress,
     Divider,
     FormControl,
     FormControlLabel,
@@ -21,10 +22,13 @@ import {
     Tooltip,
     Typography,
 } from '@mui/material';
+import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
+import CloseIcon from '@mui/icons-material/Close';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import DriveFileRenameOutlineIcon from '@mui/icons-material/DriveFileRenameOutline';
 import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
+import MoreVertIcon from '@mui/icons-material/MoreVert';
 import PhotoLibraryOutlinedIcon from '@mui/icons-material/PhotoLibraryOutlined';
 import PlaceOutlinedIcon from '@mui/icons-material/PlaceOutlined';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
@@ -45,6 +49,7 @@ import {
     DOC_CATEGORY_ID,
     type InspectorDraftValues,
 } from './inspectorDraft';
+import { LocationAutocomplete, useLocationSuggestions } from './LocationSuggestFields';
 import { MiniGpsMap } from './MiniGpsMap';
 
 export { buildDocAuditPayload, type InspectorDraftValues };
@@ -57,6 +62,7 @@ interface InspectorDetailPaneProps {
     reanalyzing: boolean;
     onDecision: (action: 'approve' | 'reject' | 'needs_review', draft: InspectorDraftValues) => void;
     onReanalyze: () => void;
+    onOpenActionMenu?: (anchor: HTMLElement) => void;
     onCollapse?: () => void;
     draftRef?: React.MutableRefObject<InspectorDraftValues | null>;
 }
@@ -65,6 +71,10 @@ export function InspectorDetailPane({
     photo,
     folderPhotos,
     folderScopeLabel,
+    busy,
+    reanalyzing,
+    onDecision,
+    onOpenActionMenu,
     onCollapse,
     draftRef,
 }: InspectorDetailPaneProps) {
@@ -73,6 +83,21 @@ export function InspectorDetailPane({
     const [activeTab, setActiveTab] = useState<number>(0);
     const [simpleChecklistOpen, setSimpleChecklistOpen] = useState<boolean>(false);
     const [draft, setDraft] = useState<InspectorDraftValues>(() => buildInitialDraft(photo));
+    const locationSuggestions = useLocationSuggestions(Boolean(photo));
+
+    const handleVillageChange = (nextVillage: string) => {
+        updateDraft((prev) => {
+            const matchedDistrict =
+                !prev.district.trim() && nextVillage.trim()
+                    ? locationSuggestions.villageToDistrict[nextVillage.trim().toLowerCase()] || ''
+                    : '';
+            return {
+                ...prev,
+                village: nextVillage,
+                district: matchedDistrict || prev.district,
+            };
+        });
+    };
 
     useEffect(() => {
         const next = buildInitialDraft(photo);
@@ -326,27 +351,23 @@ export function InspectorDetailPane({
 
                         <Divider />
 
-                        {/* 3. Plain Village & District Names */}
+                        {/* 3. Plain Village & District Names with autocomplete suggestions */}
                         <Stack spacing={1.1}>
                             <Typography variant="caption" fontWeight={700} color="text.secondary">
                                 {t('simple.inspector.locationTitle')}
                             </Typography>
-                            <TextField
-                                size="small"
-                                fullWidth
+                            <LocationAutocomplete
                                 label={t('inspector.village')}
                                 value={draft.village}
-                                onChange={(e) =>
-                                    updateDraft((prev) => ({ ...prev, village: e.target.value }))
-                                }
+                                options={locationSuggestions.villages}
+                                onChange={handleVillageChange}
                             />
-                            <TextField
-                                size="small"
-                                fullWidth
+                            <LocationAutocomplete
                                 label={t('inspector.district')}
                                 value={draft.district}
-                                onChange={(e) =>
-                                    updateDraft((prev) => ({ ...prev, district: e.target.value }))
+                                options={locationSuggestions.districts}
+                                onChange={(val) =>
+                                    updateDraft((prev) => ({ ...prev, district: val }))
                                 }
                             />
                         </Stack>
@@ -712,19 +733,17 @@ export function InspectorDetailPane({
                         </Stack>
 
                         <Stack direction="row" spacing={1}>
-                            <TextField
-                                size="small"
-                                fullWidth
+                            <LocationAutocomplete
                                 label="District (Kecamatan)"
                                 value={draft.district}
-                                onChange={(e) => updateDraft((prev) => ({ ...prev, district: e.target.value }))}
+                                options={locationSuggestions.districts}
+                                onChange={(val) => updateDraft((prev) => ({ ...prev, district: val }))}
                             />
-                            <TextField
-                                size="small"
-                                fullWidth
+                            <LocationAutocomplete
                                 label="Village (Desa)"
                                 value={draft.village}
-                                onChange={(e) => updateDraft((prev) => ({ ...prev, village: e.target.value }))}
+                                options={locationSuggestions.villages}
+                                onChange={handleVillageChange}
                             />
                         </Stack>
 
@@ -853,6 +872,95 @@ export function InspectorDetailPane({
             </Box>
                 </>
             )}
+
+            {/* Pinned Single-Line Approve / Reject Footer at Bottom of Right Panel */}
+            <Box
+                sx={{
+                    px: 1.25,
+                    py: 1,
+                    borderTop: 1,
+                    borderColor: 'divider',
+                    bgcolor: 'background.paper',
+                    flexShrink: 0,
+                }}
+            >
+                <Stack direction="row" spacing={0.85} alignItems="center">
+                    <Tooltip title={`${t('inspector.action.approve')} (A)`} arrow>
+                        <Box sx={{ flex: 1, minWidth: 0 }}>
+                            <Button
+                                fullWidth
+                                size="small"
+                                variant="contained"
+                                color="success"
+                                startIcon={
+                                    busy ? (
+                                        <CircularProgress size={14} color="inherit" />
+                                    ) : (
+                                        <CheckCircleOutlineIcon fontSize="small" />
+                                    )
+                                }
+                                disabled={busy || reanalyzing}
+                                onClick={() => onDecision('approve', draft)}
+                                sx={{
+                                    height: 36,
+                                    whiteSpace: 'nowrap',
+                                    fontWeight: 700,
+                                    fontSize: '0.8rem',
+                                }}
+                            >
+                                {t('inspector.action.approve')}
+                            </Button>
+                        </Box>
+                    </Tooltip>
+                    <Tooltip title={`${t('inspector.action.reject')} (R)`} arrow>
+                        <Box sx={{ flex: 1, minWidth: 0 }}>
+                            <Button
+                                fullWidth
+                                size="small"
+                                variant="contained"
+                                color="error"
+                                startIcon={<CloseIcon fontSize="small" />}
+                                disabled={busy || reanalyzing}
+                                onClick={() => onDecision('reject', draft)}
+                                sx={{
+                                    height: 36,
+                                    whiteSpace: 'nowrap',
+                                    fontWeight: 700,
+                                    fontSize: '0.8rem',
+                                }}
+                            >
+                                {t('inspector.action.reject')}
+                            </Button>
+                        </Box>
+                    </Tooltip>
+                    {onOpenActionMenu && (
+                        <Tooltip title={t('inspector.moreActions')} arrow>
+                            <span>
+                                <IconButton
+                                    size="small"
+                                    disabled={busy || reanalyzing}
+                                    onClick={(e) => onOpenActionMenu(e.currentTarget)}
+                                    sx={{
+                                        border: 1,
+                                        borderColor: 'divider',
+                                        borderRadius: 1.5,
+                                        width: 36,
+                                        height: 36,
+                                        flexShrink: 0,
+                                    }}
+                                >
+                                    {reanalyzing ? (
+                                        <CircularProgress size={14} />
+                                    ) : (
+                                        <MoreVertIcon fontSize="small" />
+                                    )}
+                                </IconButton>
+                            </span>
+                        </Tooltip>
+                    )}
+                </Stack>
+            </Box>
+
             <SopSampleLightbox
                 open={sampleLightboxOpen}
                 allSamples={allSopSamples}

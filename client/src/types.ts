@@ -3,13 +3,14 @@ export type WatcherState =
     | 'Starting'
     | 'Waiting for QR'
     | 'Selecting Groups'
+    | 'Confirming Download'
     | 'Running'
     | 'Pausing'
     | 'Paused'
     | 'Stopping'
     | 'Error';
 
-export type ProgressPhase = 'idle' | 'scanning' | 'downloading' | 'monitoring';
+export type ProgressPhase = 'idle' | 'scanning' | 'confirming' | 'downloading' | 'monitoring';
 
 export type BatchStatus = 'Queued' | 'Saving' | 'Done' | 'Partial/Error';
 
@@ -206,6 +207,7 @@ export interface ProgressState {
     totalGroups?: number;
     scannedTotal: number;
     alreadyDownloaded: number;
+    matchedCount?: number;
     totalToDownload: number;
     completed: number;
     savedCount: number;
@@ -254,10 +256,32 @@ export interface DiscoveredChatsState {
     error: string | null;
 }
 
+export interface PendingScanReviewItem {
+    key: string;
+    kind: 'photo' | 'album';
+    sender: string;
+    timestamp: string;
+    caption: string;
+    photoCount: number;
+}
+
+export interface PendingScanReview {
+    id: string;
+    mode: 'history' | 'caption';
+    groupName: string;
+    query: string;
+    scannedTotal: number;
+    alreadyDownloaded: number;
+    skippedOutOfRange: number;
+    estimatedPhotos: number;
+    items: PendingScanReviewItem[];
+}
+
 export interface RuntimeStatus {
     state: WatcherState;
     statusDetail: string;
     currentBatch: string | null;
+    pendingScanReview?: PendingScanReview | null;
     progress: ProgressState;
     validation?: ValidationProgress;
     discoveredChats?: DiscoveredChatsState;
@@ -739,6 +763,12 @@ export interface KdmpPhotoItem {
     mimeType: string;
     sortOrder: number;
     createdAt: string;
+    reviewStatus?: string;
+    validationStatus?: 'pending' | 'validated' | 'needs_review' | 'rejected' | 'error';
+    sopCategory?: string;
+    batchId?: string;
+    waFilename?: string;
+    reviewNote?: string;
     imageUrl: string;
     thumbUrl: string;
 }

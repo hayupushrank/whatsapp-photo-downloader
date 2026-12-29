@@ -397,7 +397,7 @@ test('controller: two-phase history scan counts undownloaded photos then downloa
     downloadOrder.length = 0;
     observedProgress.length = 0;
 
-    const done = await controller._runHistoryScanAndDownload(uploader, settings, () => false);
+    const done = await controller._runHistoryScanAndDownload(uploader, settings, () => false, { skipConfirm: true });
     assert.equal(done, true);
     assert.deepEqual(downloadOrder, ['hist-1', 'hist-3', 'hist-4']);
 
@@ -562,7 +562,7 @@ test('controller: hidden +N album extraction reconciles progress bar, skips vide
     const uploader = new LocalDriveSyncUploader(syncDir);
     const settings = storage.getSettings();
 
-    const ok = await controller._runHistoryScanAndDownload(uploader, settings, () => false);
+    const ok = await controller._runHistoryScanAndDownload(uploader, settings, () => false, { skipConfirm: true });
     assert.equal(ok, true);
 
     assert.ok(observedProgress.some((p) => p.phase === 'scanning' && p.totalToDownload === 41));
@@ -1194,4 +1194,169 @@ test('WhatsAppExtractor 2-tab mode: close() keeps Tab 1 (appPage) open and close
     assert.equal(ctxClosed, true);
     assert.equal(extractor.context, null);
     assert.equal(extractor.appPage, null);
+});
+
+test('controller: scan pauses in Confirming Download, supports subset confirm, cancel, and stop unblock', async () => {
+    const tmpDir = await makeTempDir('wa-scan-confirm-test-');
+    const syncDir = path.join(tmpDir, 'Drive');
+    const statePath = path.join(tmpDir, 'state.json');
+    const storage = new StateStorage(statePath);
+    const ts = new Date(2026, 11, 22, 10, 0, 0).toISOString();
+
+    const scanned = [
+        {
+            kind: 'photo',
+            messageId: 'confirm-1',
+            sender: 'Driver A',
+            senderNumber: '+62 811-0001',
+            timestamp: ts,
+            caption: 'KDMP Desa A',
+            estimatedRemaining: 1,
+        },
+        {
+            kind: 'photo',
+            messageId: 'confirm-2',
+            sender: 'Driver B',
+            senderNumber: '+62 811-0002',
+            timestamp: ts,
+            caption: 'KDMP Desa B',
+            estimatedRemaining: 1,
+        },
+    ];
+    const downloadedIds = [];
+
+    const mockExtractor = {
+        isOpen: () => true,
+        launch: async () => {},
+        close: async () => {},
+        waitForLogin: async () => true,
+        openGroup: async (g) => g,
+        scrollToBottom: async () => {},
+        scanFullGroupHistory: async () => ({
+            allPhotos: scanned,
+            pendingPhotos: scanned,
+            alreadyDownloadedCount: 0,
+            scannedTotal: 2,
+            estimatedPendingPhotos: 2,
+            scrollSteps: 1,
+            reachedTop: true,
+            interrupted: false,
+        }),
+        extractPhotoByMessageId: async (id) => {
+            downloadedIds.push(id);
+            return {
+                buffer: Buffer.from(`bytes-${id}`),
+                mimeType: 'image/jpeg',
+                originalFilename: null,
+                isThumbnailFallback: false,
+            };
+        },
+    };
+
+    const controller = new WatcherController({
+        storage,
+        extractorFactory: () => mockExtractor,
+        uploaderFactory: (s) => new LocalDriveSyncUploader(s.driveSyncFolder),
+    });
+    await controller.init();
+    await storage.updateSettings({
+        groupName: 'Test Confirm Group',
+        driveSyncFolder: syncDir,
+        mediaFilters: { minFileSizeKb: 0, minImageDimensionPx: 0 },
+        sopFilter: { enabled: false },
+        saveDelayMinMs: 300,
+        saveDelayMaxMs: 300,
+    });
+
+    const uploader = new LocalDriveSyncUploader(syncDir);
+    const settings = storage.getSettings();
+
+    // 1) Confirming a subset downloads ONLY the selected photo
+    const runPromise = controller._runHistoryScanAndDownload(uploader, settings, () => false);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(controller.state, 'Confirming Download');
+    assert.equal(controller.pendingScanReview.items.length, 2);
+    assert.equal(downloadedIds.length, 0);
+
+    const confirmRes = controller.confirmScanDownload(['confirm-2']);
+    assert.equal(confirmRes.ok, true);
+    assert.equal(confirmRes.selectedCount, 1);
+
+    const ok1 = await runPromise;
+    assert.equal(ok1, true);
+    assert.deepEqual(downloadedIds, ['confirm-2']);
+    assert.equal(controller.pendingScanReview, null);
+
+    // 2) Cancelling downloads 0 additional items
+    downloadedIds.length = 0;
+    const cancelRun = controller._runHistoryScanAndDownload(uploader, settings, () => false);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(controller.state, 'Confirming Download');
+    const cancelRes = controller.cancelScanDownload();
+    assert.equal(cancelRes.ok, true);
+    const ok2 = await cancelRun;
+    assert.equal(ok2, true);
+    assert.deepEqual(downloadedIds, []);
+    assert.equal(controller.pendingScanReview, null);
+
+    // 3) Stopping while confirming unblocks immediately without hanging
+    const stopRun = controller._runHistoryScanAndDownload(uploader, settings, () => false);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(controller.state, 'Confirming Download');
+    const stopRes = await controller.stop({ closeBrowser: true });
+    assert.equal(stopRes.stopped, true);
+    const ok3 = await stopRun;
+    assert.equal(ok3, false);
+    assert.equal(controller.pendingScanReview, null);
+    assert.equal(controller.state, 'Idle');
+
+    await storage.flush();
+    storage.close();
+    await fsp.rm(tmpDir, { recursive: true, force: true });
+});
+
+
+test('WhatsAppExtractor sidebar search: supports <input> selectors, trigger click, and #pane-side scroll fallback', async () => {
+    const { SELECTORS } = require('../src/whatsapp/selectors');
+    assert.ok(SELECTORS.sidebarSearchBox.some((s) => s.includes('input[type="text"]')));
+    assert.ok(SELECTORS.sidebarSearchBox.some((s) => s.includes('input[type="search"]')));
+    assert.ok(Array.isArray(SELECTORS.sidebarSearchTrigger) && SELECTORS.sidebarSearchTrigger.length > 0);
+
+    // 1) _locateSidebarSearchBox clicks sidebarSearchTrigger when search input is initially collapsed
+    let triggerClicked = false;
+    const fakeInput = {
+        isVisible: async () => triggerClicked,
+        click: async () => {},
+        evaluate: async () => 'input',
+        inputValue: async () => 'old query',
+    };
+    const fakeTrigger = {
+        isVisible: async () => !triggerClicked,
+        click: async () => { triggerClicked = true; },
+    };
+
+    const extractor = new WhatsAppExtractor({ logFn: () => {}, onStatusHint: () => {} });
+    extractor.page = {
+        locator: (sel) => ({
+            first: () => (SELECTORS.sidebarSearchTrigger.includes(sel) ? fakeTrigger : fakeInput),
+        }),
+    };
+
+    const found = await extractor._locateSidebarSearchBox(() => false, 500);
+    assert.equal(triggerClicked, true);
+    assert.equal(found, fakeInput);
+    assert.equal(await extractor._readSearchBoxValue(found), 'old query');
+
+    // 2) _scrollChatListToFindGroup finds group after scrolling #pane-side
+    let scrollCalls = 0;
+    extractor.page = {
+        evaluate: async () => {
+            scrollCalls += 1;
+            return true;
+        },
+    };
+    extractor._clickGroupInChatList = async () => scrollCalls >= 2;
+    const scrolledFound = await extractor._scrollChatListToFindGroup('Target Group', () => false, 5);
+    assert.equal(scrolledFound, true);
+    assert.equal(scrollCalls, 2);
 });

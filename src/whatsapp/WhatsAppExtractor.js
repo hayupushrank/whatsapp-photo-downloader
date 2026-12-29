@@ -28,6 +28,7 @@ const {
     scanVisiblePhotoMessages,
     scanFullGroupHistory,
 } = require('./chatScanner');
+const { searchGroupByCaption } = require('./inChatSearch');
 const { extractAlbumPhotos, extractPhotoByMessageId } = require('./mediaViewer');
 
 const DESKTOP_CHROME_UA =
@@ -528,25 +529,32 @@ class WhatsAppExtractor {
         let clicked = await this._clickGroupInChatList(target);
 
         if (!clicked) {
-            const searchBox = await this._findFirstVisible(SELECTORS.sidebarSearchBox);
-            if (!searchBox) {
-                throw new Error(
-                    'Could not locate WhatsApp Web sidebar search box. See SELECTORS.sidebarSearchBox in src/whatsapp/selectors.js.'
-                );
-            }
-
-            await searchBox.click();
-            await this.page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
-            await this.page.keyboard.press('Backspace');
-            await this.page.keyboard.type(target, { delay: 65 });
-
-            await interruptibleSleep(1500, shouldInterrupt);
+            const searchBox = await this._locateSidebarSearchBox(shouldInterrupt);
             if (shouldInterrupt && shouldInterrupt()) return null;
 
-            clicked = await this._clickGroupInChatList(target);
-            if (!clicked) {
-                await this.page.keyboard.press('Escape').catch(() => { });
-                throw new Error(`WhatsApp group "${target}" not found in chat list. Verify exact group name spelling.`);
+            if (searchBox) {
+                await this._clearAndTypeSidebarSearch(searchBox, target);
+                await interruptibleSleep(1500, shouldInterrupt);
+                if (shouldInterrupt && shouldInterrupt()) return null;
+
+                clicked = await this._clickGroupInChatList(target);
+                if (!clicked) {
+                    await this.page.keyboard.press('Escape').catch(() => { });
+                    throw new Error(`WhatsApp group "${target}" not found in chat list. Verify exact group name spelling.`);
+                }
+            } else {
+                // Fallback: scroll through #pane-side directly when search input DOM changed or is unavailable
+                this.log('warn', 'Sidebar search box not found — scrolling chat list directly to locate group...');
+                clicked = await this._scrollChatListToFindGroup(target, shouldInterrupt);
+                if (shouldInterrupt && shouldInterrupt()) return null;
+
+                if (!clicked) {
+                    const diag = await this._collectSidebarSearchDiagnostics();
+                    this.log('warn', `Sidebar DOM diagnostics: ${diag}`);
+                    throw new Error(
+                        'Could not locate WhatsApp Web sidebar search box or target group in chat list. See SELECTORS.sidebarSearchBox in src/whatsapp/selectors.js.'
+                    );
+                }
             }
         }
 
@@ -572,11 +580,97 @@ class WhatsAppExtractor {
         }
     }
 
+    async _locateSidebarSearchBox(shouldInterrupt, timeoutMs = 6000) {
+        const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 0);
+        let triedTrigger = false;
+
+        while (true) {
+            const found = await this._findFirstVisible(SELECTORS.sidebarSearchBox);
+            if (found) return found;
+
+            if (!triedTrigger) {
+                triedTrigger = true;
+                const trigger = await this._findFirstVisible(SELECTORS.sidebarSearchTrigger || []);
+                if (trigger) {
+                    await trigger.click().catch(() => { });
+                    await interruptibleSleep(450, shouldInterrupt);
+                    if (shouldInterrupt && shouldInterrupt()) return null;
+                    const afterClick = await this._findFirstVisible(SELECTORS.sidebarSearchBox);
+                    if (afterClick) return afterClick;
+                }
+            }
+
+            if (Date.now() >= deadline) return null;
+            await interruptibleSleep(400, shouldInterrupt);
+            if (shouldInterrupt && shouldInterrupt()) return null;
+        }
+    }
+
+    async _readSearchBoxValue(searchBox) {
+        try {
+            const tag = await searchBox.evaluate((el) => (el.tagName || '').toLowerCase()).catch(() => '');
+            if (tag === 'input' || tag === 'textarea') {
+                return (await searchBox.inputValue().catch(() => '')).trim();
+            }
+            return (await searchBox.innerText().catch(() => '')).trim();
+        } catch {
+            return '';
+        }
+    }
+
+    async _clearAndTypeSidebarSearch(searchBox, target) {
+        await searchBox.click();
+        await this.page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
+        await this.page.keyboard.press('Backspace');
+        await this.page.keyboard.type(target, { delay: 65 });
+    }
+
+    async _scrollChatListToFindGroup(targetName, shouldInterrupt, maxSteps = 25) {
+        for (let step = 0; step < maxSteps; step += 1) {
+            if (shouldInterrupt && shouldInterrupt()) return false;
+            const clicked = await this._clickGroupInChatList(targetName);
+            if (clicked) return true;
+
+            const moved = await this.page
+                .evaluate((paneSelector) => {
+                    const pane = document.querySelector(paneSelector);
+                    if (!pane) return false;
+                    const prev = pane.scrollTop;
+                    pane.scrollTop = Math.min(pane.scrollHeight, prev + Math.max(300, pane.clientHeight * 0.8));
+                    return pane.scrollTop > prev + 2;
+                }, SELECTORS.chatListPane)
+                .catch(() => false);
+            if (!moved) break;
+            await interruptibleSleep(350, shouldInterrupt);
+        }
+        return false;
+    }
+
+    async _collectSidebarSearchDiagnostics() {
+        try {
+            return await this.page.evaluate(() => {
+                const side = document.querySelector('#side');
+                if (!side) return '#side not found';
+                const inputs = Array.from(side.querySelectorAll('input, [contenteditable="true"]')).map((el) => ({
+                    tag: el.tagName.toLowerCase(),
+                    type: el.getAttribute('type') || '',
+                    role: el.getAttribute('role') || '',
+                    tab: el.getAttribute('data-tab') || '',
+                    aria: (el.getAttribute('aria-label') || '').slice(0, 40),
+                    ph: (el.getAttribute('placeholder') || '').slice(0, 40),
+                }));
+                return `inputs=${JSON.stringify(inputs.slice(0, 6))}`;
+            });
+        } catch {
+            return 'unavailable';
+        }
+    }
+
     async _clearSidebarSearchIfActive() {
         try {
             const searchBox = await this._findFirstVisible(SELECTORS.sidebarSearchBox);
             if (!searchBox) return;
-            const currentText = (await searchBox.innerText().catch(() => '')).trim();
+            const currentText = await this._readSearchBoxValue(searchBox);
             if (!currentText) return;
             await searchBox.click();
             await this.page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
@@ -668,6 +762,10 @@ class WhatsAppExtractor {
 
     scanFullGroupHistory(options = {}) {
         return scanFullGroupHistory(this, options);
+    }
+
+    searchGroupByCaption(options = {}) {
+        return searchGroupByCaption(this, options);
     }
 
     extractAlbumPhotos(albumItem, options = {}) {

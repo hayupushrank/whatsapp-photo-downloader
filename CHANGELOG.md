@@ -8,6 +8,39 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **On-Demand "Download by Caption" & Fast WhatsApp In-Chat Search (`POST /api/watcher/download-by-caption`)**:
+  - Added `src/whatsapp/captionMatcher.js` (`any` / `all` / `regex` modes with bidi stripping and forward/backward same-sender burst companion inheritance) and `DownloadByCaptionDialog.tsx`, accessible from Simple Home, Inspector, and Batches.
+  - Added `src/whatsapp/inChatSearch.js` to jump straight to matching messages via WhatsApp Web's built-in in-chat Search drawer (falling back to scroll scan only for `regex` or when the search drawer is unavailable).
+  - Added live matched-count reporting and **`Stop & Review Found`** (`POST /api/watcher/finish-scan`) so users can stop scanning early and review everything matched so far.
+- **Pause After Scan & Confirm Before Download (`Confirming Download`)**:
+  - Both regular `Start Watcher` history scans and **Download by Caption** now hold matched items in `ScanPreviewDialog.tsx` (`POST /api/watcher/confirm-download` & `/api/watcher/cancel-download`) so zero files download until the user reviews and confirms selected items (with clean `Stop` unblock).
+- **Per-Photo & Batch Approve/Reject in KDMP Detail Modal (`POST /api/kdmp/:nik/photos/decision`)**:
+  - Added idempotent `kdmp_photos.review_status` column and enriched `GET /api/kdmp/:nik` with live `validationStatus`, `sopCategory`, `batchId`, `waFilename`, and `reviewNote`.
+  - Added checkboxes, status pills (`Approved` / `Rejected` / `Review`), grayed-out rejected cards (kept visible for undo), quick card `✓` / `✕` buttons, sticky batch bar (**Select All**, **Approve (N)**, **Reject (N)**), and lightbox **Approve / Reject** buttons (reusing the right-panel Remark box as the note).
+- **KDMP Verify Modal ↔ `validated/` Folder Sync**:
+  - Saving **`Done`** (`!skipCollage`) copies linked WhatsApp and Google Drive photos into `validated/KDKMP_{DISTRICT}_{VILLAGE}/` and marks matching WA `photos` rows `validated`; saving **`Pending`** or **`Waiting`** moves previously validated files into `validated/_needs_review/` (removing empty folders) and marks WA rows `needs_review`. Fast inline dropdown edits (`skipCollage: true`) stay instant.
+- **Strict 34-Photo SOP Auto-Status (`src/storage/kdmp/status.js`)**:
+  - Auto-assigns **`Waiting`** (`0` photos), **`Done`** (all 14 required non-conditional SOP categories meet `minExpectedCount`, totaling 34 approved `validated` photos), or **`Pending`** (unreviewed or missing required quotas), auto-filling short reasons only when empty and never overwriting user-entered notes. Runs after sync/decision and on startup backfill.
+- **Auto-Sync New WhatsApp & Drive Photos + Live SSE Table Refresh**:
+  - Automatically calls `syncWhatsAppBatchPhotosToKdmp()` on touched batches at the end of `downloadPhotoQueue()`, runs additive startup backfill even when `kdmp_sites` is populated, logs unlinked batches, standardizes Drive folder names via `extractKdmpIdentity()`, emits `kdmp-updated`, and silently refreshes `KdmpListPage` without resetting scroll, page, filters, or active inline edits.
+- **Village & District Autocomplete Suggestions (`GET /api/kdmp/locations`)**:
+  - Added `<Autocomplete freeSolo>` (`LocationSuggestFields.tsx`) in both Simple and Advanced Inspector views sourced from `kdmp_sites` + `photos`, auto-filling District when a unique Village match is picked.
+
+### Changed
+- **Inspector Defaults to `Needs Review`**:
+  - `InspectorPage.tsx` now defaults to `['needs_review']` (only photos that failed app validation and need manual human approval), keeping all other filters selectable in the dropdown.
+- **Inspector Right-Panel Action Footer**:
+  - Moved **`Approve`** / **`Reject`** (`whiteSpace: 'nowrap'`, equal `36px` height, `(A)` / `(R)` in tooltips) + `⋮` overflow icon to the bottom of `InspectorDetailPane`, removed the wrapping left-queue footer, and added `pb: 1.5` breathing room in the queue list.
+
+### Fixed
+- **Resilient WhatsApp Web Sidebar Search Box**:
+  - Broadened `SELECTORS.sidebarSearchBox` with `<input>` selectors (EN + ID) and added `sidebarSearchTrigger` click retry, `<input>` `inputValue()` clearing, `#pane-side` direct scroll fallback, and `#side` DOM diagnostics on failure.
+- **KDMP Status Overwrite & Legacy Migration Restore**:
+  - Fixed `syncWhatsAppBatchPhotosToKdmp()` resetting manually edited `Pending`/`Done` rows back to `Waiting` (`&&` → `||`), and passed `{ autoStatus: false }` inside `rebuildLegacyWhatsAppKdmpRows()` so legacy user remarks restore before auto-status runs.
+- **Simple Home Centering & Sidebar/Step UI Polish**:
+  - Dead-centered `SimpleHomePage` unconditionally with outer flex `justifyContent: 'center'`, removed the `1600px` `<Container>` cap in `App.tsx`, fixed collapsed `SidebarNav` version label (`v0` → `0.2.0`), kept **Step 1** highlighted while scanning/running, and removed the duplicate `Stop` button inside Step 1.
+
 ---
 
 ## [0.2.0-beta.5] - 2026-12-29

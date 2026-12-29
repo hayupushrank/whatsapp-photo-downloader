@@ -14,8 +14,15 @@ const {
     upgradeKdmpSiteNikInDb,
     syncWhatsAppBatchPhotosToKdmp,
     rebuildLegacyWhatsAppKdmpRows,
+    upsertDriveFolderPhotos,
+    listLocationSuggestions,
+    computeKdmpAutoStatus,
+    applyAutoStatusToSite,
+    recalculateAllKdmpStatuses,
     getKdmpDetail,
 } = require('../src/storage/kdmpQueries');
+const { DEFAULT_SOP_CATEGORIES } = require('../src/services/sopCriteria');
+const { LocalDriveSyncUploader } = require('../src/services/driveUploader');
 const { generateKdmpCollage } = require('../src/services/collageGenerator');
 const { extractDriveFolderId } = require('../src/services/sheetsExporter');
 const { WatcherController, createApp } = require('../server');
@@ -420,7 +427,7 @@ test('kdmp regression: standardized kdkmp_desa_kecamatan NIK, Koperasi Desa nami
     const { port, close } = await startTestServer(app);
 
     try {
-        // Approve photo -> auto-creates kdkmp_puubunga / Koperasi Desa Puubunga (Done, 1 photo)
+        // Approve photo -> auto-creates kdkmp_puubunga / Koperasi Desa Puubunga (Pending until 34 SOP photos approved)
         const approveRes = await httpPostJson(port, '/api/inspector/photos/decision', {
             batchId: 'b-kdmp-1',
             filename: '001_approve.jpg',
@@ -435,7 +442,7 @@ test('kdmp regression: standardized kdkmp_desa_kecamatan NIK, Koperasi Desa nami
         assert.equal(afterApprove.json.total, 1);
         assert.equal(afterApprove.json.sites[0].nikKdmp, 'kdkmp_puubunga');
         assert.equal(afterApprove.json.sites[0].namaKdmp, 'Koperasi Desa Puubunga');
-        assert.equal(afterApprove.json.sites[0].status, 'Done');
+        assert.equal(afterApprove.json.sites[0].status, 'Pending');
         assert.equal(afterApprove.json.sites[0].photoCount, 1);
 
         // Reject second photo that includes kecamatan -> upgrades PK cleanly to kdkmp_puubunga_baula
@@ -557,6 +564,423 @@ test('kdmp regression: standardized kdkmp_desa_kecamatan NIK, Koperasi Desa nami
         );
     } finally {
         storage2.close();
+        await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+});
+
+
+test('kdmp: WA downloads auto-sync, Drive folder names standardize, and startup backfills unindexed batches', async () => {
+    const tmpDir = await makeTempDir('wa-kdmp-autosync-');
+    const syncDir = path.join(tmpDir, 'Drive');
+    const dbPath = path.join(tmpDir, 'wa_foto.db');
+    const storage = new StateStorage(dbPath);
+    const events = [];
+
+    const mockExtractor = {
+        isOpen: () => true,
+        close: async () => {},
+        extractPhotoByMessageId: async () => ({
+            buffer: Buffer.from('jpeg-bytes-autosync'),
+            mimeType: 'image/jpeg',
+            originalFilename: null,
+            isThumbnailFallback: false,
+        }),
+    };
+    const controller = new WatcherController({
+        storage,
+        extractorFactory: () => mockExtractor,
+        uploaderFactory: (s) => new LocalDriveSyncUploader(s.driveSyncFolder),
+    });
+    const origBroadcast = controller.broadcast.bind(controller);
+    controller.broadcast = (name, data) => {
+        events.push({ name, data });
+        origBroadcast(name, data);
+    };
+
+    try {
+        await controller.init();
+        await storage.updateSettings({
+            groupName: 'AutoSync Group',
+            driveSyncFolder: syncDir,
+            mediaFilters: { minFileSizeKb: 0, minImageDimensionPx: 0 },
+            sopFilter: { enabled: false },
+            saveDelayMinMs: 300,
+            saveDelayMaxMs: 300,
+        });
+
+        const settings = storage.getSettings();
+        const uploader = new LocalDriveSyncUploader(syncDir);
+        await controller._downloadPhotoQueue(
+            [
+                {
+                    kind: 'photo',
+                    messageId: 'auto-1',
+                    sender: 'Driver',
+                    senderNumber: '+62 812-1111',
+                    timestamp: '2026-12-29T08:00:00Z',
+                    caption: 'NIK Koperasi : KDKMP_Ciperna_Talun',
+                },
+            ],
+            uploader,
+            settings,
+            { groupName: 'AutoSync Group', outputRoot: syncDir }
+        );
+
+        const waSite = getKdmpDetail(storage.db, 'kdkmp_ciperna_talun');
+        assert.ok(waSite, 'WA photo should auto-create KDMP row right after downloadPhotoQueue');
+        assert.equal(waSite.site.namaKdmp, 'Koperasi Desa Ciperna');
+        assert.equal(waSite.site.photoCount, 1);
+        assert.ok(events.some((e) => e.name === 'kdmp-updated' && e.data?.source === 'whatsapp'));
+
+        // Drive folder name standardization
+        const driveRes = upsertDriveFolderPhotos(storage.db, [
+            {
+                folderName: 'KDKMP_Gintung_Ciwaringin',
+                folderId: 'drv-folder-1',
+                folderUrl: 'https://drive.google.com/drive/folders/drv-folder-1',
+                photos: [{ fileId: 'drv-file-1', name: '001.jpg', mimeType: 'image/jpeg' }],
+            },
+        ]);
+        assert.equal(driveRes.createdSites, 1);
+        const drvSite = getKdmpDetail(storage.db, 'kdkmp_gintung_ciwaringin');
+        assert.ok(drvSite, 'Drive folder should standardize to kdkmp_gintung_ciwaringin');
+        assert.equal(drvSite.site.namaKdmp, 'Koperasi Desa Gintung');
+        assert.equal(drvSite.site.drivePhotoCount, 1);
+
+        // Startup additive backfill picks up an unindexed batch even when kdmp_sites already has rows
+        storage.db.prepare("DELETE FROM kdmp_photos WHERE nik_kdmp = 'kdkmp_ciperna_talun'").run();
+        storage.db
+            .prepare("UPDATE kdmp_sites SET status = 'Pending', reason = 'Keep me' WHERE nik_kdmp = 'kdkmp_ciperna_talun'")
+            .run();
+        await storage.flush();
+
+        const controller2 = new WatcherController({ storage });
+        await controller2.init();
+        const after = getKdmpDetail(storage.db, 'kdkmp_ciperna_talun');
+        assert.equal(after.site.photoCount, 1);
+        assert.equal(after.site.status, 'Pending');
+        assert.equal(after.site.reason, 'Keep me');
+
+        const loc = listLocationSuggestions(storage.db);
+        assert.ok(loc.villages.includes('Ciperna'));
+        assert.ok(loc.districts.includes('Talun'));
+        assert.equal(loc.villageToDistrict.ciperna, 'Talun');
+    } finally {
+        storage.close();
+        await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+});
+
+test('kdmp auto-status: Waiting (0 photos), Pending (<34 SOP / unreviewed), Done (strict 34 required SOP approved), preserves user note', async () => {
+    const tmpDir = await makeTempDir('wa-kdmp-autostatus-');
+    const dbPath = path.join(tmpDir, 'wa_foto.db');
+    const storage = new StateStorage(dbPath);
+    await storage.init();
+
+    try {
+        const db = storage.db;
+        const now = new Date().toISOString();
+        const batchId = 'b-34-sop';
+
+        // 0 photos -> Waiting
+        db.prepare(
+            "INSERT INTO kdmp_sites (nik_kdmp, nama_kdmp, status, reason, updated_at) VALUES ('kdkmp_empty', 'Koperasi Desa Empty', 'Pending', '', ?)"
+        ).run(now);
+        const r0 = applyAutoStatusToSite(db, 'kdkmp_empty');
+        assert.equal(r0.status, 'Waiting');
+
+        // Insert batch + 34 required SOP photos
+        db.prepare(
+            "INSERT INTO batches (batch_id, folder_name, group_name, sender, anchor_key, first_timestamp, last_timestamp, status) VALUES (?, 'f', 'g', 's', 'a', ?, ?, 'Done')"
+        ).run(batchId, now, now);
+        db.prepare(
+            "INSERT INTO kdmp_sites (nik_kdmp, nama_kdmp, status, reason, updated_at) VALUES ('kdkmp_full', 'Koperasi Desa Full', 'Waiting', '', ?)"
+        ).run(now);
+
+        const requiredCats = DEFAULT_SOP_CATEGORIES.filter((c) => !c.conditional && c.minExpectedCount > 0);
+        let idx = 0;
+        const insertPhoto = db.prepare(
+            "INSERT INTO photos (batch_id, filename, file_path, validation_status, sop_category) VALUES (?, ?, ?, ?, ?)"
+        );
+        const insertLink = db.prepare(
+            "INSERT INTO kdmp_photos (nik_kdmp, source, source_key, filename, sort_order, created_at) VALUES ('kdkmp_full', 'whatsapp', ?, ?, ?, ?)"
+        );
+        for (const cat of requiredCats) {
+            for (let n = 0; n < cat.minExpectedCount; n += 1) {
+                idx += 1;
+                const fn = `p_${idx}.jpg`;
+                insertPhoto.run(batchId, fn, `/tmp/${fn}`, idx === 1 ? 'pending' : 'validated', cat.id);
+                insertLink.run(`${batchId}::${fn}`, fn, idx, now);
+            }
+        }
+        assert.equal(idx, 34);
+
+        // 33/34 approved -> Pending with auto-reason showing missing #01
+        const rPartial = applyAutoStatusToSite(db, 'kdkmp_full');
+        assert.equal(rPartial.status, 'Pending');
+        assert.ok(rPartial.reason.includes('33/34'));
+        assert.ok(rPartial.reason.includes('#01'));
+
+        // User adds custom note; approving last photo flips status to Done WITHOUT overwriting note
+        db.prepare("UPDATE kdmp_sites SET reason = 'Manual note kept' WHERE nik_kdmp = 'kdkmp_full'").run();
+        db.prepare("UPDATE photos SET validation_status = 'validated' WHERE batch_id = ? AND filename = 'p_1.jpg'").run(batchId);
+        const rDone = computeKdmpAutoStatus(db, 'kdkmp_full');
+        assert.equal(rDone.status, 'Done');
+        assert.equal(rDone.approvedQuota, 34);
+
+        applyAutoStatusToSite(db, 'kdkmp_full');
+        const row = db.prepare("SELECT status, reason FROM kdmp_sites WHERE nik_kdmp = 'kdkmp_full'").get();
+        assert.equal(row.status, 'Done');
+        assert.equal(row.reason, 'Manual note kept');
+
+        // Startup recalculateAllKdmpStatuses({ onlyIfEmptyReason: true }) leaves rows with notes alone
+        const recalc = recalculateAllKdmpStatuses(db, { onlyIfEmptyReason: true });
+        assert.equal(recalc.skippedCount, 1);
+    } finally {
+        storage.close();
+        await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+});
+
+
+test('kdmp validate sync: Done copies WA & Drive photos into validated/<FOLDER>/; Pending moves them to _needs_review/', async () => {
+    const tmpDir = await makeTempDir('wa-kdmp-valsync-');
+    const syncDir = path.join(tmpDir, 'Drive');
+    const validatedRoot = path.join(syncDir, 'validated');
+    const dbPath = path.join(tmpDir, 'wa_foto.db');
+    const storage = new StateStorage(dbPath);
+    const sampleJpg = await sharp({
+        create: { width: 80, height: 60, channels: 3, background: { r: 20, g: 120, b: 80 } },
+    })
+        .jpeg()
+        .toBuffer();
+
+    const controller = new WatcherController({ storage });
+    controller._fetchImpl = async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        text: async () => JSON.stringify({ ok: true, base64: sampleJpg.toString('base64'), mimeType: 'image/jpeg' }),
+        json: async () => ({ ok: true, base64: sampleJpg.toString('base64'), mimeType: 'image/jpeg' }),
+        arrayBuffer: async () => sampleJpg.buffer.slice(sampleJpg.byteOffset, sampleJpg.byteOffset + sampleJpg.byteLength),
+    });
+
+    const { validateKdmpSite } = require('../src/controller/kdmpRunner');
+
+    try {
+        await controller.init();
+        await storage.updateSettings({
+            driveSyncFolder: syncDir,
+            googleSheets: { webAppUrl: 'https://script.google.com/macros/s/test/exec' },
+            validation: {
+                validatedFolder: validatedRoot,
+                folderTemplate: 'KDKMP_{DISTRICT}_{VILLAGE}',
+            },
+        });
+
+        const now = new Date().toISOString();
+        const batchDir = path.join(syncDir, 'b-valsync');
+        await fsp.mkdir(batchDir, { recursive: true });
+        const waPath = path.join(batchDir, '001_wa.jpg');
+        await fsp.writeFile(waPath, sampleJpg);
+
+        storage.upsertBatch({
+            batchId: 'b-valsync',
+            folderName: 'b-valsync',
+            groupName: 'Grup Test',
+            outputRoot: syncDir,
+            sender: '+62811',
+            anchorKey: '2026-12-29',
+            firstTimestamp: now,
+            lastTimestamp: now,
+            status: 'Done',
+        });
+        await storage.recordSavedPhoto({
+            batch: { batchId: 'b-valsync' },
+            sha256: 'sha-valsync-1',
+            filename: '001_wa.jpg',
+            filePath: waPath,
+            sender: '+62811',
+            timestamp: now,
+            groupName: 'Grup Test',
+            messageId: 'msg-valsync-1',
+            caption: 'KDKMP_GINTUNGKIDUL_CIWARINGIN',
+        });
+
+        storage.db
+            .prepare(
+                "INSERT INTO kdmp_sites (nik_kdmp, nama_kdmp, desa, kecamatan, status, reason, updated_at) VALUES ('kdkmp_gintungkidul_ciwaringin', 'Koperasi Kelurahan Gintungkidul', 'Gintungkidul', 'Ciwaringin', 'Waiting', '', ?)"
+            )
+            .run(now);
+        storage.db
+            .prepare(
+                "INSERT INTO kdmp_photos (nik_kdmp, source, source_key, filename, local_path, drive_file_id, mime_type, sort_order, created_at) VALUES ('kdkmp_gintungkidul_ciwaringin', 'whatsapp', 'b-valsync::001_wa.jpg', '001_wa.jpg', ?, '', 'image/jpeg', 0, ?)"
+            )
+            .run(waPath, now);
+        storage.db
+            .prepare(
+                "INSERT INTO kdmp_photos (nik_kdmp, source, source_key, filename, local_path, drive_file_id, mime_type, sort_order, created_at) VALUES ('kdkmp_gintungkidul_ciwaringin', 'drive', 'drv-99', '002_drive.jpg', '', 'drv-99', 'image/jpeg', 1, ?)"
+            )
+            .run(now);
+
+        // Save Done (skipCollage: false) -> copies BOTH WA & Drive photos to validated/KDKMP_CIWARINGIN_GINTUNGKIDUL/
+        const doneRes = await validateKdmpSite(controller, {
+            nikKdmp: 'kdkmp_gintungkidul_ciwaringin',
+            status: 'Done',
+            reason: 'All checked',
+            skipCollage: false,
+        });
+        assert.equal(doneRes.site.status, 'Done');
+        const targetDir = path.join(validatedRoot, 'KDKMP_CIWARINGIN_GINTUNGKIDUL');
+        const filesDone = (await fsp.readdir(targetDir)).sort();
+        assert.deepEqual(filesDone, ['001_wa.jpg', '002_drive.jpg']);
+
+        const waPhotoRow = storage.db
+            .prepare("SELECT validation_status, validated_folder FROM photos WHERE batch_id = 'b-valsync' AND filename = '001_wa.jpg'")
+            .get();
+        assert.equal(waPhotoRow.validation_status, 'validated');
+        assert.equal(waPhotoRow.validated_folder, 'KDKMP_CIWARINGIN_GINTUNGKIDUL');
+
+        // Save Pending -> moves both files into validated/_needs_review/ and removes empty old folder
+        const pendRes = await validateKdmpSite(controller, {
+            nikKdmp: 'kdkmp_gintungkidul_ciwaringin',
+            status: 'Pending',
+            reason: 'Some photo blurry',
+            skipCollage: false,
+        });
+        assert.equal(pendRes.site.status, 'Pending');
+        assert.equal(fs.existsSync(targetDir), false);
+        const reviewFiles = (await fsp.readdir(path.join(validatedRoot, '_needs_review'))).sort();
+        assert.deepEqual(reviewFiles, ['001_wa.jpg', '002_drive.jpg']);
+
+        const waPhotoRowAfter = storage.db
+            .prepare("SELECT validation_status, validated_folder FROM photos WHERE batch_id = 'b-valsync' AND filename = '001_wa.jpg'")
+            .get();
+        assert.equal(waPhotoRowAfter.validation_status, 'needs_review');
+        assert.equal(waPhotoRowAfter.validated_folder, '_needs_review');
+    } finally {
+        storage.close();
+        await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+});
+
+
+test('kdmp per-photo & batch decision: approve/reject WA & Drive photos, keep rejected visible for undo', async () => {
+    const tmpDir = await makeTempDir('wa-kdmp-photodec-');
+    const syncDir = path.join(tmpDir, 'Drive');
+    const validatedRoot = path.join(syncDir, 'validated');
+    const dbPath = path.join(tmpDir, 'wa_foto.db');
+    const storage = new StateStorage(dbPath);
+    const sampleJpg = await sharp({
+        create: { width: 80, height: 60, channels: 3, background: { r: 80, g: 40, b: 160 } },
+    })
+        .jpeg()
+        .toBuffer();
+
+    const controller = new WatcherController({ storage });
+    controller._fetchImpl = async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        text: async () => JSON.stringify({ ok: true, base64: sampleJpg.toString('base64'), mimeType: 'image/jpeg' }),
+        json: async () => ({ ok: true, base64: sampleJpg.toString('base64'), mimeType: 'image/jpeg' }),
+    });
+    const { decideKdmpPhotos } = require('../src/controller/kdmpRunner');
+
+    try {
+        await controller.init();
+        await storage.updateSettings({
+            driveSyncFolder: syncDir,
+            googleSheets: { webAppUrl: 'https://script.google.com/macros/s/test/exec' },
+            validation: {
+                validatedFolder: validatedRoot,
+                folderTemplate: 'KDKMP_{DISTRICT}_{VILLAGE}',
+            },
+        });
+
+        const now = new Date().toISOString();
+        const batchDir = path.join(syncDir, 'b-dec');
+        await fsp.mkdir(batchDir, { recursive: true });
+        const waPath = path.join(batchDir, '001_a.jpg');
+        await fsp.writeFile(waPath, sampleJpg);
+
+        storage.upsertBatch({
+            batchId: 'b-dec',
+            folderName: 'b-dec',
+            groupName: 'Grup Dec',
+            outputRoot: syncDir,
+            sender: '+62812',
+            anchorKey: '2026-12-29',
+            firstTimestamp: now,
+            lastTimestamp: now,
+            status: 'Done',
+        });
+        await storage.recordSavedPhoto({
+            batch: { batchId: 'b-dec' },
+            sha256: 'sha-dec-1',
+            filename: '001_a.jpg',
+            filePath: waPath,
+            sender: '+62812',
+            timestamp: now,
+            groupName: 'Grup Dec',
+            messageId: 'msg-dec-1',
+            caption: 'KDKMP_AHUAWALI_PURIALA',
+        });
+        storage.db
+            .prepare(
+                "INSERT INTO kdmp_sites (nik_kdmp, nama_kdmp, desa, kecamatan, status, reason, updated_at) VALUES ('kdkmp_ahuawali_puriala', 'Koperasi Desa Ahuawali', 'Ahuawali', 'Puriala', 'Waiting', '', ?)"
+            )
+            .run(now);
+        const waRowId = Number(
+            storage.db
+                .prepare(
+                    "INSERT INTO kdmp_photos (nik_kdmp, source, source_key, filename, local_path, drive_file_id, mime_type, sort_order, created_at) VALUES ('kdkmp_ahuawali_puriala', 'whatsapp', 'b-dec::001_a.jpg', '001_a.jpg', ?, '', 'image/jpeg', 0, ?)"
+                )
+                .run(waPath, now).lastInsertRowid
+        );
+        const drvRowId = Number(
+            storage.db
+                .prepare(
+                    "INSERT INTO kdmp_photos (nik_kdmp, source, source_key, filename, local_path, drive_file_id, mime_type, sort_order, created_at) VALUES ('kdkmp_ahuawali_puriala', 'drive', 'drv-dec-1', '002_d.jpg', '', 'drv-dec-1', 'image/jpeg', 1, ?)"
+                )
+                .run(now).lastInsertRowid
+        );
+
+        // Batch approve both
+        const appRes = await decideKdmpPhotos(controller, {
+            nikKdmp: 'kdkmp_ahuawali_puriala',
+            photoIds: [waRowId, drvRowId],
+            action: 'approve',
+            reviewNote: '',
+        });
+        assert.equal(appRes.updatedCount, 2);
+        assert.equal(appRes.failedCount, 0);
+        assert.equal(appRes.photos.length, 2);
+        assert.ok(appRes.photos.every((p) => p.validationStatus === 'validated'));
+
+        // Batch reject both -> STILL visible in modal with 'rejected' status!
+        const rejRes = await decideKdmpPhotos(controller, {
+            nikKdmp: 'kdkmp_ahuawali_puriala',
+            photoIds: [waRowId, drvRowId],
+            action: 'reject',
+            reviewNote: 'Blurry batch',
+        });
+        assert.equal(rejRes.updatedCount, 2);
+        assert.equal(rejRes.photos.length, 2);
+        assert.ok(rejRes.photos.every((p) => p.validationStatus === 'rejected'));
+        assert.equal(rejRes.site.status, 'Pending');
+
+        // Undo by approving WA photo again
+        const undoRes = await decideKdmpPhotos(controller, {
+            nikKdmp: 'kdkmp_ahuawali_puriala',
+            photoIds: [waRowId],
+            action: 'approve',
+            reviewNote: '',
+        });
+        assert.equal(undoRes.photos.find((p) => p.id === waRowId).validationStatus, 'validated');
+        assert.equal(undoRes.photos.find((p) => p.id === drvRowId).validationStatus, 'rejected');
+    } finally {
+        storage.close();
         await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
 });

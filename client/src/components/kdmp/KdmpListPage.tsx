@@ -73,6 +73,7 @@ interface KdmpListPageProps {
     sheetsConfigured: boolean;
     defaultMasterSheetName?: string;
     defaultDriveSourceUrl?: string;
+    kdmpRevision?: number;
     onOpenSettings: () => void;
     onNotify: (message: string, severity?: 'success' | 'error' | 'info') => void;
 }
@@ -105,6 +106,7 @@ export const KdmpListPage = memo(function KdmpListPage({
     sheetsConfigured,
     defaultMasterSheetName = '',
     defaultDriveSourceUrl = '',
+    kdmpRevision = 0,
     onOpenSettings,
     onNotify,
 }: KdmpListPageProps) {
@@ -260,6 +262,18 @@ export const KdmpListPage = memo(function KdmpListPage({
     useEffect(() => {
         void loadList(true);
     }, [loadList]);
+
+    // Live SSE auto-refresh without resetting scroll, page, filters, or active inline edits
+    const prevKdmpRevisionRef = useRef(kdmpRevision);
+    useEffect(() => {
+        if (kdmpRevision === prevKdmpRevisionRef.current) return;
+        prevKdmpRevisionRef.current = kdmpRevision;
+        if (editingReasonNik || Object.keys(savingCells).length > 0) {
+            setHasPendingResort(true);
+            return;
+        }
+        void loadList(false);
+    }, [kdmpRevision, editingReasonNik, savingCells, loadList]);
 
     // Optimistic inline update (ZERO row jumping, <20ms server call via skipCollage: true)
     const handleInlineUpdate = useCallback(
