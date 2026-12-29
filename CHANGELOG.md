@@ -10,6 +10,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.2.0-beta.4] - 2026-12-29
+
+### Added
+- **Simple Mode (Default) + Advanced Mode Toggle**:
+  - Added `UiModeContext` (`localStorage`-persisted, defaulting to **Simple Mode**) so non-technical users land on a calm, jargon-free 3-step experience while keeping 100% of power features one toggle away.
+  - **Calm 3-Step Home Screen** (`SimpleHomePage.tsx`): *(1) Collect Photos*, *(2) Check Photos*, *(3) Open & Share*, with inline WhatsApp QR & live progress bar only when active, plus a quiet 3-number summary strip.
+  - **Slim 4-Item Sidebar & Minimal Top Bar**: Simple Mode shows only **Home**, **Review Photos**, **Saved Folders**, and **Settings**, and keeps only the primary Start/Stop button, `ID | EN`, Help (`?`), and Theme toggle in the Top Bar.
+  - **Single-Page Simple Settings** (`SimpleSettingsView.tsx`): consolidates WhatsApp Groups, Download Date Range, Save Folder, optional Google Sheets link, and a visible **Advanced Mode** switch (also available in Advanced Settings header to switch back).
+  - **Simplified Review Photos Pane**: replaces the 3 technical Inspector tabs in Simple Mode with one clean scrolling view (Photo Category + example viewer, `"X of 34 required photos ready"` progress bar with collapsible checklist, Village & District fields, optional Note); hides raw OCR, Lat/Lng numbers, Doc-1 checkboxes, confidence scores, `Re-Classify SOP`, and `Test Local Photo` unless Advanced Mode is enabled.
+  - Added plain-language bilingual (`ID` & `EN`) strings across Simple Mode with zero technical jargon.
+- **WhatsApp Download Date Range Filter (Global Default + Per-Group Override)**:
+  - Added strict `YYYY-MM-DD` date filtering (`downloadDateFrom` / `downloadDateTo` globally + optional `groups.date_from` / `groups.date_to` SQLite override columns), inclusive local calendar days (`00:00:00` – `23:59:59`).
+  - Added reusable `DateRangePresetBar` (`All Dates`, `Today`, `Last 7 Days`, `Last 30 Days`, `Custom`) inside **Settings → Groups & Drive** and **Group Picker**.
+  - Added WhatsApp chat date-divider fallback (`TODAY`, `HARI INI`, `YESTERDAY`, `KEMARIN`, localized dates) with safe unknown-date inclusion, 2-step early-stop history scanning, auto-rescan on changed ranges, and live monitoring End Date enforcement.
+  - Added `test/dateRange.test.js` (**46 / 46** passing tests).
+
+---
+
 ## [0.2.0-beta.3] - 2026-12-28
 
 ### Added
