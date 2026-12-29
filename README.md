@@ -1,6 +1,20 @@
 # WhatsApp Photo Downloader (`WA Drive Batcher`)
 
-> **Beta Release (`v0.2.0-beta.4`)** · MIT Licensed · Zero-Install Windows App, Local-First Node.js & Docker-Ready (`linux/amd64` + `linux/arm64`)
+[![Release](https://img.shields.io/github/v/release/hayupushrank/whatsapp-photo-downloader?include_prereleases&style=flat&label=release&color=blue)](https://github.com/hayupushrank/whatsapp-photo-downloader/releases)
+[![CI Build & Test](https://github.com/hayupushrank/whatsapp-photo-downloader/actions/workflows/ci.yml/badge.svg)](https://github.com/hayupushrank/whatsapp-photo-downloader/actions/workflows/ci.yml)
+[![Docker GHCR](https://github.com/hayupushrank/whatsapp-photo-downloader/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/hayupushrank/whatsapp-photo-downloader/actions/workflows/docker-publish.yml)
+[![License: MIT](https://img.shields.io/github/license/hayupushrank/whatsapp-photo-downloader?style=flat&color=green)](LICENSE)
+[![Downloads](https://img.shields.io/github/downloads/hayupushrank/whatsapp-photo-downloader/total?style=flat&color=informational)](https://github.com/hayupushrank/whatsapp-photo-downloader/releases)
+[![Stars](https://img.shields.io/github/stars/hayupushrank/whatsapp-photo-downloader?style=flat)](https://github.com/hayupushrank/whatsapp-photo-downloader/stargazers)
+[![Last Commit](https://img.shields.io/github/last-commit/hayupushrank/whatsapp-photo-downloader?style=flat)](https://github.com/hayupushrank/whatsapp-photo-downloader/commits/main)
+
+![Node.js >=22.5.0](https://img.shields.io/badge/node-%3E%3D22.5.0-339933?style=flat&logo=nodedotjs&logoColor=white)
+![React 19](https://img.shields.io/badge/react-19-61DAFB?style=flat&logo=react&logoColor=white)
+![Playwright 1.50+](https://img.shields.io/badge/playwright-1.50%2B-2EAD33?style=flat&logo=playwright&logoColor=white)
+![SQLite node:sqlite](https://img.shields.io/badge/sqlite-node%3Asqlite-003B57?style=flat&logo=sqlite&logoColor=white)
+![Docker amd64 | arm64](https://img.shields.io/badge/docker-amd64%20%7C%20arm64-2496ED?style=flat&logo=docker&logoColor=white)
+
+> **Beta Release (`v0.2.0-beta.6`)** · MIT Licensed · Zero-Install Windows App, Local-First Node.js & Docker-Ready (`linux/amd64` + `linux/arm64`)
 
 A local-first Node.js + Playwright + React (MUI v7 + TanStack Table) desktop & web application that safely collects photos (including hidden `+N` albums) from one or more WhatsApp Web groups, filters and classifies them against a **15-item / 34-photo SOP checklist** using hybrid OCR + local CLIP AI + optional Gemini Vision, lets you inspect & approve photos in a zero-scroll built-in **Photo Inspector**, organizes validated photos into standardized `KDKMP_{district}_{village}` folders with content-based auto-renaming and rich `manifest.json` files, and exports photo links to Google Sheets.
 
@@ -63,7 +77,7 @@ docker compose up -d
 
 Pre-built multi-arch images (`linux/amd64`, `linux/arm64`) are published to:
 - `ghcr.io/hayupushrank/whatsapp-photo-downloader:latest`
-- `ghcr.io/hayupushrank/whatsapp-photo-downloader:0.2.0-beta.4`
+- `ghcr.io/hayupushrank/whatsapp-photo-downloader:0.2.0-beta.6`
 
 Then open **http://localhost:3000**, click **Start & Scan Groups**, and scan the live WhatsApp QR code directly inside the dashboard. See [docs/DOCKER_DEPLOYMENT.md](docs/DOCKER_DEPLOYMENT.md) for Google Drive bind-mounts, `rclone` NAS sync, optional `APP_PASSWORD` protection, and multi-arch builds.
 
