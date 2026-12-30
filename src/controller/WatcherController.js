@@ -122,6 +122,7 @@ class WatcherController {
         this.finishScanRequested = false;
         this.isRetrying = false;
         this._historyDoneGroups = new Set();
+        this._initialHistoryConfirmDone = false;
         this._loopPromise = null;
         this._discoveryPromise = null;
         this._activeRunToken = 0;
@@ -937,6 +938,7 @@ class WatcherController {
         this.rescanRequested = false;
         this.finishScanRequested = false;
         this._historyDoneGroups.clear();
+        this._initialHistoryConfirmDone = false;
         this.progress = createInitialProgress();
         this.state = 'Starting';
         this.statusDetail = this.extractor.isOpen()
@@ -1517,6 +1519,7 @@ class WatcherController {
         this.stopRequested = true;
         this.pauseRequested = false;
         this.finishScanRequested = false;
+        this._initialHistoryConfirmDone = false;
         this._clearPendingScanConfirm({ confirmed: false, selectedItems: [] });
 
         if (typeof this.extractor.abortActiveLaunch === 'function') {

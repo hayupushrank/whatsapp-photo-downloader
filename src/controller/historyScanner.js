@@ -506,7 +506,11 @@ async function runHistoryScanAndDownload(controller, uploader, settings, shouldI
     let itemsToDownload = pendingPhotos;
     const wasFinishedEarly = Boolean(scanResult.finishedEarly || controller.finishScanRequested);
     controller.finishScanRequested = false;
-    if (!groupCtx.skipConfirm && typeof controller.awaitScanConfirmation === 'function') {
+    if (
+        !groupCtx.skipConfirm &&
+        !controller._initialHistoryConfirmDone &&
+        typeof controller.awaitScanConfirmation === 'function'
+    ) {
         const decision = await controller.awaitScanConfirmation(pendingPhotos, {
             mode: 'history',
             groupName,
@@ -515,6 +519,8 @@ async function runHistoryScanAndDownload(controller, uploader, settings, shouldI
             skippedOutOfRange,
         });
         if (controller.stopRequested) return false;
+        // Prompt only once per Start session (until Stopped & restarted)
+        controller._initialHistoryConfirmDone = true;
         if (!decision || !decision.confirmed || !decision.selectedItems?.length) {
             controller.progress = {
                 ...createInitialProgress(),

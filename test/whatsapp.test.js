@@ -1271,7 +1271,7 @@ test('controller: scan pauses in Confirming Download, supports subset confirm, c
     const uploader = new LocalDriveSyncUploader(syncDir);
     const settings = storage.getSettings();
 
-    // 1) Confirming a subset downloads ONLY the selected photo
+    // 1) First scan after Start pauses in Confirming Download; confirming a subset downloads ONLY selected photo
     const runPromise = controller._runHistoryScanAndDownload(uploader, settings, () => false);
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(controller.state, 'Confirming Download');
@@ -1286,8 +1286,17 @@ test('controller: scan pauses in Confirming Download, supports subset confirm, c
     assert.equal(ok1, true);
     assert.deepEqual(downloadedIds, ['confirm-2']);
     assert.equal(controller.pendingScanReview, null);
+    assert.equal(controller._initialHistoryConfirmDone, true);
 
-    // 2) Cancelling downloads 0 additional items
+    // 1b) Subsequent scan while already started auto-downloads remaining undownloaded items WITHOUT showing dialog again
+    downloadedIds.length = 0;
+    const okAuto = await controller._runHistoryScanAndDownload(uploader, settings, () => false);
+    assert.equal(okAuto, true);
+    assert.deepEqual(downloadedIds, ['confirm-1']);
+    assert.equal(controller.pendingScanReview, null);
+
+    // 2) After reset (as if stopped & restarted), cancelling also marks confirmed for the active run (0 downloaded)
+    controller._initialHistoryConfirmDone = false;
     downloadedIds.length = 0;
     const cancelRun = controller._runHistoryScanAndDownload(uploader, settings, () => false);
     await new Promise((r) => setTimeout(r, 20));
@@ -1298,8 +1307,10 @@ test('controller: scan pauses in Confirming Download, supports subset confirm, c
     assert.equal(ok2, true);
     assert.deepEqual(downloadedIds, []);
     assert.equal(controller.pendingScanReview, null);
+    assert.equal(controller._initialHistoryConfirmDone, true);
 
-    // 3) Stopping while confirming unblocks immediately without hanging
+    // 3) Stopping while confirming unblocks immediately and resets confirmation flag for next Start
+    controller._initialHistoryConfirmDone = false;
     const stopRun = controller._runHistoryScanAndDownload(uploader, settings, () => false);
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(controller.state, 'Confirming Download');
@@ -1308,6 +1319,7 @@ test('controller: scan pauses in Confirming Download, supports subset confirm, c
     const ok3 = await stopRun;
     assert.equal(ok3, false);
     assert.equal(controller.pendingScanReview, null);
+    assert.equal(controller._initialHistoryConfirmDone, false);
     assert.equal(controller.state, 'Idle');
 
     await storage.flush();
