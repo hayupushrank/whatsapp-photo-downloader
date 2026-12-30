@@ -36,6 +36,7 @@ export interface GoogleSheetsSettings {
     kdmpLogSheetName?: string;
     kdmpMasterSheetName?: string;
     autoSyncKdmpOnValidate?: boolean;
+    autoDeleteAfterDriveSync?: boolean;
 }
 
 export interface ValidationSettings {

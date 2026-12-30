@@ -30,6 +30,7 @@ const DEFAULT_GOOGLE_SHEETS_SETTINGS = {
     kdmpLogSheetName: 'Validation Log',
     kdmpMasterSheetName: '',
     autoSyncKdmpOnValidate: false,
+    autoDeleteAfterDriveSync: false,
 };
 
 const DEFAULT_VALIDATION_SETTINGS = {
@@ -173,6 +174,7 @@ function normalizeGoogleSheetsSettings(raw = {}, base = DEFAULT_GOOGLE_SHEETS_SE
         kdmpLogSheetName: String(merged.kdmpLogSheetName || '').trim() || DEFAULT_GOOGLE_SHEETS_SETTINGS.kdmpLogSheetName,
         kdmpMasterSheetName: String(merged.kdmpMasterSheetName || '').trim(),
         autoSyncKdmpOnValidate: Boolean(merged.autoSyncKdmpOnValidate),
+        autoDeleteAfterDriveSync: Boolean(merged.autoDeleteAfterDriveSync),
     };
 }
 

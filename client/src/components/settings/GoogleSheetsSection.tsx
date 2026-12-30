@@ -9,6 +9,7 @@ import {
     DialogContent,
     DialogTitle,
     FormControl,
+    FormControlLabel,
     Grid,
     IconButton,
     InputLabel,
@@ -16,6 +17,7 @@ import {
     Paper,
     Select,
     Stack,
+    Switch,
     TextField,
     Typography,
 } from '@mui/material';
@@ -24,6 +26,7 @@ import CodeIcon from '@mui/icons-material/Code';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import WifiTetheringIcon from '@mui/icons-material/WifiTethering';
 import { fetchSheetsScriptTemplate, testSheetsConnection } from '../../api';
+import { useI18n } from '../../i18n/I18nContext';
 import { MONO_FONT } from '../../theme';
 import type { GoogleSheetsSettings, SheetLinkMode } from '../../types';
 
@@ -43,6 +46,7 @@ export function GoogleSheetsSection({
     onOpenCloudSetup,
     onNotify,
 }: GoogleSheetsSectionProps) {
+    const { t } = useI18n();
     const [testingSheets, setTestingSheets] = useState(false);
     const [scriptDialogOpen, setScriptDialogOpen] = useState(false);
     const [scriptCode, setScriptCode] = useState('');
@@ -184,6 +188,30 @@ export function GoogleSheetsSection({
                             value={googleSheets.driveParentFolderId}
                             onChange={(e) => onChangeField('driveParentFolderId', e.target.value)}
                             helperText="Copy the ID from https://drive.google.com/drive/folders/<ID> of your synced output folder so Apps Script resolves real Drive photo URLs."
+                        />
+
+                        <FormControlLabel
+                            control={
+                                <Switch
+                                    size="small"
+                                    color="warning"
+                                    checked={Boolean(googleSheets.autoDeleteAfterDriveSync)}
+                                    onChange={(e) =>
+                                        onChangeField('autoDeleteAfterDriveSync', e.target.checked)
+                                    }
+                                />
+                            }
+                            label={
+                                <Box>
+                                    <Typography variant="body2" fontWeight={600}>
+                                        {t('sheets.autoDeleteLabel')}
+                                    </Typography>
+                                    <Typography variant="caption" color="text.secondary">
+                                        {t('sheets.autoDeleteDesc')}
+                                    </Typography>
+                                </Box>
+                            }
+                            sx={{ alignItems: 'flex-start', m: 0 }}
                         />
 
                         <Button

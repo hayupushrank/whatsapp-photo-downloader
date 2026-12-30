@@ -17,6 +17,7 @@ export const DEFAULT_GOOGLE_SHEETS: GoogleSheetsSettings = {
     driveParentFolderId: '',
     driveSyncMode: 'local_app',
     linkMode: 'both',
+    autoDeleteAfterDriveSync: false,
 };
 
 export const DEFAULT_VALIDATION: ValidationSettings = {

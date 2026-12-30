@@ -21,6 +21,7 @@ const {
     testSheetsConnection,
     exportPhotosToGoogleSheet,
 } = require('../services/sheetsExporter');
+const { deleteSyncedPhotoLocalFiles } = require('../services/driveSyncCleanup');
 const {
     REJECTED_FOLDER_KEY,
     LocalOcrEngine,
@@ -400,6 +401,11 @@ class WatcherController {
             };
         }
 
+        let deletedLocalFiles = 0;
+        const driveSyncFolder = settings.driveSyncFolder || '';
+        const validatedRootDir = this.storage.resolveValidatedRootDir();
+        const shouldAutoDelete = Boolean(sheetsSettings.autoDeleteAfterDriveSync);
+
         const result = await exportPhotosToGoogleSheet({
             rows,
             sheetsSettings,
@@ -418,6 +424,24 @@ class WatcherController {
                     };
                 });
                 await this.storage.markPhotosSheetExported(updates);
+
+                if (shouldAutoDelete) {
+                    for (let i = 0; i < updates.length; i += 1) {
+                        const upd = updates[i];
+                        const srcRow = chunkRows[i];
+                        if (!upd.driveUrl) continue; // Keep failed/pending files untouched!
+                        const delRes = await deleteSyncedPhotoLocalFiles({
+                            row: {
+                                ...srcRow,
+                                driveUrl: upd.driveUrl,
+                                driveFileId: upd.driveFileId,
+                            },
+                            driveSyncFolder,
+                            validatedRootDir,
+                        });
+                        deletedLocalFiles += delRes.deletedCount;
+                    }
+                }
             },
         });
 
@@ -426,6 +450,7 @@ class WatcherController {
         if (result.updated > 0) parts.push(`${result.updated} row(s) updated`);
         if (result.resolvedDriveUrls > 0) parts.push(`${result.resolvedDriveUrls} Drive URL(s) resolved`);
         if (result.pendingDriveSync > 0) parts.push(`${result.pendingDriveSync} awaiting Drive sync`);
+        if (deletedLocalFiles > 0) parts.push(`${deletedLocalFiles} local file(s) deleted`);
 
         const summary =
             parts.length > 0
@@ -437,6 +462,7 @@ class WatcherController {
 
         return {
             ...result,
+            deletedLocalFiles,
             message: summary,
         };
     }

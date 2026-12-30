@@ -267,6 +267,29 @@ export function SimpleSettingsView({
                                     </Typography>
                                 }
                             />
+                            <FormControlLabel
+                                control={
+                                    <Switch
+                                        size="small"
+                                        color="warning"
+                                        checked={Boolean(form.googleSheets?.autoDeleteAfterDriveSync)}
+                                        onChange={(e) =>
+                                            onChangeSheets({ autoDeleteAfterDriveSync: e.target.checked })
+                                        }
+                                    />
+                                }
+                                label={
+                                    <Box>
+                                        <Typography variant="body2" fontWeight={600}>
+                                            {t('sheets.autoDeleteLabel')}
+                                        </Typography>
+                                        <Typography variant="caption" color="text.secondary">
+                                            {t('sheets.autoDeleteDesc')}
+                                        </Typography>
+                                    </Box>
+                                }
+                                sx={{ alignItems: 'flex-start', m: 0 }}
+                            />
                         </Stack>
 
                         {/* Save / Discard Actions */}

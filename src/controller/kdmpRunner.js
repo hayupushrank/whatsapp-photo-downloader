@@ -24,6 +24,7 @@ const { getDevConfig } = require('../config/devConfig');
 const { escapeCsvCell } = require('../utils/csv');
 const { buildKdmpXlsxBuffer, buildKdmpPdfBuffer } = require('../services/kdmpExporter');
 const { generateKdmpCollage } = require('../services/collageGenerator');
+const { deleteSyncedCollageLocalFiles } = require('../services/driveSyncCleanup');
 const {
     getCombinedCollageFilename,
     removeCombinedCollageFromValidatedFolder,
@@ -398,6 +399,7 @@ async function exportKdmpRowsToSheets(controller, { nikKdmps = null, onlyValidat
 
     // Upload local collage images for sites that have photos and a local collage file
     const collageUpdates = [];
+    const uploadedCollagePaths = new Map();
     const siteDriveMap = new Map();
     let collagesUploaded = 0;
 
@@ -426,6 +428,7 @@ async function exportKdmpRowsToSheets(controller, { nikKdmps = null, onlyValidat
                 driveUrl = uploaded.viewUrl;
                 driveId = uploaded.fileId;
                 collageUpdates.push({ nikKdmp: s.nikKdmp, driveUrl, driveId });
+                uploadedCollagePaths.set(s.nikKdmp, { site: s, localPath });
                 collagesUploaded += 1;
             } catch (err) {
                 controller.emitLog('warn', `Collage upload failed for ${s.nikKdmp}: ${err.message}`, null, {
@@ -472,11 +475,41 @@ async function exportKdmpRowsToSheets(controller, { nikKdmps = null, onlyValidat
         exportedLogIds: logs.map((l) => ({ id: l.id, nikKdmp: l.nikKdmp })),
     });
 
+    let deletedCollages = 0;
+    if (sheetsSettings.autoDeleteAfterDriveSync && uploadedCollagePaths.size > 0) {
+        const settings = controller.storage.getSettings();
+        const driveSyncFolder = settings.driveSyncFolder || getDefaultPaths().outputDir;
+        const validatedRootDir = settings.validation?.validatedFolder || path.join(driveSyncFolder, 'validated');
+        const folderTemplate = settings.validation?.folderTemplate || 'KDKMP_{DISTRICT}_{VILLAGE}';
+        const clearLocalStmt = db.prepare(
+            "UPDATE kdmp_sites SET collage_local_path = '' WHERE nik_kdmp = ?"
+        );
+        for (const [nik, { site: sObj, localPath }] of uploadedCollagePaths.entries()) {
+            const folderName = resolveTargetValidatedFolder(sObj, folderTemplate);
+            const folderCollagePath = path.join(
+                validatedRootDir,
+                folderName,
+                getCombinedCollageFilename(nik)
+            );
+            const delRes = await deleteSyncedCollageLocalFiles({
+                localPath,
+                folderCollagePath,
+                driveSyncFolder,
+                validatedRootDir,
+            });
+            deletedCollages += delRes.deletedCount;
+            if (!fs.existsSync(localPath)) {
+                clearLocalStmt.run(nik);
+            }
+        }
+    }
+
     return {
         ok: true,
         ...exportRes,
         collagesUploaded,
-        message: `Exported ${sites.length} KDMP row(s) (${exportRes.inserted} new, ${exportRes.updated} updated), ${collagesUploaded} collage image(s) uploaded, ${exportRes.logsAppended} history row(s) logged.`,
+        deletedCollages,
+        message: `Exported ${sites.length} KDMP row(s) (${exportRes.inserted} new, ${exportRes.updated} updated), ${collagesUploaded} collage image(s) uploaded${deletedCollages > 0 ? `, ${deletedCollages} local collage file(s) deleted` : ''}, ${exportRes.logsAppended} history row(s) logged.`,
     };
 }
 

@@ -10,6 +10,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.2.0-beta.8] - 2026-12-30
+
+### Added
+- **Auto-Delete Local Files After Successful Drive Sync (`googleSheets.autoDeleteAfterDriveSync`, default `false`)**:
+  - Added opt-in warning toggle in **Settings → Google Sheets** and **Simple Settings** (EN + ID).
+  - Added `src/services/driveSyncCleanup.js` (`deleteSyncedPhotoLocalFiles()`, `deleteSyncedCollageLocalFiles()`, `pruneEmptyDir()`).
+  - Deletes local raw, validated, and KDMP collage files (`collages/` + `validated/<FOLDER>/_combined_<nik>.jpg`) **only** after a confirmed Google Drive URL / upload success — any failed or pending file stays untouched on disk.
+  - Prunes empty local folders while preserving SQLite records (`photos`, `hashes`, `processed_messages`, cached `drive_url`) across disk reconciliation so WhatsApp never re-downloads synced photos.
+  - Added unit & integration tests in `test/drive-cleanup.test.js`.
+
+### Fixed
+- **Preserve Manually Validated KDMP Status on Restart / Re-Sync (`486682b`)**:
+  - `applyAutoStatusToSite()` now accepts `respectManualValidation` (default `true` in `recalculateAllKdmpStatuses()`) so startup backfill never reverts manually saved `Done` rows back to `Pending`.
+- **Auto-Reopen `Done` → `Pending` Only When Brand-New Photos Arrive (`c4c0fcb`)**:
+  - `syncWhatsAppBatchPhotosToKdmp()`, `linkBatchToKdmp()`, and `upsertDriveFolderPhotos()` check `(nik_kdmp, source, source_key)` before upserting: unchanged re-syncs keep `Done` + collage + log history untouched, while `1+` brand-new photos flip `Done` → `Pending`, clear stale collage metadata, preserve existing user notes, and append a `Pending — New photo(s) added (+N)` validation log row.
+
+---
+
 ## [0.2.0-beta.7] - 2026-12-30
 
 ### Added

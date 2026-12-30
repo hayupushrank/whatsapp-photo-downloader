@@ -411,19 +411,27 @@ async function reconcileStateWithDisk(storage, { rewriteManifestFn = null, allow
         const batchDirMissing = parentMissing || !(await pathExistsAsync(loc.batchDir));
         const photos = Array.isArray(batch.photos) ? batch.photos : [];
 
-        // If all raw files in a batch were moved to rejected/, keep the batch alive as long as
-        // at least one rejected photo still exists at its moved filePath on disk.
+        const autoDeleteEnabled = Boolean(
+            storage.getSettings().googleSheets?.autoDeleteAfterDriveSync
+        );
+
+        // If all raw files in a batch were moved to rejected/ OR intentionally removed after confirmed Drive sync,
+        // keep the batch alive so SQLite records, Drive URLs, and WhatsApp dedup hashes stay intact.
         let hasSurvivingRejected = false;
+        let hasSyncedDrivePhoto = false;
         if (batchDirMissing) {
             for (const p of photos) {
                 if (p.validationStatus === 'rejected' && p.filePath && (await pathExistsAsync(p.filePath))) {
                     hasSurvivingRejected = true;
                     break;
                 }
+                if (autoDeleteEnabled && String(p.driveUrl || '').trim()) {
+                    hasSyncedDrivePhoto = true;
+                }
             }
         }
 
-        if (batchDirMissing && !hasSurvivingRejected) {
+        if (batchDirMissing && !hasSurvivingRejected && !hasSyncedDrivePhoto) {
             removedBatchIds.add(batch.batchId);
             removedBatchRecords.push(batch);
             removedBatchesCount += 1;
@@ -472,8 +480,9 @@ async function reconcileStateWithDisk(storage, { rewriteManifestFn = null, allow
             );
 
             for (const { photo, rawExists, validatedMissing } of checkResults) {
+                const isDriveSynced = autoDeleteEnabled && Boolean(String(photo.driveUrl || '').trim());
                 if (rawExists) {
-                    if (validatedMissing) {
+                    if (validatedMissing && !isDriveSynced) {
                         photo.validationStatus = 'pending';
                         delete photo.validatedAt;
                         delete photo.validatedFolder;
@@ -482,6 +491,8 @@ async function reconcileStateWithDisk(storage, { rewriteManifestFn = null, allow
                         delete photo.validationError;
                         resetValidatedPhotosCount += 1;
                     }
+                    keptPhotos.push(photo);
+                } else if (isDriveSynced) {
                     keptPhotos.push(photo);
                 } else {
                     missingFiles.add(photo.filename);
