@@ -9,6 +9,7 @@ const { resolveGroupOutputFolder } = require('../src/services/batcher');
 const { LocalDriveSyncUploader } = require('../src/services/driveUploader');
 const {
     NEEDS_REVIEW_FOLDER,
+    REJECTED_FOLDER_KEY,
     LocalOcrEngine,
     parseWatermarkMetadata,
     isWaterBodyName,
@@ -24,6 +25,7 @@ const {
     coordinateCacheKey,
 } = require('../src/services/photoValidator');
 const { WatcherController, createApp } = require('../server');
+const { findBatchKopdesReference } = require('../src/controller/photoAnalysisPipeline');
 const { makeTempDir, startTestServer, httpGetBuffer, httpPostJson, makeFakePng } = require('./helpers');
 
 test('photoValidator: parses AUCMA GPS & Timemark printed address watermarks and renders KDKMP_{district}_{village}', () => {
@@ -887,4 +889,46 @@ test('5-tier location priority: Caption -> Watermark Address -> GPS -> Kopdes Fr
 
     storage.close();
     await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+});
+
+test('findBatchKopdesReference skips _needs_review and _rejected folders and returns valid #01 reference', () => {
+    const fakeStorage = {
+        getBatchById: (id) =>
+            id === 'b-ref'
+                ? {
+                      photos: [
+                          {
+                              filename: '001_rej.jpg',
+                              sopCategory: '01_lokasi_kopdes',
+                              validationStatus: 'validated',
+                              validatedFolder: REJECTED_FOLDER_KEY,
+                          },
+                          {
+                              filename: '002_rev.jpg',
+                              sopCategory: '01_lokasi_kopdes',
+                              validationStatus: 'validated',
+                              validatedFolder: NEEDS_REVIEW_FOLDER,
+                          },
+                          {
+                              filename: '003_ok.jpg',
+                              sopCategory: '01_lokasi_kopdes',
+                              validationStatus: 'validated',
+                              validatedFolder: 'KDKMP_TINANGGEA_IWOIMENDORO',
+                              district: 'Tinanggea',
+                              village: 'Iwoi Mendoro',
+                              regency: 'Konawe Selatan',
+                              province: 'Sulawesi Tenggara',
+                              photoLat: -4.35,
+                              photoLng: 122.21,
+                          },
+                      ],
+                  }
+                : null,
+    };
+
+    const ref = findBatchKopdesReference(fakeStorage, 'b-ref');
+    assert.ok(ref);
+    assert.equal(ref.folderName, 'KDKMP_TINANGGEA_IWOIMENDORO');
+    assert.equal(ref.sourceFilename, '003_ok.jpg');
+    assert.equal(findBatchKopdesReference(fakeStorage, 'b-ref', { excludeFilename: '003_ok.jpg' }), null);
 });

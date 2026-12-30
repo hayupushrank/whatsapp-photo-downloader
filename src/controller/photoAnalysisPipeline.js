@@ -1,5 +1,6 @@
 const {
     NEEDS_REVIEW_FOLDER,
+    REJECTED_FOLDER_KEY,
     DEFAULT_VILLAGE_SNAP_RADIUS_METERS,
     hasTimestampWatermark,
     parseWatermarkMetadata,
