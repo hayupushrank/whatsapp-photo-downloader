@@ -1024,3 +1024,58 @@ test('kdmp per-photo & batch decision: approve/reject WA & Drive photos, keep re
         await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
 });
+
+test('kdmp sync & startup recalc never overwrite manually validated Done status (<34 SOP)', async () => {
+    const tmpDir = await makeTempDir('wa-kdmp-manual-lock-');
+    const syncDir = path.join(tmpDir, 'Drive');
+    const storage = new StateStorage(path.join(tmpDir, 'wa_foto.db'));
+    await storage.init();
+
+    try {
+        const now = new Date().toISOString();
+        const batchDir = path.join(syncDir, '2026-12-30_62811_KDKMP_AHUAWALI_PURIALA');
+        await fsp.mkdir(batchDir, { recursive: true });
+        const fp = path.join(batchDir, '001_a.jpg');
+        await fsp.writeFile(fp, Buffer.from('fake-jpg'));
+
+        const batch = {
+            batchId: 'b-manual-lock',
+            folderName: '2026-12-30_62811_KDKMP_AHUAWALI_PURIALA',
+            groupName: 'Grup Test',
+            outputRoot: syncDir,
+            sender: '+62811',
+            anchorKey: '2026-12-30',
+            firstTimestamp: now,
+            lastTimestamp: now,
+            status: 'Done',
+        };
+        storage.upsertBatch(batch);
+        await storage.recordSavedPhoto({
+            batch,
+            sha256: 'sha-manual-lock-1',
+            filename: '001_a.jpg',
+            filePath: fp,
+            sender: '+62811',
+            timestamp: now,
+            groupName: 'Grup Test',
+            messageId: 'msg-manual-lock-1',
+            caption: 'KDKMP_AHUAWALI_PURIALA',
+        });
+
+        storage.db
+            .prepare(
+                "INSERT INTO kdmp_sites (nik_kdmp, nama_kdmp, desa, kecamatan, status, reason, last_validated_at, updated_at) VALUES ('kdkmp_ahuawali_puriala', 'Koperasi Desa Ahuawali', 'Ahuawali', 'Puriala', 'Done', '', ?, ?)"
+            )
+            .run(now, now);
+
+        // Simulate app restart startup backfill + auto-status recalc
+        syncWhatsAppBatchPhotosToKdmp(storage.db, storage.getBatches(), syncDir);
+        recalculateAllKdmpStatuses(storage.db, { onlyIfEmptyReason: true });
+
+        const after = getKdmpDetail(storage.db, 'kdkmp_ahuawali_puriala');
+        assert.equal(after.site.status, 'Done');
+    } finally {
+        storage.close();
+        await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+});

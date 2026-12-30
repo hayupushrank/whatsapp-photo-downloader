@@ -280,7 +280,7 @@ function syncWhatsAppBatchPhotosToKdmp(db, batches, defaultDriveRoot, { autoCrea
     }
     for (const nik of touchedNiks) {
         recalcSiteCountsInDb(db, nik);
-        if (autoStatus) applyAutoStatusToSite(db, nik);
+        if (autoStatus) applyAutoStatusToSite(db, nik, { respectManualValidation: true });
     }
 
     return { matchedBatches, createdSites, unmatchedBatches, indexedPhotos, touchedCount: touchedNiks.size };
@@ -372,7 +372,7 @@ function rebuildLegacyWhatsAppKdmpRows(db, batches, defaultDriveRoot) {
                 ).run(bestSnap.status, bestSnap.reason, bestSnap.lastValidatedAt, now, s.nik_kdmp);
                 restoredStatuses += 1;
             }
-            applyAutoStatusToSite(db, s.nik_kdmp);
+            applyAutoStatusToSite(db, s.nik_kdmp, { respectManualValidation: true });
         }
         db.exec('COMMIT');
     } catch (err) {
@@ -517,7 +517,7 @@ function linkBatchToKdmp(db, batch, nikKdmp, defaultDriveRoot) {
     });
 
     recalcSiteCountsInDb(db, norm);
-    applyAutoStatusToSite(db, norm);
+    applyAutoStatusToSite(db, norm, { respectManualValidation: true });
     return { nikKdmp: norm, linkedPhotos: count };
 }
 
@@ -616,7 +616,7 @@ function upsertDriveFolderPhotos(db, folders) {
         }
         for (const nik of touchedNiks) {
             recalcSiteCountsInDb(db, nik);
-            applyAutoStatusToSite(db, nik);
+            applyAutoStatusToSite(db, nik, { respectManualValidation: true });
         }
         db.exec('COMMIT');
     } catch (err) {

@@ -153,12 +153,21 @@ function computeKdmpAutoStatus(db, nikKdmp) {
  * Never overwrites a non-empty user-entered `reason`.
  * When `onlyIfEmptyReason` is true, rows with a non-empty `reason` are left completely untouched.
  */
-function applyAutoStatusToSite(db, nikKdmp, { onlyIfEmptyReason = false } = {}) {
+function applyAutoStatusToSite(
+    db,
+    nikKdmp,
+    { onlyIfEmptyReason = false, respectManualValidation = false } = {}
+) {
     if (!db || !nikKdmp) return null;
-    const site = db.prepare('SELECT status, reason FROM kdmp_sites WHERE nik_kdmp = ?').get(nikKdmp);
+    const site = db
+        .prepare('SELECT status, reason, last_validated_at FROM kdmp_sites WHERE nik_kdmp = ?')
+        .get(nikKdmp);
     if (!site) return null;
 
     const existingReason = String(site.reason || '').trim();
+    if (respectManualValidation && site.last_validated_at) {
+        return { nikKdmp, status: site.status, reason: existingReason, changed: false, skippedManual: true };
+    }
     if (onlyIfEmptyReason && existingReason !== '') {
         return { nikKdmp, status: site.status, reason: existingReason, changed: false, skippedManual: true };
     }
@@ -190,7 +199,10 @@ function applyAutoStatusToSite(db, nikKdmp, { onlyIfEmptyReason = false } = {}) 
 /**
  * Recalculate statuses across all `kdmp_sites` (used during startup backfill).
  */
-function recalculateAllKdmpStatuses(db, { onlyIfEmptyReason = true } = {}) {
+function recalculateAllKdmpStatuses(
+    db,
+    { onlyIfEmptyReason = true, respectManualValidation = true } = {}
+) {
     if (!db) return { updatedCount: 0, waitingCount: 0, pendingCount: 0, doneCount: 0, skippedCount: 0 };
     const rows = db.prepare('SELECT nik_kdmp FROM kdmp_sites').all();
     let updatedCount = 0;
@@ -200,7 +212,10 @@ function recalculateAllKdmpStatuses(db, { onlyIfEmptyReason = true } = {}) {
     let skippedCount = 0;
 
     for (const r of rows) {
-        const res = applyAutoStatusToSite(db, r.nik_kdmp, { onlyIfEmptyReason });
+        const res = applyAutoStatusToSite(db, r.nik_kdmp, {
+            onlyIfEmptyReason,
+            respectManualValidation,
+        });
         if (!res) continue;
         if (res.skippedManual) {
             skippedCount += 1;
