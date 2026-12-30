@@ -67,9 +67,9 @@ export interface LiveProgressSummary {
 }
 
 /**
- * Derive consistent live progress status across StatusProgressCard and CompactLiveBanner.
+ * Derive watcher/download progress independently of background photo validation.
  */
-export function deriveWatcherProgressDisplay(snapshot: WatcherSnapshot | null): LiveProgressSummary {
+export function deriveWatcherDownloadDisplay(snapshot: WatcherSnapshot | null): LiveProgressSummary {
     if (!snapshot) {
         return {
             active: false,
@@ -82,21 +82,7 @@ export function deriveWatcherProgressDisplay(snapshot: WatcherSnapshot | null): 
         };
     }
 
-    const { state, statusDetail, progress, validation } = snapshot.runtime;
-    const isValidating = Boolean(validation?.running);
-
-    if (isValidating && validation) {
-        return {
-            active: true,
-            label: validation.currentLabel || `Validating ${validation.completed}/${validation.total} photos…`,
-            percent: validation.percent || 0,
-            indeterminate: false,
-            chipLabel: `Validating ${validation.completed}/${validation.total}`,
-            color: 'info',
-            showBar: true,
-        };
-    }
-
+    const { state, statusDetail, progress } = snapshot.runtime;
     const chip = getWatcherStateChip(state);
     const isWatcherActive = state !== 'Idle';
     return {
@@ -113,4 +99,55 @@ export function deriveWatcherProgressDisplay(snapshot: WatcherSnapshot | null): 
             progress.phase === 'downloading' ||
             state === 'Starting',
     };
+}
+
+/**
+ * Derive photo validation progress independently of watcher/download state.
+ */
+export function deriveValidationProgressDisplay(snapshot: WatcherSnapshot | null): LiveProgressSummary {
+    const validation = snapshot?.runtime.validation;
+    if (!validation?.running) {
+        return {
+            active: false,
+            label: '',
+            percent: 0,
+            indeterminate: false,
+            chipLabel: 'Idle',
+            color: 'default',
+            showBar: false,
+        };
+    }
+
+    const done = validation.completed || 0;
+    const total = validation.total || 0;
+    return {
+        active: true,
+        label: validation.currentLabel || `Validating ${done}/${total} photos…`,
+        percent: validation.percent || 0,
+        indeterminate: total === 0,
+        chipLabel: `Validating ${done}/${total}`,
+        color: 'info',
+        showBar: true,
+    };
+}
+
+/**
+ * Derive consistent live progress status across StatusProgressCard and CompactLiveBanner.
+ * Never masks active download progress when validation runs at the same time.
+ */
+export function deriveWatcherProgressDisplay(snapshot: WatcherSnapshot | null): LiveProgressSummary {
+    const dl = deriveWatcherDownloadDisplay(snapshot);
+    const val = deriveValidationProgressDisplay(snapshot);
+
+    if (dl.active && val.active) {
+        return {
+            ...dl,
+            label: `${dl.label} · ${val.chipLabel}`,
+            chipLabel: `${dl.chipLabel} · ${val.chipLabel}`,
+        };
+    }
+    if (val.active) {
+        return val;
+    }
+    return dl;
 }

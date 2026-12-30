@@ -1,5 +1,4 @@
 const express = require('express');
-const { isLoopbackAddress } = require('../../utils/appPaths');
 const {
     getDevConfigPayload,
     updateDevConfig,
@@ -13,7 +12,6 @@ const {
 
 function isLoopbackReq(req) {
     const addr = req.socket?.remoteAddress || req.ip || '';
-    if (typeof isLoopbackAddress === 'function') return isLoopbackAddress(addr);
     return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
 }
 

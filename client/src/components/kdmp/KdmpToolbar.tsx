@@ -55,8 +55,7 @@ export function KdmpToolbar({
     onOpenColumns,
     onExportSheets,
 }: KdmpToolbarProps) {
-    const { lang } = useI18n();
-    const isId = lang === 'id';
+    const { t } = useI18n();
 
     return (
         <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
@@ -70,7 +69,7 @@ export function KdmpToolbar({
                     <TextField
                         size="small"
                         fullWidth
-                        placeholder={isId ? 'Cari NIK KDMP, nama, atau desa…' : 'Search NIK KDMP, name, or village…'}
+                        placeholder={t('validation.searchPlaceholder')}
                         value={searchText}
                         onChange={(e) => onSearchChange(e.target.value)}
                         slotProps={{
@@ -91,7 +90,7 @@ export function KdmpToolbar({
                         }}
                     />
                     {activeHeaderFilterCount > 0 && (
-                        <Tooltip title={isId ? 'Hapus semua filter kolom' : 'Clear column filters'}>
+                        <Tooltip title={t('kdmp.resetFilters')}>
                             <Button
                                 size="small"
                                 color="warning"
@@ -105,7 +104,7 @@ export function KdmpToolbar({
                         </Tooltip>
                     )}
                     {hasPendingResort && (
-                        <Tooltip title={isId ? 'Urutkan ulang sesuai filter aktif' : 'Re-apply active sort & filters'}>
+                        <Tooltip title={t('kdmp.header.asc')}>
                             <Button
                                 size="small"
                                 variant="outlined"
@@ -113,7 +112,7 @@ export function KdmpToolbar({
                                 onClick={onRefreshResort}
                                 sx={{ whiteSpace: 'nowrap', flexShrink: 0, borderRadius: 1.5 }}
                             >
-                                {isId ? 'Urutkan' : 'Re-sort'}
+                                {t('common.refresh')}
                             </Button>
                         </Tooltip>
                     )}
@@ -127,7 +126,7 @@ export function KdmpToolbar({
                         onClick={onOpenImport}
                         sx={{ borderRadius: 1.5 }}
                     >
-                        {isId ? 'Impor Data' : 'Import List'}
+                        {t('kdmp.importList')}
                     </Button>
                     <Button
                         size="small"
@@ -136,7 +135,7 @@ export function KdmpToolbar({
                         onClick={onOpenDrive}
                         sx={{ borderRadius: 1.5 }}
                     >
-                        Sync Drive
+                        {t('kdmp.syncDrive')}
                     </Button>
                     <Button
                         size="small"
@@ -146,9 +145,9 @@ export function KdmpToolbar({
                         onClick={onSyncWa}
                         sx={{ borderRadius: 1.5 }}
                     >
-                        Sync WA
+                        {t('kdmp.syncWa')}
                     </Button>
-                    <Tooltip title={isId ? 'Atur kolom & tata letak' : 'Columns & layout'}>
+                    <Tooltip title={t('kdmp.columnsBtn')}>
                         <IconButton
                             size="small"
                             onClick={(e) => onOpenColumns(e.currentTarget)}

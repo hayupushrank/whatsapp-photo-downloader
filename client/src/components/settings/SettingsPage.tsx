@@ -62,6 +62,7 @@ interface SettingsPageProps {
     onTabChange?: (tab: SettingsTabId) => void;
     onSave: (patch: Partial<Settings>) => Promise<void>;
     onOpenGroupPicker: () => void;
+    onOpenCloudSetup?: () => void;
     onNotify: (message: string, severity?: 'success' | 'error' | 'info') => void;
     updateInfo?: UpdateCheckInfo | null;
     installingUpdate?: boolean;
@@ -103,6 +104,7 @@ export function SettingsPage({
     onTabChange,
     onSave,
     onOpenGroupPicker,
+    onOpenCloudSetup,
     onNotify,
     updateInfo = null,
     installingUpdate = false,
@@ -344,6 +346,7 @@ export function SettingsPage({
                     dirty={dirty}
                     saving={saving}
                     browsingTarget={browsingTarget}
+                    onOpenCloudSetup={onOpenCloudSetup}
                     updateInfo={updateInfo}
                     installingUpdate={installingUpdate}
                     onInstallUpdate={onInstallUpdate}
@@ -585,6 +588,7 @@ export function SettingsPage({
                                         ...DEFAULT_GOOGLE_SHEETS,
                                         ...(form.googleSheets || {}),
                                     }}
+                                    onOpenCloudSetup={onOpenCloudSetup}
                                     onChangeField={<K extends keyof GoogleSheetsSettings>(k: K, v: GoogleSheetsSettings[K]) =>
                                         updateNested('googleSheets', DEFAULT_GOOGLE_SHEETS, k, v)
                                     }

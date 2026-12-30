@@ -37,6 +37,7 @@ import {
 } from './api';
 import HomeOutlinedIcon from '@mui/icons-material/HomeOutlined';
 import { BatchesTable } from './components/BatchesTable';
+import { CLOUD_SETUP_DONE_STORAGE_KEY, CloudSetupDialog } from './components/CloudSetupDialog';
 import { DownloadByCaptionDialog } from './components/DownloadByCaptionDialog';
 import { FloatingNoticeDock } from './components/FloatingNoticeDock';
 import { GroupPickerDialog } from './components/GroupPickerDialog';
@@ -51,6 +52,7 @@ import { SpotlightTour, TOUR_DONE_STORAGE_KEY } from './components/SpotlightTour
 import type { SettingsTabId } from './components/settings/SettingsPage';
 import { TopAppBar, type BreadcrumbItem } from './components/TopAppBar';
 import { ValidatedFoldersPanel } from './components/ValidatedFoldersPanel';
+import { DEFAULT_GOOGLE_SHEETS } from './constants/defaults';
 import { useWatcherStream } from './hooks/useWatcherStream';
 import { useUiMode } from './context/UiModeContext';
 import { useI18n } from './i18n/I18nContext';
@@ -120,6 +122,8 @@ export function App() {
     const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(getInitialSidebarCollapsed);
     const [mobileNavOpen, setMobileNavOpen] = useState(false);
     const [tourOpen, setTourOpen] = useState(false);
+    const [cloudSetupOpen, setCloudSetupOpen] = useState(false);
+    const [cloudSetupChecked, setCloudSetupChecked] = useState(false);
     const [helpDialog, setHelpDialog] = useState<{ open: boolean; tab: HelpDialogTab }>({
         open: false,
         tab: 'workflow',
@@ -165,20 +169,34 @@ export function App() {
         authenticated: boolean;
     }>({ checked: false, authRequired: false, authenticated: false });
 
-    // Auto-start the Spotlight Product Tour once for brand-new users (after auth gate passes)
-    useEffect(() => {
-        if (!authState.checked) return;
-        if (authState.authRequired && !authState.authenticated) return;
+    const maybeStartFirstTimeTour = useCallback(() => {
         let alreadyDone = false;
         try {
             alreadyDone = window.localStorage.getItem(TOUR_DONE_STORAGE_KEY) === '1';
         } catch {
             alreadyDone = true;
         }
-        if (alreadyDone) return;
-        const timer = window.setTimeout(() => setTourOpen(true), 650);
-        return () => window.clearTimeout(timer);
-    }, [authState.checked, authState.authRequired, authState.authenticated]);
+        if (!alreadyDone) {
+            window.setTimeout(() => setTourOpen(true), 350);
+        }
+    }, []);
+
+    // First-time onboarding check runs below once `snapshot` is initialized.
+
+    const handleCompleteCloudSetup = useCallback(
+        (shouldStartTour: boolean) => {
+            try {
+                window.localStorage.setItem(CLOUD_SETUP_DONE_STORAGE_KEY, '1');
+            } catch {
+                // Ignore storage errors
+            }
+            setCloudSetupOpen(false);
+            if (shouldStartTour) {
+                maybeStartFirstTimeTour();
+            }
+        },
+        [maybeStartFirstTimeTour]
+    );
     const [groupPickerOpen, setGroupPickerOpen] = useState(false);
     const [captionDialogOpen, setCaptionDialogOpen] = useState(false);
     const [syncingDisk, setSyncingDisk] = useState(false);
@@ -376,6 +394,53 @@ export function App() {
         [showToast]
     );
 
+    // First-time onboarding: prompt optional Google Drive & Sheets setup BEFORE Spotlight Tour
+    useEffect(() => {
+        if (!authState.checked) return;
+        if (authState.authRequired && !authState.authenticated) return;
+        if (!snapshot || cloudSetupChecked) return;
+
+        let setupDone = false;
+        try {
+            setupDone = window.localStorage.getItem(CLOUD_SETUP_DONE_STORAGE_KEY) === '1';
+        } catch {
+            setupDone = true;
+        }
+        const sheets = snapshot.settings.googleSheets;
+        const alreadyConfigured = Boolean(
+            sheets?.webAppUrl?.trim() ||
+                sheets?.driveSourceUrl?.trim() ||
+                sheets?.driveParentFolderId?.trim()
+        );
+        setCloudSetupChecked(true);
+
+        if (!setupDone && !alreadyConfigured) {
+            const timer = window.setTimeout(() => setCloudSetupOpen(true), 500);
+            return () => window.clearTimeout(timer);
+        }
+        const tourTimer = window.setTimeout(maybeStartFirstTimeTour, 300);
+        return () => window.clearTimeout(tourTimer);
+    }, [authState.checked, authState.authRequired, authState.authenticated, snapshot, cloudSetupChecked, maybeStartFirstTimeTour]);
+
+    const handleSaveCloudSetup = useCallback(
+        async (
+            patch: Partial<NonNullable<Settings['googleSheets']>>,
+            nextDriveSyncFolder?: string
+        ) => {
+            const currentSheets = snapshot?.settings.googleSheets ?? {};
+            await handleSaveSettings({
+                ...(nextDriveSyncFolder ? { driveSyncFolder: nextDriveSyncFolder } : {}),
+                googleSheets: {
+                    ...DEFAULT_GOOGLE_SHEETS,
+                    ...currentSheets,
+                    ...patch,
+                },
+            });
+            handleCompleteCloudSetup(true);
+        },
+        [snapshot?.settings.googleSheets, handleSaveSettings, handleCompleteCloudSetup]
+    );
+
     const handleOpenBatchFolder = useCallback(
         (batch: BatchSummary) => {
             void runAction(
@@ -486,7 +551,6 @@ export function App() {
 
     const handleValidatePhotos = useCallback(
         (options?: { batchIds?: string[]; onlyNeedsReview?: boolean }) => {
-            setActiveSection('validated');
             void runAction(() => runPhotoValidation(options), 'Photo validation complete.');
         },
         [runAction]
@@ -706,6 +770,7 @@ export function App() {
                         onRescan={() => void runAction(rescanHistory, 'Full history rescan started.')}
                         onOpenFolder={() => void runAction(() => openOutputFolder(), 'Opened output folder.')}
                         onStartTour={() => setTourOpen(true)}
+                        onOpenCloudSetup={() => setCloudSetupOpen(true)}
                         onOpenHelp={(tab) => setHelpDialog({ open: true, tab })}
                         authRequired={authState.authRequired}
                         onLogout={handleLogout}
@@ -994,6 +1059,7 @@ export function App() {
                                                 onTabChange={setActiveSettingsTab}
                                                 onSave={handleSaveSettings}
                                                 onOpenGroupPicker={() => setGroupPickerOpen(true)}
+                                                onOpenCloudSetup={() => setCloudSetupOpen(true)}
                                                 onNotify={showToast}
                                                 updateInfo={updateInfo}
                                                 installingUpdate={installingUpdate}
@@ -1054,6 +1120,17 @@ export function App() {
                         initialTab={helpDialog.tab}
                         onClose={() => setHelpDialog((prev) => ({ ...prev, open: false }))}
                         onStartTour={() => setTourOpen(true)}
+                        onOpenCloudSetup={() => setCloudSetupOpen(true)}
+                    />
+
+                    <CloudSetupDialog
+                        open={cloudSetupOpen}
+                        sheetsSettings={snapshot?.settings.googleSheets ?? null}
+                        driveSyncFolder={snapshot?.settings.driveSyncFolder ?? ''}
+                        onSave={handleSaveCloudSetup}
+                        onSkip={() => handleCompleteCloudSetup(true)}
+                        onClose={() => handleCompleteCloudSetup(true)}
+                        onNotify={showToast}
                     />
 
                     <SpotlightTour
@@ -1070,6 +1147,7 @@ export function App() {
                         installingUpdate={installingUpdate}
                         onInstallUpdate={handleInstallUpdate}
                         onDismissUpdate={() => setUpdateDismissed(true)}
+                        onStopValidation={handleStopValidation}
                         onGoToDashboard={() => setActiveSection('dashboard')}
                         onOpenGroupPicker={() => setGroupPickerOpen(true)}
                     />

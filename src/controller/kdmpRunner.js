@@ -3,7 +3,6 @@ const fsp = require('fs/promises');
 const path = require('path');
 
 const {
-    listKdmpSites,
     listKdmpSitesForExport,
     summarizeKdmpFilters,
     getKdmpDetail,
@@ -26,6 +25,9 @@ const { escapeCsvCell } = require('../utils/csv');
 const { buildKdmpXlsxBuffer, buildKdmpPdfBuffer } = require('../services/kdmpExporter');
 const { generateKdmpCollage } = require('../services/collageGenerator');
 const {
+    getCombinedCollageFilename,
+    removeCombinedCollageFromValidatedFolder,
+    resolveTargetValidatedFolder,
     syncKdmpPhotosWithValidatedFolder,
     applyKdmpPhotosDecision,
 } = require('./kdmpValidatedSync');
@@ -203,20 +205,40 @@ async function buildAndSaveKdmpCollage(controller, nikKdmp, { statusOverride = n
         }
     }
 
+    const effectiveStatus = statusOverride || site.status;
     const safeFile = site.nikKdmp.replace(/[^A-Za-z0-9_-]/g, '_');
     const outputPath = path.join(resolveCollagesDir(controller), `${safeFile}.jpg`);
     const result = await generateKdmpCollage({
         nikKdmp: site.nikKdmp,
         namaKdmp: site.namaKdmp,
-        status: statusOverride || site.status,
+        status: effectiveStatus,
         reason: reasonOverride !== null ? reasonOverride : site.reason,
         timestamp: new Date().toISOString(),
         items,
         outputPath,
     });
 
+    const settings = controller.storage.getSettings();
+    const driveRoot = settings.driveSyncFolder || getDefaultPaths().outputDir;
+    const validatedRootDir = settings.validation?.validatedFolder || path.join(driveRoot, 'validated');
+    const folderTemplate = settings.validation?.folderTemplate || 'KDKMP_{DISTRICT}_{VILLAGE}';
+    const folderName = resolveTargetValidatedFolder(site, folderTemplate);
+    let folderCollagePath = null;
+
+    if (effectiveStatus === 'Done') {
+        const kdmpFolderDir = path.join(validatedRootDir, folderName);
+        await fsp.mkdir(kdmpFolderDir, { recursive: true });
+        folderCollagePath = path.join(kdmpFolderDir, getCombinedCollageFilename(site.nikKdmp));
+        await fsp.copyFile(outputPath, folderCollagePath);
+    } else {
+        await removeCombinedCollageFromValidatedFolder(validatedRootDir, site, folderTemplate);
+    }
+
     updateSiteCollageMeta(db, site.nikKdmp, { collageLocalPath: outputPath });
-    return result;
+    return {
+        ...result,
+        folderCollagePath,
+    };
 }
 
 async function validateKdmpSite(controller, { nikKdmp, status, reason = '', skipCollage = false }) {
@@ -645,14 +667,35 @@ function reorderKdmpRows(controller, { orderedNiks = [], offset = 0 } = {}) {
     return reorderKdmpSites(controller.storage.db, orderedNiks, offset);
 }
 
-function decideKdmpPhotos(controller, { nikKdmp, photoIds, action, reviewNote }) {
-    return applyKdmpPhotosDecision(controller, {
+async function decideKdmpPhotos(controller, { nikKdmp, photoIds, action, reviewNote }) {
+    const res = await applyKdmpPhotosDecision(controller, {
         nikKdmp,
         photoIds,
         action,
         reviewNote,
         resolveDriveBuffer: resolvePhotoBuffer,
     });
+    if (res.site?.status === 'Done' && Array.isArray(res.photos) && res.photos.length > 0) {
+        try {
+            const collageRes = await buildAndSaveKdmpCollage(controller, res.site.nikKdmp, {
+                statusOverride: 'Done',
+                reasonOverride: res.site.reason,
+            });
+            res.site.collageLocalPath = collageRes.outputPath;
+            res.site.hasCollage = true;
+            if (typeof controller.notifyKdmpUpdated === 'function') {
+                controller.notifyKdmpUpdated({ source: 'collage', nikKdmp: res.site.nikKdmp });
+            }
+        } catch (err) {
+            controller.emitLog(
+                'warn',
+                `Combined collage autosave skipped for ${res.site.nikKdmp}: ${err.message}`,
+                null,
+                { module: 'storage' }
+            );
+        }
+    }
+    return res;
 }
 
 module.exports = {

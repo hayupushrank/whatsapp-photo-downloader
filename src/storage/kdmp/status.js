@@ -218,6 +218,7 @@ function recalculateAllKdmpStatuses(db, { onlyIfEmptyReason = true } = {}) {
 module.exports = {
     REQUIRED_SOP_CATEGORIES,
     TOTAL_REQUIRED_PHOTOS,
+    parseWhatsAppSourceKey,
     computeKdmpAutoStatus,
     applyAutoStatusToSite,
     recalculateAllKdmpStatuses,

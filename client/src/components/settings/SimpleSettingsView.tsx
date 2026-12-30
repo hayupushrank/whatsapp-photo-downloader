@@ -39,6 +39,7 @@ interface SimpleSettingsViewProps {
     onChangeDateRange: (next: { dateFrom: string; dateTo: string }) => void;
     onChangeGroups: (groups: GroupConfig[]) => void;
     onChangeSheets: (patch: Partial<GoogleSheetsSettings>) => void;
+    onOpenCloudSetup?: () => void;
     onBrowseFolder: (
         targetKey: string,
         initialPath: string,
@@ -62,6 +63,7 @@ export function SimpleSettingsView({
     onChangeDateRange,
     onChangeGroups,
     onChangeSheets,
+    onOpenCloudSetup,
     onBrowseFolder,
     onOpenGroupPicker,
     onDiscard,
@@ -197,18 +199,29 @@ export function SimpleSettingsView({
                                         {t('simple.settings.sheetsTitle')}
                                     </Typography>
                                 </Stack>
-                                <Button
-                                    size="small"
-                                    variant="text"
-                                    startIcon={<ContentCopyIcon fontSize="small" />}
-                                    onClick={() => {
-                                        void fetchSheetsScriptTemplate()
-                                            .then((res) => navigator.clipboard.writeText(res.script))
-                                            .catch(() => {});
-                                    }}
-                                >
-                                    Copy Code.gs
-                                </Button>
+                                <Stack direction="row" spacing={0.5}>
+                                    {onOpenCloudSetup && (
+                                        <Button
+                                            size="small"
+                                            variant="text"
+                                            onClick={onOpenCloudSetup}
+                                        >
+                                            Setup Guide
+                                        </Button>
+                                    )}
+                                    <Button
+                                        size="small"
+                                        variant="text"
+                                        startIcon={<ContentCopyIcon fontSize="small" />}
+                                        onClick={() => {
+                                            void fetchSheetsScriptTemplate()
+                                                .then((res) => navigator.clipboard.writeText(res.script))
+                                                .catch(() => {});
+                                        }}
+                                    >
+                                        Copy Code.gs
+                                    </Button>
+                                </Stack>
                             </Stack>
                             <Typography variant="caption" color="text.secondary" sx={{ mt: -0.75 }}>
                                 {t('simple.settings.sheetsHint')}

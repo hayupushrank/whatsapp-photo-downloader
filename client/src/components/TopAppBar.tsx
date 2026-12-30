@@ -23,6 +23,7 @@ import {
 } from '@mui/material';
 import Brightness4Icon from '@mui/icons-material/Brightness4';
 import Brightness7Icon from '@mui/icons-material/Brightness7';
+import CloudQueueOutlinedIcon from '@mui/icons-material/CloudQueueOutlined';
 import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import GroupsIcon from '@mui/icons-material/Groups';
@@ -72,6 +73,7 @@ interface TopAppBarProps {
     onRescan: () => void;
     onOpenFolder: () => void;
     onStartTour: () => void;
+    onOpenCloudSetup?: () => void;
     onOpenHelp: (tab: HelpDialogTab) => void;
     onToggleMobileNav?: () => void;
     authRequired?: boolean;
@@ -93,6 +95,7 @@ export function TopAppBar({
     onRescan,
     onOpenFolder,
     onStartTour,
+    onOpenCloudSetup,
     onOpenHelp,
     onToggleMobileNav,
     authRequired = false,
@@ -735,6 +738,24 @@ export function TopAppBar({
                                 secondaryTypographyProps={{ fontSize: '0.72rem' }}
                             />
                         </MenuItem>
+                        {onOpenCloudSetup && (
+                            <MenuItem
+                                onClick={() => {
+                                    setHelpAnchor(null);
+                                    onOpenCloudSetup();
+                                }}
+                            >
+                                <ListItemIcon>
+                                    <CloudQueueOutlinedIcon fontSize="small" color="info" />
+                                </ListItemIcon>
+                                <ListItemText
+                                    primary={t('cloud.menuTitle')}
+                                    secondary={t('cloud.menuDesc')}
+                                    primaryTypographyProps={{ fontWeight: 600, fontSize: '0.84rem' }}
+                                    secondaryTypographyProps={{ fontSize: '0.72rem' }}
+                                />
+                            </MenuItem>
+                        )}
                         <Divider />
                         <MenuItem
                             onClick={() => {

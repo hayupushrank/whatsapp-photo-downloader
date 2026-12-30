@@ -19,7 +19,10 @@ import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded';
 import { useI18n } from '../i18n/I18nContext';
 import { MONO_FONT } from '../theme';
 import type { UpdateCheckInfo, WatcherSnapshot } from '../types';
-import { deriveWatcherProgressDisplay } from '../utils/statusBadges';
+import {
+    deriveValidationProgressDisplay,
+    deriveWatcherDownloadDisplay,
+} from '../utils/statusBadges';
 import type { NavSection } from './SidebarNav';
 
 interface FloatingNoticeDockProps {
@@ -30,6 +33,7 @@ interface FloatingNoticeDockProps {
     installingUpdate?: boolean;
     onInstallUpdate?: () => void;
     onDismissUpdate?: () => void;
+    onStopValidation?: () => void;
     onGoToDashboard: () => void;
     onOpenGroupPicker: () => void;
 }
@@ -76,6 +80,7 @@ export function FloatingNoticeDock({
     installingUpdate = false,
     onInstallUpdate,
     onDismissUpdate,
+    onStopValidation,
     onGoToDashboard,
     onOpenGroupPicker,
 }: FloatingNoticeDockProps) {
@@ -187,10 +192,15 @@ export function FloatingNoticeDock({
 
     const qrDataUrl = snapshot?.runtime.qrDataUrl || null;
     const state = snapshot?.runtime.state || 'Idle';
-    const progressDisplay = deriveWatcherProgressDisplay(snapshot);
+    const downloadDisplay = deriveWatcherDownloadDisplay(snapshot);
+    const validationDisplay = deriveValidationProgressDisplay(snapshot);
 
     const showQr = Boolean(snapshot && activeSection !== 'dashboard' && qrDataUrl);
-    const showLive = Boolean(snapshot && activeSection !== 'dashboard' && progressDisplay.active && !qrDataUrl);
+    const showDownload = Boolean(
+        snapshot && activeSection !== 'dashboard' && downloadDisplay.active && !qrDataUrl
+    );
+    const showValidation = Boolean(snapshot && validationDisplay.active);
+    const showLive = showDownload || showValidation;
     const showStale = Boolean(isBackendStale);
     const showUpdate = Boolean(updateInfo?.updateAvailable);
 
@@ -211,14 +221,15 @@ export function FloatingNoticeDock({
         return null;
     }
 
+    const activePrimary = showDownload ? downloadDisplay : validationDisplay;
     const dotColor =
-        progressDisplay.color === 'success'
+        activePrimary.color === 'success'
             ? 'success.main'
-            : progressDisplay.color === 'warning'
+            : activePrimary.color === 'warning'
               ? 'warning.main'
-              : progressDisplay.color === 'error'
+              : activePrimary.color === 'error'
                 ? 'error.main'
-                : progressDisplay.color === 'info'
+                : activePrimary.color === 'info'
                   ? 'info.main'
                   : 'text.disabled';
 
@@ -229,7 +240,7 @@ export function FloatingNoticeDock({
                 ref={containerRef}
                 sx={(theme) => floatingBoxSx(theme)}
             >
-                <Tooltip title={`${t('notice.expand')} • Drag to move`} arrow placement="left">
+                <Tooltip title={`${t('notice.expand')} • ${t('dock.dragHint')}`} arrow placement="left">
                     <Paper
                         elevation={4}
                         role="button"
@@ -290,8 +301,29 @@ export function FloatingNoticeDock({
                                     noWrap
                                     sx={{ maxWidth: 165, fontSize: '0.73rem' }}
                                 >
-                                    {progressDisplay.label}
+                                    {showDownload ? downloadDisplay.label : validationDisplay.label}
                                 </Typography>
+                                {showDownload && showValidation && (
+                                    <Typography
+                                        variant="caption"
+                                        fontWeight={700}
+                                        sx={(theme) => ({
+                                            px: 0.65,
+                                            py: 0.1,
+                                            borderRadius: 999,
+                                            fontFamily: MONO_FONT,
+                                            fontSize: '0.67rem',
+                                            bgcolor: alpha(theme.palette.info.main, 0.16),
+                                            color:
+                                                theme.palette.mode === 'dark'
+                                                    ? theme.palette.info.light
+                                                    : theme.palette.info.dark,
+                                            flexShrink: 0,
+                                        })}
+                                    >
+                                        {validationDisplay.chipLabel}
+                                    </Typography>
+                                )}
                             </Stack>
                         )}
 
@@ -364,7 +396,7 @@ export function FloatingNoticeDock({
                     direction="row"
                     alignItems="center"
                     justifyContent="space-between"
-                    title="Drag to move • Double-click to reset position"
+                    title={t('dock.dragResetHint')}
                     onPointerDown={handlePointerDown}
                     onPointerMove={handlePointerMove}
                     onPointerUp={(e) => handlePointerUp(e)}
@@ -417,8 +449,8 @@ export function FloatingNoticeDock({
                 </Stack>
 
                 <Stack spacing={1} sx={{ p: 1.35 }}>
-                    {/* 1. Live Watcher / Download / Validation Progress */}
-                    {showLive && (
+                    {/* 1a. Live Watcher / Download Progress (always separate from validation) */}
+                    {showDownload && (
                         <Stack spacing={0.65}>
                             <Stack direction="row" spacing={0.85} alignItems="center" justifyContent="space-between">
                                 <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0 }}>
@@ -435,10 +467,10 @@ export function FloatingNoticeDock({
                                         variant="body2"
                                         fontWeight={600}
                                         noWrap
-                                        title={progressDisplay.label}
+                                        title={downloadDisplay.label}
                                         sx={{ fontSize: '0.78rem' }}
                                     >
-                                        {progressDisplay.label}
+                                        {downloadDisplay.label}
                                     </Typography>
                                 </Stack>
                                 {state === 'Selecting Groups' ? (
@@ -462,13 +494,70 @@ export function FloatingNoticeDock({
                                 )}
                             </Stack>
 
-                            {progressDisplay.showBar && (
+                            {downloadDisplay.showBar && (
                                 <LinearProgress
-                                    variant={progressDisplay.indeterminate ? 'indeterminate' : 'determinate'}
-                                    value={Math.max(0, Math.min(100, progressDisplay.percent))}
+                                    variant={downloadDisplay.indeterminate ? 'indeterminate' : 'determinate'}
+                                    value={Math.max(0, Math.min(100, downloadDisplay.percent))}
                                     sx={{ height: 4, borderRadius: 999 }}
                                 />
                             )}
+                        </Stack>
+                    )}
+
+                    {/* 1b. Live Photo Validation Progress (shown simultaneously alongside downloads and on Dashboard/Home) */}
+                    {showValidation && (
+                        <Stack
+                            spacing={0.6}
+                            sx={(theme) =>
+                                showDownload
+                                    ? {
+                                          pt: 0.85,
+                                          borderTop: 1,
+                                          borderColor: theme.palette.divider,
+                                      }
+                                    : {}
+                            }
+                        >
+                            <Stack direction="row" spacing={0.85} alignItems="center" justifyContent="space-between">
+                                <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0 }}>
+                                    <Box
+                                        sx={{
+                                            width: 8,
+                                            height: 8,
+                                            borderRadius: '50%',
+                                            bgcolor: 'info.main',
+                                            flexShrink: 0,
+                                        }}
+                                    />
+                                    <Typography
+                                        variant="body2"
+                                        fontWeight={600}
+                                        noWrap
+                                        title={validationDisplay.label}
+                                        sx={{ fontSize: '0.78rem' }}
+                                    >
+                                        {validationDisplay.label}
+                                    </Typography>
+                                </Stack>
+                                {onStopValidation && (
+                                    <Button
+                                        size="small"
+                                        color="warning"
+                                        variant="text"
+                                        onClick={onStopValidation}
+                                        sx={{ py: 0, px: 0.6, minWidth: 0, fontSize: '0.71rem', flexShrink: 0 }}
+                                    >
+                                        {t('topbar.stop')}
+                                    </Button>
+                                )}
+                            </Stack>
+
+                            <LinearProgress
+                                color="info"
+                                variant={validationDisplay.indeterminate ? 'indeterminate' : 'determinate'}
+                                value={Math.max(0, Math.min(100, validationDisplay.percent))}
+                                sx={{ height: 4, borderRadius: 999 }}
+                            />
                         </Stack>
                     )}
 
@@ -544,21 +633,21 @@ export function FloatingNoticeDock({
                             <Stack direction="row" spacing={0.75} alignItems="center">
                                 <SystemUpdateAltIcon color="primary" sx={{ fontSize: '1.05rem', flexShrink: 0 }} />
                                 <Typography variant="caption" fontWeight={700} sx={{ fontSize: '0.75rem' }}>
-                                    Update available: v{updateInfo.latestVersion}
+                                    {t('dock.updateAvailable', { version: updateInfo.latestVersion })}
                                 </Typography>
                             </Stack>
                             <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.7rem', lineHeight: 1.35 }}>
-                                Your photos, SQLite database &amp; login session stay safe during update.
+                                {t('dock.updateSafe')}
                             </Typography>
                             <Stack direction="row" spacing={0.75} justifyContent="flex-end">
                                 {onDismissUpdate && (
                                     <Button size="small" color="inherit" disabled={installingUpdate} onClick={onDismissUpdate} sx={{ py: 0.15, fontSize: '0.7rem' }}>
-                                        Later
+                                        {t('dock.later')}
                                     </Button>
                                 )}
                                 {updateInfo.canAutoInstall && onInstallUpdate ? (
                                     <Button size="small" variant="contained" disabled={installingUpdate} onClick={onInstallUpdate} sx={{ py: 0.2, px: 1.1, fontSize: '0.7rem' }}>
-                                        {installingUpdate ? 'Downloading…' : 'Update Now'}
+                                        {installingUpdate ? t('dock.downloading') : t('dock.updateNow')}
                                     </Button>
                                 ) : (
                                     <Button
@@ -570,7 +659,7 @@ export function FloatingNoticeDock({
                                         rel="noreferrer"
                                         sx={{ py: 0.2, px: 1.1, fontSize: '0.7rem' }}
                                     >
-                                        Download
+                                        {t('dock.download')}
                                     </Button>
                                 )}
                             </Stack>

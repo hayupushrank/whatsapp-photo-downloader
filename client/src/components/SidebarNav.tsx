@@ -94,27 +94,26 @@ export function SidebarNav({
     const effectiveCollapsed = isDesktop && collapsed;
     const width = effectiveCollapsed ? SIDEBAR_WIDTH_COLLAPSED : SIDEBAR_WIDTH_EXPANDED;
 
-    const isId = t('common.cancel') === 'Batal';
     const workflowItems: NavItemDef[] = [
         {
             id: 'batches',
-            label: isId ? 'Unduh' : 'Download',
-            helper: isId ? 'Unduh, jelajahi & cari foto grup WA' : 'Download, browse & search WA photos',
+            label: t('sidebarExtra.download'),
+            helper: t('wf.step1.title'),
             icon: <CloudDownloadOutlinedIcon />,
             countLabel: batchesCount > 0 ? `${batchesCount}` : undefined,
         },
         {
             id: 'validation',
-            label: isId ? 'Validasi' : 'Validation',
-            helper: isId ? 'Inspeksi, Validasi & Review dalam 1 proses' : 'Inspect, Validate & Review in one flow',
+            label: t('sidebarExtra.validation'),
+            helper: t('wf.step3.desc'),
             icon: <FactCheckOutlinedIcon />,
             badgeContent: isSimple ? needsReviewCount : inspectorBadgeCount,
             badgeColor: 'warning',
         },
         {
             id: 'report',
-            label: isId ? 'Laporan' : 'Report',
-            helper: isId ? 'Ekspor Sheets, Excel, CSV & PDF' : 'Export Sheets, Excel, CSV & PDF',
+            label: t('sidebarExtra.report'),
+            helper: t('wf.step5.desc'),
             icon: <AssessmentOutlinedIcon />,
         },
     ];
@@ -223,7 +222,7 @@ export function SidebarNav({
                 )}
                 {isDesktop && (
                     <Tooltip title={collapsed ? t('nav.expandSidebar') : t('nav.collapseSidebar')} placement="right">
-                        <IconButton size="small" onClick={onToggleCollapse} aria-label="Toggle sidebar">
+                        <IconButton size="small" onClick={onToggleCollapse} aria-label={t('sidebarExtra.toggle')}>
                             {collapsed ? <ChevronRightIcon fontSize="small" /> : <ChevronLeftIcon fontSize="small" />}
                         </IconButton>
                     </Tooltip>

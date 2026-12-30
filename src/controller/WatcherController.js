@@ -61,7 +61,6 @@ const {
 const { runDownloadByCaption } = require('./captionDownloadRunner');
 const {
     getMessageKey,
-    saveExtractedPhoto,
     processSinglePhotoMessage,
 } = require('./mediaProcessor');
 const { retryFailed } = require('./retryRunner');
@@ -1582,10 +1581,6 @@ class WatcherController {
         };
     }
 
-    _getMessageKey(msg) {
-        return getMessageKey(msg);
-    }
-
     async _waitIfPaused() {
         if (!this.pauseRequested || this.stopRequested) return false;
         this.state = 'Paused';
@@ -1614,10 +1609,6 @@ class WatcherController {
 
     _downloadPhotoQueue(pendingItems, uploader, settings, meta = {}) {
         return downloadPhotoQueue(this, pendingItems, uploader, settings, meta);
-    }
-
-    _saveExtractedPhoto(payload) {
-        return saveExtractedPhoto(this, payload);
     }
 
     _processSinglePhotoMessage(msg, uploader, settings, shouldInterrupt, options = {}) {

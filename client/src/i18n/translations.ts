@@ -1,7 +1,21 @@
+import {
+    CLOUD_AND_DIALOGS_EN,
+    CLOUD_AND_DIALOGS_ID,
+} from './messages/cloudAndDialogs';
+import {
+    DASHBOARD_AND_SETTINGS_EN,
+    DASHBOARD_AND_SETTINGS_ID,
+} from './messages/dashboardAndSettings';
+import {
+    VALIDATION_AND_KDMP_EN,
+    VALIDATION_AND_KDMP_ID,
+} from './messages/validationAndKdmp';
+
 export type AppLang = 'id' | 'en';
 
 export const EN_MESSAGES = {
     // Common
+    'common.apply': 'Apply',
     'common.cancel': 'Cancel',
     'common.close': 'Close',
     'common.save': 'Save Changes',
@@ -396,12 +410,16 @@ export const EN_MESSAGES = {
     'wf.step5.title': '5. Report & Export',
     'wf.step5.short': '5. Report',
     'wf.step5.desc': 'Export verified KDMP rows, combined collages & history to Sheets, Excel, CSV, or PDF.',
+    ...CLOUD_AND_DIALOGS_EN,
+    ...VALIDATION_AND_KDMP_EN,
+    ...DASHBOARD_AND_SETTINGS_EN,
 } as const;
 
 export type TranslationKey = keyof typeof EN_MESSAGES;
 
 export const ID_MESSAGES: Record<TranslationKey, string> = {
     // Common
+    'common.apply': 'Terapkan',
     'common.cancel': 'Batal',
     'common.close': 'Tutup',
     'common.save': 'Simpan Perubahan',
@@ -796,6 +814,9 @@ export const ID_MESSAGES: Record<TranslationKey, string> = {
     'wf.step5.title': '5. Laporan & Ekspor',
     'wf.step5.short': '5. Laporan',
     'wf.step5.desc': 'Ekspor baris KDMP, gambar kolase & riwayat ke Sheets, Excel, CSV, atau PDF.',
+    ...CLOUD_AND_DIALOGS_ID,
+    ...VALIDATION_AND_KDMP_ID,
+    ...DASHBOARD_AND_SETTINGS_ID,
 };
 
 export const SOP_CATEGORY_LABELS_ID: Record<string, string> = {

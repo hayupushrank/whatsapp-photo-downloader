@@ -27,8 +27,7 @@ export function KdmpColumnVisibilityPopover({
     onClose,
     onResetLayout,
 }: KdmpColumnVisibilityPopoverProps) {
-    const { lang } = useI18n();
-    const isId = lang === 'id';
+    const { t } = useI18n();
 
     return (
         <Popover
@@ -41,7 +40,7 @@ export function KdmpColumnVisibilityPopover({
         >
             <Stack spacing={0.4}>
                 <Typography variant="caption" fontWeight={700} color="text.secondary" sx={{ px: 0.5 }}>
-                    {isId ? 'TAMPILKAN KOLOM' : 'SHOW COLUMNS'}
+                    {t('kdmp.showColumns')}
                 </Typography>
                 {columns
                     .filter((c) => c.id !== 'rowNum' && c.id !== 'actions')
@@ -73,7 +72,7 @@ export function KdmpColumnVisibilityPopover({
                         onClose();
                     }}
                 >
-                    {isId ? 'Reset Tata Letak' : 'Reset Layout'}
+                    {t('kdmp.resetLayout')}
                 </Button>
             </Stack>
         </Popover>

@@ -22,7 +22,6 @@ const {
     makePhotoRowKey,
 } = require('./defaults');
 const { normalizeDateOnlyString } = require('../whatsapp/parsers');
-const { computeFolderSopChecklist } = require('../services/sopCriteria');
 const { initializeSchema, tryReadJson, hydrateLegacyState } = require('./schema');
 const {
     queryPhotosForSheetExport,

@@ -34,7 +34,7 @@ interface ScanPreviewDialogProps {
     onNotify: (message: string, severity?: 'success' | 'error' | 'info') => void;
 }
 
-function formatShortTime(iso: string): string {
+function formatUtcMinute(iso: string): string {
     if (!iso) return '—';
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
@@ -42,8 +42,7 @@ function formatShortTime(iso: string): string {
 }
 
 export function ScanPreviewDialog({ review, onNotify }: ScanPreviewDialogProps) {
-    const { lang } = useI18n();
-    const isId = lang === 'id';
+    const { t } = useI18n();
 
     const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
     const [searchText, setSearchText] = useState('');
@@ -104,9 +103,7 @@ export function ScanPreviewDialog({ review, onNotify }: ScanPreviewDialogProps) 
                     onClick={() => setMinimized(false)}
                     sx={{ borderRadius: 99, px: 2.25, boxShadow: 6, fontWeight: 700 }}
                 >
-                    {isId
-                        ? `Konfirmasi Unduhan (~${review.estimatedPhotos} foto)`
-                        : `Confirm Download (~${review.estimatedPhotos} photos)`}
+                    {t('scan.pill', { count: review.estimatedPhotos })}
                 </Button>
             </Box>
         );
@@ -142,7 +139,7 @@ export function ScanPreviewDialog({ review, onNotify }: ScanPreviewDialogProps) 
             const res = await confirmScanDownload(Array.from(selectedKeys));
             onNotify(res.message, 'info');
         } catch (err: unknown) {
-            onNotify(err instanceof Error ? err.message : 'Failed to start download.', 'error');
+            onNotify(err instanceof Error ? err.message : t('scan.startFailed'), 'error');
         } finally {
             setBusy(null);
         }
@@ -154,7 +151,7 @@ export function ScanPreviewDialog({ review, onNotify }: ScanPreviewDialogProps) 
             const res = await cancelScanDownload();
             onNotify(res.message, 'info');
         } catch (err: unknown) {
-            onNotify(err instanceof Error ? err.message : 'Failed to cancel scan review.', 'error');
+            onNotify(err instanceof Error ? err.message : t('scan.cancelFailed'), 'error');
         } finally {
             setBusy(null);
         }
@@ -169,30 +166,27 @@ export function ScanPreviewDialog({ review, onNotify }: ScanPreviewDialogProps) 
                         <Box sx={{ minWidth: 0 }}>
                             <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
                                 <Typography variant="h6" fontWeight={700} noWrap>
-                                    {isId ? 'Konfirmasi Unduhan Foto' : 'Confirm Photos to Download'}
+                                    {t('scan.title')}
                                 </Typography>
                                 <Chip
                                     size="small"
                                     color={review.mode === 'caption' ? 'info' : 'primary'}
                                     label={
                                         review.mode === 'caption'
-                                            ? `Caption: "${review.query}"`
-                                            : isId
-                                              ? 'Riwayat Grup'
-                                              : 'History Scan'
+                                            ? `${t('scan.sourceCaption')}: "${review.query}"`
+                                            : t('scan.sourceHistory')
                                     }
                                     sx={{ fontWeight: 700, height: 22 }}
                                 />
                             </Stack>
                             <Typography variant="caption" color="text.secondary">
-                                {review.groupName} · {isId ? 'Diperiksa' : 'Scanned'}: {review.scannedTotal} ·{' '}
-                                {isId ? 'Sudah tersimpan' : 'Already saved'}: {review.alreadyDownloaded} ·{' '}
-                                {isId ? 'Cocok' : 'Matched'}: ~{review.estimatedPhotos}{' '}
-                                {isId ? 'foto' : 'photo(s)'}
+                                {review.groupName} · {t('scan.scanned')}: {review.scannedTotal} ·{' '}
+                                {t('scan.alreadySaved')}: {review.alreadyDownloaded} ·{' '}
+                                {t('scan.matched')}: ~{review.estimatedPhotos} {t('common.photos')}
                             </Typography>
                         </Box>
                     </Stack>
-                    <IconButton size="small" onClick={() => setMinimized(true)} aria-label="Minimize">
+                    <IconButton size="small" onClick={() => setMinimized(true)} aria-label={t('scan.minimize')}>
                         <CloseIcon fontSize="small" />
                     </IconButton>
                 </Stack>
@@ -208,7 +202,7 @@ export function ScanPreviewDialog({ review, onNotify }: ScanPreviewDialogProps) 
                     >
                         <TextField
                             size="small"
-                            placeholder={isId ? 'Saring caption atau pengirim…' : 'Filter caption or sender…'}
+                            placeholder={t('scan.filterPlaceholder')}
                             value={searchText}
                             onChange={(e) => setSearchText(e.target.value)}
                             sx={{ flex: 1, maxWidth: 360 }}
@@ -235,7 +229,7 @@ export function ScanPreviewDialog({ review, onNotify }: ScanPreviewDialogProps) 
                             }
                             label={
                                 <Typography variant="body2" fontWeight={600}>
-                                    {isId ? 'Pilih semua' : 'Select all'} ({filteredItems.length})
+                                    {t('scan.selectAll')} ({filteredItems.length})
                                 </Typography>
                             }
                             sx={{ m: 0 }}
@@ -245,7 +239,7 @@ export function ScanPreviewDialog({ review, onNotify }: ScanPreviewDialogProps) 
 
                 {filteredItems.length === 0 ? (
                     <Alert severity="info" sx={{ m: 2 }}>
-                        {isId ? 'Tidak ada item yang cocok dengan filter.' : 'No items match your filter.'}
+                        {t('scan.emptyFilter')}
                     </Alert>
                 ) : (
                     <List dense disablePadding sx={{ maxHeight: 420, overflowY: 'auto' }}>
@@ -276,7 +270,7 @@ export function ScanPreviewDialog({ review, onNotify }: ScanPreviewDialogProps) 
                                                     color="text.secondary"
                                                     sx={{ fontFamily: MONO_FONT, fontSize: '0.68rem' }}
                                                 >
-                                                    {formatShortTime(item.timestamp)}
+                                                    {formatUtcMinute(item.timestamp)}
                                                 </Typography>
                                                 {item.kind === 'album' && (
                                                     <Chip
@@ -296,7 +290,7 @@ export function ScanPreviewDialog({ review, onNotify }: ScanPreviewDialogProps) 
                                                 title={item.caption}
                                                 sx={{ mt: 0.2 }}
                                             >
-                                                {item.caption || (isId ? '(tanpa caption — foto pasangan)' : '(no caption — companion photo)')}
+                                                {item.caption || t('scan.noCaption')}
                                             </Typography>
                                         </Box>
                                     </ListItemButton>
@@ -309,7 +303,7 @@ export function ScanPreviewDialog({ review, onNotify }: ScanPreviewDialogProps) 
 
             <DialogActions sx={{ px: 2.5, py: 1.5, justifyContent: 'space-between' }}>
                 <Button color="inherit" disabled={busy !== null} onClick={() => void handleCancel()}>
-                    {busy === 'cancel' ? (isId ? 'Membatalkan…' : 'Cancelling…') : isId ? 'Lewati / Batal' : 'Skip / Cancel'}
+                    {busy === 'cancel' ? t('scan.cancelling') : t('scan.skip')}
                 </Button>
                 <Button
                     variant="contained"
@@ -324,12 +318,8 @@ export function ScanPreviewDialog({ review, onNotify }: ScanPreviewDialogProps) 
                     onClick={() => void handleConfirm()}
                 >
                     {busy === 'confirm'
-                        ? isId
-                            ? 'Memulai…'
-                            : 'Starting…'
-                        : isId
-                          ? `Unduh Terpilih (${selectedPhotoCount} foto)`
-                          : `Download Selected (${selectedPhotoCount})`}
+                        ? t('scan.starting')
+                        : t('scan.downloadSelected', { count: selectedPhotoCount })}
                 </Button>
             </DialogActions>
         </Dialog>

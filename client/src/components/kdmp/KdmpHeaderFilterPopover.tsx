@@ -42,8 +42,7 @@ export function KdmpHeaderFilterPopover({
     onApplyValue,
     onSort,
 }: KdmpHeaderFilterPopoverProps) {
-    const { lang } = useI18n();
-    const isId = lang === 'id';
+    const { t } = useI18n();
     const [draft, setDraft] = useState(value);
 
     useEffect(() => {
@@ -76,7 +75,7 @@ export function KdmpHeaderFilterPopover({
                         }}
                         sx={{ fontSize: '0.72rem', py: 0.35 }}
                     >
-                        {isId ? 'A → Z' : 'Asc'}
+                        {t('kdmp.header.asc')}
                     </Button>
                     <Button
                         fullWidth
@@ -89,7 +88,7 @@ export function KdmpHeaderFilterPopover({
                         }}
                         sx={{ fontSize: '0.72rem', py: 0.35 }}
                     >
-                        {isId ? 'Z → A' : 'Desc'}
+                        {t('kdmp.header.desc')}
                     </Button>
                 </Stack>
 
@@ -100,7 +99,7 @@ export function KdmpHeaderFilterPopover({
                         autoFocus
                         size="small"
                         fullWidth
-                        placeholder={isId ? `Filter ${title}…` : `Filter ${title}…`}
+                        placeholder={t('kdmp.header.filterPlaceholder', { title })}
                         value={draft}
                         onChange={(e) => setDraft(e.target.value)}
                         onKeyDown={(e) => {
@@ -144,7 +143,7 @@ export function KdmpHeaderFilterPopover({
                             }}
                             sx={{ fontSize: '0.72rem' }}
                         >
-                            {isId ? 'Hapus' : 'Clear'}
+                            {t('common.clear')}
                         </Button>
                         <Button
                             size="small"
@@ -155,7 +154,7 @@ export function KdmpHeaderFilterPopover({
                             }}
                             sx={{ fontSize: '0.72rem' }}
                         >
-                            {isId ? 'Terapkan' : 'Apply'}
+                            {t('common.apply')}
                         </Button>
                     </Stack>
                 )}

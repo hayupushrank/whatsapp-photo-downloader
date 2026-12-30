@@ -42,6 +42,7 @@ interface HelpDialogProps {
     initialTab?: HelpDialogTab;
     onClose: () => void;
     onStartTour: () => void;
+    onOpenCloudSetup?: () => void;
 }
 
 function KeyCap({ children }: { children: string }) {
@@ -67,7 +68,7 @@ function KeyCap({ children }: { children: string }) {
     );
 }
 
-export function HelpDialog({ open, initialTab = 'workflow', onClose, onStartTour }: HelpDialogProps) {
+export function HelpDialog({ open, initialTab = 'workflow', onClose, onStartTour, onOpenCloudSetup }: HelpDialogProps) {
     const { t, sopLabel } = useI18n();
     const [tab, setTab] = useState<HelpDialogTab>(initialTab);
     const [lightbox, setLightbox] = useState<{ open: boolean; categoryId: string | null; filename: string | null }>({
@@ -353,17 +354,30 @@ export function HelpDialog({ open, initialTab = 'workflow', onClose, onStartTour
             </DialogContent>
 
             <DialogActions sx={{ px: 3, py: 1.75, borderTop: 1, borderColor: 'divider', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
-                <Button
-                    variant="contained"
-                    color="primary"
-                    startIcon={<PlayCircleOutlineIcon />}
-                    onClick={() => {
-                        onClose();
-                        onStartTour();
-                    }}
-                >
-                    {t('help.replayTourCta')}
-                </Button>
+                <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                    <Button
+                        variant="contained"
+                        color="primary"
+                        startIcon={<PlayCircleOutlineIcon />}
+                        onClick={() => {
+                            onClose();
+                            onStartTour();
+                        }}
+                    >
+                        {t('help.replayTourCta')}
+                    </Button>
+                    {onOpenCloudSetup && (
+                        <Button
+                            variant="outlined"
+                            onClick={() => {
+                                onClose();
+                                onOpenCloudSetup();
+                            }}
+                        >
+                            {t('cloud.helpBtn')}
+                        </Button>
+                    )}
+                </Stack>
                 <Button onClick={onClose} color="inherit">
                     {t('common.close')}
                 </Button>

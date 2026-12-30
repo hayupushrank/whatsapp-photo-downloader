@@ -23,11 +23,13 @@ export type LogLevel = 'debug' | 'info' | 'success' | 'warn' | 'error';
 export type ConfiguredLogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 export type SheetLinkMode = 'both' | 'drive' | 'local';
+export type DriveSyncMode = 'local_app' | 'apps_script';
 
 export interface GoogleSheetsSettings {
     webAppUrl: string;
     sheetName: string;
     driveParentFolderId: string;
+    driveSyncMode?: DriveSyncMode;
     linkMode: SheetLinkMode;
     driveSourceUrl?: string;
     kdmpSheetName?: string;

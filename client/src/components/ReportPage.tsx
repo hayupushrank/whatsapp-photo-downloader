@@ -47,8 +47,7 @@ export default function ReportPage({
     onOpenSettings,
     onNotify,
 }: ReportPageProps) {
-    const { lang } = useI18n();
-    const isId = lang === 'id';
+    const { t } = useI18n();
     const [counts, setCounts] = useState<KdmpListCounts>(EMPTY_COUNTS);
     const [doneOnly, setDoneOnly] = useState(true);
     const [exportingSheets, setExportingSheets] = useState(false);
@@ -80,12 +79,7 @@ export default function ReportPage({
 
     const handleExportSheets = async () => {
         if (!sheetsConfigured) {
-            onNotify(
-                isId
-                    ? 'Atur URL Web App Google Sheets di Pengaturan terlebih dahulu.'
-                    : 'Configure Google Sheets Web App URL in Settings first.',
-                'info'
-            );
+            onNotify(t('report.sheetsNotConfigured'), 'info');
             onOpenSettings();
             return;
         }
@@ -97,7 +91,7 @@ export default function ReportPage({
             });
             onNotify(res.message, 'success');
         } catch (err: unknown) {
-            onNotify(err instanceof Error ? err.message : 'Google Sheets export failed.', 'error');
+            onNotify(err instanceof Error ? err.message : t('report.sheetsExportFailed'), 'error');
         } finally {
             setExportingSheets(false);
         }
@@ -109,22 +103,20 @@ export default function ReportPage({
                 <Stack spacing={2.5}>
                     <Box>
                         <Typography variant="h5" fontWeight={800}>
-                            {isId ? 'Laporan & Ekspor' : 'Report & Export'}
+                            {t('report.title')}
                         </Typography>
                         <Typography variant="body2" color="text.secondary" sx={{ mt: 0.4 }}>
-                            {isId
-                                ? 'Ekspor hasil verifikasi KDMP lengkap dengan gambar gabungan (kolase) dan riwayat validasi.'
-                                : 'Export verified KDMP records with combined collage images and validation history.'}
+                            {t('report.subtitle')}
                         </Typography>
                     </Box>
 
                     {/* Live Summary Strip */}
                     <Stack direction="row" spacing={1.5} flexWrap="wrap" useFlexGap>
                         {[
-                            { label: isId ? 'Total KDMP' : 'Total KDMP', value: counts.all, color: 'text.primary' },
-                            { label: 'Done', value: counts.Done, color: 'success.main' },
-                            { label: 'Pending', value: counts.Pending, color: 'warning.main' },
-                            { label: 'Waiting', value: counts.Waiting, color: 'text.secondary' },
+                            { label: t('report.totalKdmp'), value: counts.all, color: 'text.primary' },
+                            { label: t('status.done'), value: counts.Done, color: 'success.main' },
+                            { label: t('status.pending'), value: counts.Pending, color: 'warning.main' },
+                            { label: t('status.waiting'), value: counts.Waiting, color: 'text.secondary' },
                         ].map((item) => (
                             <Paper
                                 key={item.label}
@@ -161,12 +153,10 @@ export default function ReportPage({
                                     label={
                                         <Box>
                                             <Typography variant="body2" fontWeight={700}>
-                                                {isId ? 'Ekspor status Done saja' : 'Export Done Only'}
+                                                {t('report.doneOnly')}
                                             </Typography>
                                             <Typography variant="caption" color="text.secondary">
-                                                {isId
-                                                    ? 'Mencegah baris Pending / Waiting ikut masuk ke laporan akhir.'
-                                                    : 'Prevents unverified Pending / Waiting rows from entering final reports.'}
+                                                {t('report.doneOnlyDesc')}
                                             </Typography>
                                         </Box>
                                     }
@@ -174,11 +164,7 @@ export default function ReportPage({
                                 />
                                 <Chip
                                     color={exportCount > 0 ? 'success' : 'default'}
-                                    label={
-                                        isId
-                                            ? `${exportCount.toLocaleString()} baris siap ekspor`
-                                            : `${exportCount.toLocaleString()} row(s) ready`
-                                    }
+                                    label={t('report.rowsReady', { count: exportCount.toLocaleString() })}
                                     sx={{ fontWeight: 700 }}
                                 />
                             </Stack>
@@ -232,7 +218,7 @@ export default function ReportPage({
                                     onClick={() => handleDownload('pdf')}
                                     sx={{ borderRadius: 2, flex: '1 1 150px' }}
                                 >
-                                    PDF Report
+                                    {t('report.pdfReport')}
                                 </Button>
                             </Stack>
 
@@ -245,7 +231,7 @@ export default function ReportPage({
                                     onClick={onOpenKdmpList}
                                     sx={{ borderRadius: 2 }}
                                 >
-                                    {isId ? 'Kembali ke Daftar KDMP' : 'Back to Review (KDMP List)'}
+                                    {t('report.backToKdmp')}
                                 </Button>
                                 <Button
                                     variant="outlined"
@@ -256,7 +242,7 @@ export default function ReportPage({
                                         bgcolor: alpha(theme.palette.primary.main, 0.04),
                                     })}
                                 >
-                                    {isId ? 'Buka Folder Tervalidasi' : 'Open Validated Folder'}
+                                    {t('report.openValidated')}
                                 </Button>
                             </Stack>
                         </Stack>

@@ -14,7 +14,7 @@
 ![SQLite node:sqlite](https://img.shields.io/badge/sqlite-node%3Asqlite-003B57?style=flat&logo=sqlite&logoColor=white)
 ![Docker amd64 | arm64](https://img.shields.io/badge/docker-amd64%20%7C%20arm64-2496ED?style=flat&logo=docker&logoColor=white)
 
-> **Beta Release (`v0.2.0-beta.6`)** · MIT Licensed · Zero-Install Windows App, Local-First Node.js & Docker-Ready (`linux/amd64` + `linux/arm64`)
+> **Beta Release (`v0.2.0-beta.7`)** · MIT Licensed · Zero-Install Windows App, Local-First Node.js & Docker-Ready (`linux/amd64` + `linux/arm64`)
 
 A local-first Node.js + Playwright + React (MUI v7 + TanStack Table) desktop & web application that safely collects photos (including hidden `+N` albums) from one or more WhatsApp Web groups, filters and classifies them against a **15-item / 34-photo SOP checklist** using hybrid OCR + local CLIP AI + optional Gemini Vision, lets you inspect & approve photos in a zero-scroll built-in **Photo Inspector**, organizes validated photos into standardized `KDKMP_{district}_{village}` folders with content-based auto-renaming and rich `manifest.json` files, and exports photo links to Google Sheets.
 
@@ -77,7 +77,7 @@ docker compose up -d
 
 Pre-built multi-arch images (`linux/amd64`, `linux/arm64`) are published to:
 - `ghcr.io/hayupushrank/whatsapp-photo-downloader:latest`
-- `ghcr.io/hayupushrank/whatsapp-photo-downloader:0.2.0-beta.6`
+- `ghcr.io/hayupushrank/whatsapp-photo-downloader:0.2.0-beta.7`
 
 Then open **http://localhost:3000**, click **Start & Scan Groups**, and scan the live WhatsApp QR code directly inside the dashboard. See [docs/DOCKER_DEPLOYMENT.md](docs/DOCKER_DEPLOYMENT.md) for Google Drive bind-mounts, `rclone` NAS sync, optional `APP_PASSWORD` protection, and multi-arch builds.
 

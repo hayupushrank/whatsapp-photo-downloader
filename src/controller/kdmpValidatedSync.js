@@ -8,16 +8,9 @@ const {
     copyPhotoToValidatedFolder,
 } = require('../services/photoValidator');
 const { recalcSiteCountsInDb } = require('../storage/kdmp/mutations');
-const { applyAutoStatusToSite } = require('../storage/kdmp/status');
+const { applyAutoStatusToSite, parseWhatsAppSourceKey } = require('../storage/kdmp/status');
 const { getKdmpDetail } = require('../storage/kdmp/queries');
 const { getDefaultPaths } = require('../utils/appPaths');
-
-function parseWhatsAppSourceKey(sourceKey) {
-    const raw = String(sourceKey || '');
-    const sep = raw.indexOf('::');
-    if (sep <= 0) return null;
-    return { batchId: raw.slice(0, sep), filename: raw.slice(sep + 2) };
-}
 
 function isPathInsideDir(filePath, parentDir) {
     if (!filePath || !parentDir) return false;
@@ -63,6 +56,24 @@ async function removeDirIfEmpty(dirPath, stopAtRoot) {
     } catch {
         // Ignore non-empty or already-removed folder
     }
+}
+
+function getCombinedCollageFilename(nikKdmp) {
+    const safeFile = String(nikKdmp || 'unknown').replace(/[^A-Za-z0-9_-]/g, '_');
+    return `_combined_${safeFile}.jpg`;
+}
+
+async function removeCombinedCollageFromValidatedFolder(validatedRootDir, site, folderTemplate) {
+    const folderName = resolveTargetValidatedFolder(site, folderTemplate);
+    if (!folderName) return null;
+    const targetDir = path.join(validatedRootDir, folderName);
+    const combinedPath = path.join(targetDir, getCombinedCollageFilename(site.nikKdmp));
+    if (fs.existsSync(combinedPath)) {
+        await fsp.rm(combinedPath, { force: true }).catch(() => {});
+        await removeDirIfEmpty(targetDir, validatedRootDir);
+        return combinedPath;
+    }
+    return null;
 }
 
 function resolveTargetValidatedFolder(site, folderTemplate) {
@@ -289,6 +300,18 @@ async function syncKdmpPhotosWithValidatedFolder(
         }
     }
 
+    if (nextStatus !== 'Done') {
+        const targetDir = path.join(validatedRootDir, folderName);
+        const removedPath = await removeCombinedCollageFromValidatedFolder(
+            validatedRootDir,
+            site,
+            folderTemplate
+        );
+        if (removedPath) {
+            potentiallyEmptyDirs.add(targetDir);
+        }
+    }
+
     for (const oldDir of potentiallyEmptyDirs) {
         if (path.resolve(oldDir).toLowerCase() !== path.resolve(reviewDir).toLowerCase()) {
             await removeDirIfEmpty(oldDir, validatedRootDir);
@@ -428,6 +451,15 @@ async function applyKdmpPhotosDecision(
     recalcSiteCountsInDb(db, detail.site.nikKdmp);
     applyAutoStatusToSite(db, detail.site.nikKdmp);
 
+    const freshDetail = getKdmpDetail(db, detail.site.nikKdmp);
+    if (freshDetail && freshDetail.site.status !== 'Done') {
+        await removeCombinedCollageFromValidatedFolder(
+            validatedRootDir,
+            freshDetail.site,
+            folderTemplate
+        );
+    }
+
     if (typeof controller.notifyKdmpUpdated === 'function') {
         controller.notifyKdmpUpdated({ source: 'photo-decision', nikKdmp: detail.site.nikKdmp });
     }
@@ -441,8 +473,6 @@ async function applyKdmpPhotosDecision(
         null,
         { module: 'storage' }
     );
-
-    const freshDetail = getKdmpDetail(db, detail.site.nikKdmp);
     return {
         ok: true,
         updatedCount,
@@ -457,6 +487,8 @@ async function applyKdmpPhotosDecision(
 }
 
 module.exports = {
+    getCombinedCollageFilename,
+    removeCombinedCollageFromValidatedFolder,
     resolveTargetValidatedFolder,
     syncKdmpPhotosWithValidatedFolder,
     applyKdmpPhotosDecision,

@@ -4,6 +4,7 @@ import { Box, Button, Stack, Typography } from '@mui/material';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import PlaceOutlinedIcon from '@mui/icons-material/PlaceOutlined';
 import { useLeafletMap } from '../../hooks/useLeafletMap';
+import { useI18n } from '../../i18n/I18nContext';
 import { MONO_FONT } from '../../theme';
 
 interface MiniGpsMapProps {
@@ -15,6 +16,7 @@ interface MiniGpsMapProps {
 }
 
 export function MiniGpsMap({ lat, lng, accuracyMeters = null, label = '', height = 180 }: MiniGpsMapProps) {
+    const { t } = useI18n();
     const hasValidCoords =
         lat !== null &&
         lng !== null &&
@@ -91,7 +93,7 @@ export function MiniGpsMap({ lat, lng, accuracyMeters = null, label = '', height
             >
                 <PlaceOutlinedIcon fontSize="small" color="disabled" />
                 <Typography variant="caption" color="text.secondary">
-                    No GPS coordinates detected yet. Enter Lat/Lng or District &amp; Village above.
+                    {t('inspectorExtra.noGps')}
                 </Typography>
             </Box>
         );

@@ -42,8 +42,7 @@ export function DownloadByCaptionDialog({
     onClose,
     onStarted,
 }: DownloadByCaptionDialogProps) {
-    const { lang } = useI18n();
-    const isId = lang === 'id';
+    const { t } = useI18n();
 
     const availableGroups =
         groups.length > 0
@@ -74,19 +73,15 @@ export function DownloadByCaptionDialog({
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         if (selectedGroups.length === 0) {
-            setError(isId ? 'Pilih minimal 1 grup WhatsApp.' : 'Select at least one WhatsApp group.');
+            setError(t('caption.needGroup'));
             return;
         }
         if (!query.trim()) {
-            setError(
-                isId
-                    ? 'Masukkan kata kunci caption (misal: puubunga, sonai).'
-                    : 'Enter at least one caption keyword (e.g. puubunga, sonai).'
-            );
+            setError(t('caption.needQuery'));
             return;
         }
         if (isDateRangeInvalid(dateFrom, dateTo)) {
-            setError(isId ? 'Tanggal mulai harus sebelum tanggal akhir.' : 'Start Date must be on or before End Date.');
+            setError(t('dateRange.invalidOrder'));
             return;
         }
 
@@ -104,7 +99,7 @@ export function DownloadByCaptionDialog({
             onStarted(res.message);
             onClose();
         } catch (err: unknown) {
-            setError(err instanceof Error ? err.message : 'Failed to start caption download.');
+            setError(err instanceof Error ? err.message : t('caption.failed'));
         } finally {
             setBusy(false);
         }
@@ -119,12 +114,10 @@ export function DownloadByCaptionDialog({
                             <SearchOutlinedIcon color="primary" />
                             <Box>
                                 <Typography variant="h6" fontWeight={700} lineHeight={1.2}>
-                                    {isId ? 'Unduh Foto Berdasarkan Caption' : 'Download Photos by Caption'}
+                                    {t('caption.title')}
                                 </Typography>
                                 <Typography variant="caption" color="text.secondary">
-                                    {isId
-                                        ? 'Pencarian sekali jalan — tidak mengubah pengaturan tersimpan atau monitoring rutin.'
-                                        : 'One-off scan — does not change saved settings or live monitoring.'}
+                                    {t('caption.subtitle')}
                                 </Typography>
                             </Box>
                         </Stack>
@@ -140,17 +133,15 @@ export function DownloadByCaptionDialog({
 
                         {availableGroups.length === 0 ? (
                             <Alert severity="warning">
-                                {isId
-                                    ? 'Belum ada grup WhatsApp yang dikonfigurasi. Klik Mulai terlebih dahulu untuk memilih grup.'
-                                    : 'No WhatsApp groups configured yet. Start the watcher once or add groups in Settings first.'}
+                                {t('caption.noGroups')}
                             </Alert>
                         ) : (
                             <FormControl size="small" fullWidth>
-                                <InputLabel>{isId ? 'Grup WhatsApp' : 'WhatsApp Group(s)'}</InputLabel>
+                                <InputLabel>{t('caption.groupsLabel')}</InputLabel>
                                 <Select
                                     multiple
                                     value={selectedGroups}
-                                    label={isId ? 'Grup WhatsApp' : 'WhatsApp Group(s)'}
+                                    label={t('caption.groupsLabel')}
                                     onChange={(e) =>
                                         setSelectedGroups(
                                             typeof e.target.value === 'string'
@@ -176,7 +167,7 @@ export function DownloadByCaptionDialog({
                                 size="small"
                                 fullWidth
                                 required
-                                label={isId ? 'Kata Kunci Caption' : 'Caption Keyword(s)'}
+                                label={t('caption.queryLabel')}
                                 placeholder={
                                     matchMode === 'regex'
                                         ? 'kdkmp_[a-z]+_baula'
@@ -186,23 +177,19 @@ export function DownloadByCaptionDialog({
                                 onChange={(e) => setQuery(e.target.value)}
                                 helperText={
                                     matchMode === 'regex'
-                                        ? isId
-                                            ? 'Ekspresi reguler (tidak peka huruf besar/kecil).'
-                                            : 'Case-insensitive regex pattern.'
-                                        : isId
-                                          ? 'Pisahkan beberapa kata kunci dengan koma.'
-                                          : 'Separate multiple keywords with commas.'
+                                        ? t('caption.modeRegex')
+                                        : t('caption.queryHelper')
                                 }
                             />
                             <FormControl size="small" sx={{ minWidth: 145 }}>
-                                <InputLabel>{isId ? 'Mode Cocok' : 'Match Mode'}</InputLabel>
+                                <InputLabel>{t('caption.modeLabel')}</InputLabel>
                                 <Select
-                                    label={isId ? 'Mode Cocok' : 'Match Mode'}
+                                    label={t('caption.modeLabel')}
                                     value={matchMode}
                                     onChange={(e) => setMatchMode(e.target.value as 'any' | 'all' | 'regex')}
                                 >
-                                    <MenuItem value="any">{isId ? 'Salah satu (Any)' : 'Any keyword'}</MenuItem>
-                                    <MenuItem value="all">{isId ? 'Semua (All)' : 'All keywords'}</MenuItem>
+                                    <MenuItem value="any">{t('caption.modeAny')}</MenuItem>
+                                    <MenuItem value="all">{t('caption.modeAll')}</MenuItem>
                                     <MenuItem value="regex">Regex</MenuItem>
                                 </Select>
                             </FormControl>
@@ -210,14 +197,14 @@ export function DownloadByCaptionDialog({
 
                         <Box>
                             <Typography variant="caption" fontWeight={700} color="text.secondary" display="block" sx={{ mb: 0.75 }}>
-                                {isId ? 'Rentang Tanggal (Opsional)' : 'Date Range (Optional)'}
+                                {t('caption.dateRange')}
                             </Typography>
                             <DateRangePresetBar
                                 dateFrom={dateFrom}
                                 dateTo={dateTo}
-                                onChange={({ dateFrom: f, dateTo: t }) => {
+                                onChange={({ dateFrom: f, dateTo: dt }) => {
                                     setDateFrom(f);
-                                    setDateTo(t);
+                                    setDateTo(dt);
                                 }}
                             />
                         </Box>
@@ -233,14 +220,10 @@ export function DownloadByCaptionDialog({
                             label={
                                 <Box>
                                     <Typography variant="body2" fontWeight={600}>
-                                        {isId
-                                            ? 'Sertakan foto pasangan tanpa caption (album / kirim beruntun)'
-                                            : 'Include uncaptioned companion photos (album / same-sender burst)'}
+                                        {t('caption.companionsLabel')}
                                     </Typography>
                                     <Typography variant="caption" color="text.secondary">
-                                        {isId
-                                            ? 'Mencegah foto POD yang tidak memiliki caption sendiri ikut terlewat.'
-                                            : 'Keeps companion POD photos sent in the same burst as a matching caption.'}
+                                        {t('caption.companionsHelper')}
                                     </Typography>
                                 </Box>
                             }
@@ -251,7 +234,7 @@ export function DownloadByCaptionDialog({
 
                 <DialogActions sx={{ px: 2.5, py: 1.5 }}>
                     <Button onClick={onClose} color="inherit" disabled={busy}>
-                        {isId ? 'Batal' : 'Cancel'}
+                        {t('common.cancel')}
                     </Button>
                     <Button
                         type="submit"
@@ -265,13 +248,7 @@ export function DownloadByCaptionDialog({
                             )
                         }
                     >
-                        {busy
-                            ? isId
-                                ? 'Memulai…'
-                                : 'Starting…'
-                            : isId
-                              ? 'Cari & Unduh'
-                              : 'Search & Download'}
+                        {busy ? t('caption.starting') : t('caption.start')}
                     </Button>
                 </DialogActions>
             </form>

@@ -10,6 +10,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.2.0-beta.7] - 2026-12-30
+
+### Added
+- **First-Time Google Drive & Sheets Setup Wizard (`client/src/components/CloudSetupDialog.tsx`)**:
+  - Prompts new users once before the Spotlight Product Tour (skips automatically if already dismissed or configured), without blocking startup.
+  - Lets users choose between **Google Drive for Desktop App** (`driveSyncMode: 'local_app'`, with official download link `https://www.google.com/drive/download/` and native/web local folder picker) and **Apps Script (Cloud Link / Script)** (`driveSyncMode: 'apps_script'`, with Drive folder link, Web App URL, live **Test Connection**, and 4-step guide with 1-click **Copy `Code.gs`**).
+  - Re-openable anytime from **Help (`?`)**, **Settings → Google Sheets**, and **Simple Settings**.
+- **Simultaneous Dual Download & Validation Progress (`FloatingNoticeDock.tsx`, `statusBadges.ts`)**:
+  - Split progress tracking into `deriveWatcherDownloadDisplay()` and `deriveValidationProgressDisplay()` so validation never masks download progress.
+  - Renders separate Download and Validation rows + progress bars in `FloatingNoticeDock` (including on Home/Dashboard) with a Validation **`Stop`** button.
+  - Removed the forced jump to `Validated Folders` inside `handleValidatePhotos` so users stay on their current page.
+- **Autosave Combined KDMP Collage Inside Each Validated Folder**:
+  - `buildAndSaveKdmpCollage()` now saves `_combined_<nik>.jpg` inside `validated/KDKMP_{DISTRICT}_{VILLAGE}/` alongside the master `<driveSyncFolder>/collages/<nik>.jpg` whenever a site is **`Done`** (and `decideKdmpPhotos()` auto-builds it when approvals reach **`Done`**).
+  - `syncKdmpPhotosWithValidatedFolder()` and `applyKdmpPhotosDecision()` automatically remove `_combined_<nik>.jpg` when a site moves back to `Pending`/`Waiting`.
+- **Modular EN/ID Translation Architecture (`client/src/i18n/messages/`)**:
+  - Added modular `cloudAndDialogs.ts`, `validationAndKdmp.ts`, and `dashboardAndSettings.ts` dictionaries merged into `translations.ts` with strict compile-time 1:1 `EN`/`ID` parity.
+  - Migrated `CloudSetupDialog`, `ReportPage`, `ScanPreviewDialog`, `DownloadByCaptionDialog`, `FloatingNoticeDock`, `SidebarNav` (removing the `t('common.cancel') === 'Batal'` hack), `AboutUpdatesCard`, `KdmpToolbar`, `KdmpColumnVisibilityPopover`, `KdmpHeaderFilterPopover`, `MiniGpsMap`, `TopAppBar`, and `HelpDialog` to `t('...')`.
+
+### Fixed
+- **Missing `REJECTED_FOLDER_KEY` Import (`src/controller/photoAnalysisPipeline.js`)**: Fixed `ReferenceError: REJECTED_FOLDER_KEY is not defined` during `POST /api/validation/run` (`findBatchKopdesReference()`), with regression test in `test/validation.test.js`.
+- **Node 22 `node:sqlite` Compatibility (`src/storage/StateStorage.js`)**: Fixed `recordSavedPhoto()` falling back to `existing?.folderName || ''` instead of binding `undefined` `batch.folderName`.
+- **Dead Code & Duplicate Cleanup**: Removed unused `src/services/sopConstants.js`, unused local imports (`kdmpRunner.js`, `mediaProcessor.js`, `validationRoutes.js`, `StateStorage.js`), dead wrapper methods `_getMessageKey`/`_saveExtractedPhoto` in `WatcherController.js`, broken `isLoopbackAddress` import in `devConfigRoutes.js`, deduplicated `parseWhatsAppSourceKey` across `storage/kdmp/status.js` and `kdmpValidatedSync.js`, and renamed `formatShortTime` → `formatUtcMinute` in `ScanPreviewDialog.tsx`.
+
+### CI / Docs
+- Added `.github/workflows/ci.yml` (Node 22 `npm run build && npm test`), fixed `docker-publish.yml` `enable=${{ contains(github.ref_name, '-') }}` tag expression, and added top status/stack badges in `README.md`.
+
+---
+
 ## [0.2.0-beta.6] - 2026-12-29
 
 ### Added

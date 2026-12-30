@@ -33,12 +33,14 @@ interface GoogleSheetsSectionProps {
         key: K,
         value: GoogleSheetsSettings[K]
     ) => void;
+    onOpenCloudSetup?: () => void;
     onNotify: (message: string, severity?: 'success' | 'error' | 'info') => void;
 }
 
 export function GoogleSheetsSection({
     googleSheets,
     onChangeField,
+    onOpenCloudSetup,
     onNotify,
 }: GoogleSheetsSectionProps) {
     const [testingSheets, setTestingSheets] = useState(false);
@@ -106,18 +108,29 @@ export function GoogleSheetsSection({
     return (
         <>
             <Stack spacing={1.25}>
-                <Stack direction="row" justifyContent="space-between" alignItems="center">
+                <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" useFlexGap spacing={0.5}>
                     <Typography variant="subtitle2" color="text.secondary">
                         Google Sheets Export (Apps Script)
                     </Typography>
-                    <Button
-                        size="small"
-                        variant="text"
-                        startIcon={<CodeIcon fontSize="small" />}
-                        onClick={() => void handleOpenScriptDialog()}
-                    >
-                        View / Copy Script
-                    </Button>
+                    <Stack direction="row" spacing={0.5}>
+                        {onOpenCloudSetup && (
+                            <Button
+                                size="small"
+                                variant="text"
+                                onClick={onOpenCloudSetup}
+                            >
+                                Setup Guide
+                            </Button>
+                        )}
+                        <Button
+                            size="small"
+                            variant="text"
+                            startIcon={<CodeIcon fontSize="small" />}
+                            onClick={() => void handleOpenScriptDialog()}
+                        >
+                            View / Copy Script
+                        </Button>
+                    </Stack>
                 </Stack>
 
                 <Paper variant="outlined" sx={{ p: 1.5, bgcolor: 'background.default' }}>

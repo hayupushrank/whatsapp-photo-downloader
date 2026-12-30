@@ -837,7 +837,16 @@ test('kdmp validate sync: Done copies WA & Drive photos into validated/<FOLDER>/
         assert.equal(doneRes.site.status, 'Done');
         const targetDir = path.join(validatedRoot, 'KDKMP_CIWARINGIN_GINTUNGKIDUL');
         const filesDone = (await fsp.readdir(targetDir)).sort();
-        assert.deepEqual(filesDone, ['001_wa.jpg', '002_drive.jpg']);
+        assert.deepEqual(filesDone, [
+            '001_wa.jpg',
+            '002_drive.jpg',
+            '_combined_kdkmp_gintungkidul_ciwaringin.jpg',
+        ]);
+        // Master collages/ copy is also saved
+        assert.equal(
+            fs.existsSync(path.join(syncDir, 'collages', 'kdkmp_gintungkidul_ciwaringin.jpg')),
+            true
+        );
 
         const waPhotoRow = storage.db
             .prepare("SELECT validation_status, validated_folder FROM photos WHERE batch_id = 'b-valsync' AND filename = '001_wa.jpg'")
@@ -845,7 +854,7 @@ test('kdmp validate sync: Done copies WA & Drive photos into validated/<FOLDER>/
         assert.equal(waPhotoRow.validation_status, 'validated');
         assert.equal(waPhotoRow.validated_folder, 'KDKMP_CIWARINGIN_GINTUNGKIDUL');
 
-        // Save Pending -> moves both files into validated/_needs_review/ and removes empty old folder
+        // Save Pending -> moves both files into validated/_needs_review/, removes _combined_*.jpg and removes empty old folder
         const pendRes = await validateKdmpSite(controller, {
             nikKdmp: 'kdkmp_gintungkidul_ciwaringin',
             status: 'Pending',

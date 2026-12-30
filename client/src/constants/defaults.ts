@@ -15,6 +15,7 @@ export const DEFAULT_GOOGLE_SHEETS: GoogleSheetsSettings = {
     webAppUrl: '',
     sheetName: 'WA Photos',
     driveParentFolderId: '',
+    driveSyncMode: 'local_app',
     linkMode: 'both',
 };
 

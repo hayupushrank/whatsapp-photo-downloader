@@ -28,8 +28,7 @@ export function AboutUpdatesCard({
     onInstallUpdate,
     onUpdateInfo,
 }: AboutUpdatesCardProps) {
-    const { lang } = useI18n();
-    const isId = lang === 'id';
+    const { t } = useI18n();
 
     const [appVersion, setAppVersion] = useState<string>(updateInfo?.currentVersion || '');
     const [checking, setChecking] = useState(false);
@@ -59,7 +58,7 @@ export function AboutUpdatesCard({
             if (info.currentVersion) setAppVersion(info.currentVersion);
             onUpdateInfo?.(info);
         } catch (err: unknown) {
-            setError(err instanceof Error ? err.message : 'Update check failed');
+            setError(err instanceof Error ? err.message : t('about.checkFailed'));
         } finally {
             setChecking(false);
         }
@@ -82,7 +81,7 @@ export function AboutUpdatesCard({
                         <Box>
                             <Stack direction="row" spacing={1} alignItems="center">
                                 <Typography variant="subtitle2" fontWeight={700}>
-                                    {isId ? 'Tentang & Pembaruan' : 'About & Updates'}
+                                    {t('about.title')}
                                 </Typography>
                                 {appVersion && (
                                     <Chip
@@ -94,9 +93,7 @@ export function AboutUpdatesCard({
                                 )}
                             </Stack>
                             <Typography variant="caption" color="text.secondary">
-                                {isId
-                                    ? 'Periksa rilis terbaru. Foto, database SQLite & sesi login tetap aman.'
-                                    : 'Check for new releases. Photos, SQLite database & login session stay safe.'}
+                                {t('dock.updateSafe')}
                             </Typography>
                         </Box>
                     </Stack>
@@ -110,13 +107,7 @@ export function AboutUpdatesCard({
                             onClick={() => void handleCheck()}
                             sx={{ borderRadius: 1.5 }}
                         >
-                            {checking
-                                ? isId
-                                    ? 'Memeriksa…'
-                                    : 'Checking…'
-                                : isId
-                                  ? 'Periksa Pembaruan'
-                                  : 'Check Updates'}
+                            {checking ? t('about.checking') : t('about.checkBtn')}
                         </Button>
 
                         {result && !result.updateAvailable && !isOffline && (
@@ -124,7 +115,7 @@ export function AboutUpdatesCard({
                                 size="small"
                                 color="success"
                                 variant="outlined"
-                                label={isId ? 'Sudah terbaru' : 'Up to date'}
+                                label={t('about.upToDate')}
                             />
                         )}
 
@@ -133,7 +124,7 @@ export function AboutUpdatesCard({
                                 size="small"
                                 color="default"
                                 variant="outlined"
-                                label={isId ? 'Offline / coba lagi nanti' : 'Offline / try later'}
+                                label={t('about.offline')}
                             />
                         )}
 
@@ -147,12 +138,8 @@ export function AboutUpdatesCard({
                                     onClick={onInstallUpdate}
                                 >
                                     {installingUpdate
-                                        ? isId
-                                            ? 'Mengunduh…'
-                                            : 'Downloading…'
-                                        : isId
-                                          ? `Update ke v${result.latestVersion}`
-                                          : `Update to v${result.latestVersion}`}
+                                        ? t('about.downloading')
+                                        : t('about.updateTo', { version: result.latestVersion })}
                                 </Button>
                             ) : (
                                 <Button
@@ -164,7 +151,7 @@ export function AboutUpdatesCard({
                                     target="_blank"
                                     rel="noreferrer"
                                 >
-                                    {isId ? `Unduh v${result.latestVersion}` : `Download v${result.latestVersion}`}
+                                    {t('about.downloadVer', { version: result.latestVersion })}
                                 </Button>
                             )
                         )}
