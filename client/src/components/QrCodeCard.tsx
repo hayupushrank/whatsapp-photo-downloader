@@ -14,6 +14,7 @@ import {
 import CloseIcon from '@mui/icons-material/Close';
 import QrCodeScannerIcon from '@mui/icons-material/QrCodeScanner';
 import ZoomInIcon from '@mui/icons-material/ZoomIn';
+import { useI18n } from '../i18n/I18nContext';
 import { formatShortTime } from '../utils/formatters';
 
 interface QrCodeCardProps {
@@ -22,6 +23,7 @@ interface QrCodeCardProps {
 }
 
 export function QrCodeCard({ qrDataUrl, qrUpdatedAt }: QrCodeCardProps) {
+    const { t } = useI18n();
     const [enlarged, setEnlarged] = useState(false);
 
     return (
@@ -43,16 +45,12 @@ export function QrCodeCard({ qrDataUrl, qrUpdatedAt }: QrCodeCardProps) {
                 >
                     <Stack spacing={0.5}>
                         <Typography variant="subtitle2" fontWeight={700}>
-                            Scan WhatsApp Web QR Code
+                            {t('qr.title')}
                         </Typography>
-                        <Typography variant="body2">
-                            Open <strong>WhatsApp</strong> on your phone → <strong>Settings</strong> →{' '}
-                            <strong>Linked Devices</strong> → <strong>Link a Device</strong> and scan this code.
-                        </Typography>
+                        <Typography variant="body2">{t('qr.instructions')}</Typography>
                         <Typography variant="caption" color="text.secondary">
-                            Auto-refreshes every ~5 seconds
-                            {qrUpdatedAt ? ` · Updated ${formatShortTime(qrUpdatedAt)}` : ''}. This panel closes
-                            automatically once connected.
+                            {t('qr.autoRefresh')}
+                            {qrUpdatedAt ? ` · ${formatShortTime(qrUpdatedAt)}` : ''}
                         </Typography>
                         <Box sx={{ pt: 0.5 }}>
                             <Button
@@ -62,7 +60,7 @@ export function QrCodeCard({ qrDataUrl, qrUpdatedAt }: QrCodeCardProps) {
                                 startIcon={<ZoomInIcon fontSize="small" />}
                                 onClick={() => setEnlarged(true)}
                             >
-                                Enlarge QR
+                                {t('qr.enlarge')}
                             </Button>
                         </Box>
                     </Stack>
@@ -81,7 +79,7 @@ export function QrCodeCard({ qrDataUrl, qrUpdatedAt }: QrCodeCardProps) {
                         <Box
                             component="img"
                             src={qrDataUrl}
-                            alt="WhatsApp Web QR Code"
+                            alt={t('qr.title')}
                             sx={{
                                 display: 'block',
                                 width: 176,
@@ -95,22 +93,25 @@ export function QrCodeCard({ qrDataUrl, qrUpdatedAt }: QrCodeCardProps) {
 
             <Dialog open={enlarged} onClose={() => setEnlarged(false)} maxWidth="xs" fullWidth>
                 <DialogTitle sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span>Scan WhatsApp Web QR</span>
-                    <IconButton size="small" onClick={() => setEnlarged(false)}>
+                    <span>{t('qr.title')}</span>
+                    <IconButton size="small" onClick={() => setEnlarged(false)} aria-label={t('common.close')}>
                         <CloseIcon fontSize="small" />
                     </IconButton>
                 </DialogTitle>
-                <DialogContent sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', pb: 3 }}>
-                    <Paper elevation={1} sx={{ p: 2, bgcolor: '#ffffff', borderRadius: 2, mb: 1.5 }}>
+                <DialogContent sx={{ textAlign: 'center', pb: 3 }}>
+                    <Paper
+                        variant="outlined"
+                        sx={{ display: 'inline-block', p: 2, bgcolor: '#ffffff', borderRadius: 2 }}
+                    >
                         <Box
                             component="img"
                             src={qrDataUrl}
-                            alt="WhatsApp Web QR Code Enlarged"
+                            alt={t('qr.title')}
                             sx={{ display: 'block', width: 280, height: 280, objectFit: 'contain' }}
                         />
                     </Paper>
-                    <Typography variant="caption" color="text.secondary" align="center">
-                        WhatsApp → Settings → Linked Devices → Link a Device
+                    <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1.5 }}>
+                        {t('qr.instructions')}
                     </Typography>
                 </DialogContent>
             </Dialog>

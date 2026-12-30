@@ -46,8 +46,10 @@ export function GoogleSheetsSection({
     onOpenCloudSetup,
     onNotify,
 }: GoogleSheetsSectionProps) {
-    const { t } = useI18n();
+    const { t, lang } = useI18n();
+    const isId = lang === 'id';
     const [testingSheets, setTestingSheets] = useState(false);
+    const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
     const [scriptDialogOpen, setScriptDialogOpen] = useState(false);
     const [scriptCode, setScriptCode] = useState('');
     const [loadingScript, setLoadingScript] = useState(false);
@@ -196,9 +198,13 @@ export function GoogleSheetsSection({
                                     size="small"
                                     color="warning"
                                     checked={Boolean(googleSheets.autoDeleteAfterDriveSync)}
-                                    onChange={(e) =>
-                                        onChangeField('autoDeleteAfterDriveSync', e.target.checked)
-                                    }
+                                    onChange={(e) => {
+                                        if (e.target.checked) {
+                                            setConfirmDeleteOpen(true);
+                                        } else {
+                                            onChangeField('autoDeleteAfterDriveSync', false);
+                                        }
+                                    }}
                                 />
                             }
                             label={
@@ -303,6 +309,30 @@ export function GoogleSheetsSection({
                         onClick={() => void handleCopyScript()}
                     >
                         Copy Code.gs
+                    </Button>
+                </DialogActions>
+            </Dialog>
+
+            <Dialog open={confirmDeleteOpen} onClose={() => setConfirmDeleteOpen(false)} maxWidth="xs" fullWidth>
+                <DialogTitle sx={{ fontWeight: 700 }}>
+                    {isId ? 'Aktifkan Hapus File Otomatis?' : 'Enable Auto-Delete Local Files?'}
+                </DialogTitle>
+                <DialogContent>
+                    <Alert severity="warning">{t('sheets.autoDeleteDesc')}</Alert>
+                </DialogContent>
+                <DialogActions sx={{ px: 3, pb: 2 }}>
+                    <Button color="inherit" onClick={() => setConfirmDeleteOpen(false)}>
+                        {t('common.cancel')}
+                    </Button>
+                    <Button
+                        variant="contained"
+                        color="warning"
+                        onClick={() => {
+                            onChangeField('autoDeleteAfterDriveSync', true);
+                            setConfirmDeleteOpen(false);
+                        }}
+                    >
+                        {isId ? 'Ya, Aktifkan' : 'Yes, Enable'}
                     </Button>
                 </DialogActions>
             </Dialog>

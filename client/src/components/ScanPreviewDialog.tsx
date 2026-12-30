@@ -27,18 +27,12 @@ import SearchIcon from '@mui/icons-material/Search';
 import { cancelScanDownload, confirmScanDownload } from '../api';
 import { useI18n } from '../i18n/I18nContext';
 import { MONO_FONT } from '../theme';
+import { formatLocalDateTimeMinute } from '../utils/formatters';
 import type { PendingScanReview } from '../types';
 
 interface ScanPreviewDialogProps {
     review: PendingScanReview | null;
     onNotify: (message: string, severity?: 'success' | 'error' | 'info') => void;
-}
-
-function formatUtcMinute(iso: string): string {
-    if (!iso) return '—';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
-    return d.toISOString().slice(0, 16).replace('T', ' ');
 }
 
 export function ScanPreviewDialog({ review, onNotify }: ScanPreviewDialogProps) {
@@ -270,7 +264,7 @@ export function ScanPreviewDialog({ review, onNotify }: ScanPreviewDialogProps) 
                                                     color="text.secondary"
                                                     sx={{ fontFamily: MONO_FONT, fontSize: '0.68rem' }}
                                                 >
-                                                    {formatUtcMinute(item.timestamp)}
+                                                    {formatLocalDateTimeMinute(item.timestamp)}
                                                 </Typography>
                                                 {item.kind === 'album' && (
                                                     <Chip

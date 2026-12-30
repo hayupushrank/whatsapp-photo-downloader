@@ -62,12 +62,11 @@ const TOUR_STEPS: TourStepDef[] = [
         titleKey: 'tour.s4.title',
         bodyKey: 'tour.s4.body',
         preferredPlacement: 'right',
-        advancedOnly: true,
     },
     {
-        id: 'nav-inspector',
-        targetSelector: '[data-tour="nav-inspector"]',
-        section: 'inspector',
+        id: 'nav-validation',
+        targetSelector: '[data-tour="nav-validation"]',
+        section: 'validation',
         titleKey: 'tour.s5.title',
         bodyKey: 'tour.s5.body',
         preferredPlacement: 'right',
@@ -82,9 +81,9 @@ const TOUR_STEPS: TourStepDef[] = [
         advancedOnly: true,
     },
     {
-        id: 'nav-kdmp',
-        targetSelector: '[data-tour="nav-kdmp"]',
-        section: 'kdmp',
+        id: 'nav-report',
+        targetSelector: '[data-tour="nav-report"]',
+        section: 'report',
         titleKey: 'tour.kdmp.title',
         bodyKey: 'tour.kdmp.body',
         preferredPlacement: 'right',
@@ -290,7 +289,7 @@ export function SpotlightTour({ open, onClose, onNavigateSection }: SpotlightTou
         };
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
-    }, [open, stepIndex, finishTour]);
+    }, [open, stepIndex, activeSteps.length, finishTour]);
 
     if (!open) return null;
 

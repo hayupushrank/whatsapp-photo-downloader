@@ -1,9 +1,15 @@
+import { useState } from 'react';
 import {
+    Alert,
     alpha,
     Box,
     Button,
     Chip,
     CircularProgress,
+    Dialog,
+    DialogActions,
+    DialogContent,
+    DialogTitle,
     Divider,
     FormControlLabel,
     Paper,
@@ -12,6 +18,7 @@ import {
     TextField,
     Typography,
 } from '@mui/material';
+import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import GroupsOutlinedIcon from '@mui/icons-material/GroupsOutlined';
@@ -48,6 +55,7 @@ interface SimpleSettingsViewProps {
     ) => void;
     onOpenGroupPicker: () => void;
     onDiscard: () => void;
+    onNotify?: (message: string, severity?: 'success' | 'error' | 'info') => void;
 }
 
 export function SimpleSettingsView({
@@ -67,9 +75,31 @@ export function SimpleSettingsView({
     onBrowseFolder,
     onOpenGroupPicker,
     onDiscard,
+    onNotify,
 }: SimpleSettingsViewProps) {
-    const { t } = useI18n();
+    const { t, lang } = useI18n();
+    const isId = lang === 'id';
     const { isAdvanced, setUiMode } = useUiMode();
+    const [copyingScript, setCopyingScript] = useState(false);
+    const [copiedScript, setCopiedScript] = useState(false);
+    const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+
+    const handleCopyScript = async () => {
+        setCopyingScript(true);
+        try {
+            const res = await fetchSheetsScriptTemplate();
+            const code = res.script || '';
+            if (!code) throw new Error(t('cloud.copyScriptEmpty'));
+            await navigator.clipboard.writeText(code);
+            setCopiedScript(true);
+            onNotify?.(t('cloud.copiedScriptToast'), 'success');
+            window.setTimeout(() => setCopiedScript(false), 3000);
+        } catch (err: unknown) {
+            onNotify?.(err instanceof Error ? err.message : t('cloud.copyScriptFailed'), 'error');
+        } finally {
+            setCopyingScript(false);
+        }
+    };
 
     const handleToggleGroup = (id: string) => {
         onChangeGroups(
@@ -211,15 +241,21 @@ export function SimpleSettingsView({
                                     )}
                                     <Button
                                         size="small"
-                                        variant="text"
-                                        startIcon={<ContentCopyIcon fontSize="small" />}
-                                        onClick={() => {
-                                            void fetchSheetsScriptTemplate()
-                                                .then((res) => navigator.clipboard.writeText(res.script))
-                                                .catch(() => {});
-                                        }}
+                                        variant={copiedScript ? 'contained' : 'text'}
+                                        color={copiedScript ? 'success' : 'primary'}
+                                        disabled={copyingScript}
+                                        startIcon={
+                                            copyingScript ? (
+                                                <CircularProgress size={13} color="inherit" />
+                                            ) : copiedScript ? (
+                                                <CheckCircleOutlineIcon fontSize="small" />
+                                            ) : (
+                                                <ContentCopyIcon fontSize="small" />
+                                            )
+                                        }
+                                        onClick={() => void handleCopyScript()}
                                     >
-                                        Copy Code.gs
+                                        {copiedScript ? t('cloud.copiedScript') : t('cloud.copyScript')}
                                     </Button>
                                 </Stack>
                             </Stack>
@@ -273,9 +309,13 @@ export function SimpleSettingsView({
                                         size="small"
                                         color="warning"
                                         checked={Boolean(form.googleSheets?.autoDeleteAfterDriveSync)}
-                                        onChange={(e) =>
-                                            onChangeSheets({ autoDeleteAfterDriveSync: e.target.checked })
-                                        }
+                                        onChange={(e) => {
+                                            if (e.target.checked) {
+                                                setConfirmDeleteOpen(true);
+                                            } else {
+                                                onChangeSheets({ autoDeleteAfterDriveSync: false });
+                                            }
+                                        }}
                                     />
                                 }
                                 label={
@@ -323,6 +363,7 @@ export function SimpleSettingsView({
 
                 {/* Visible Mode Switch Card */}
                 <Paper
+                    id="advanced-mode-card"
                     variant="outlined"
                     sx={(theme) => ({
                         p: 2,
@@ -359,6 +400,30 @@ export function SimpleSettingsView({
                     onUpdateInfo={onUpdateInfo}
                 />
             </Stack>
+
+            <Dialog open={confirmDeleteOpen} onClose={() => setConfirmDeleteOpen(false)} maxWidth="xs" fullWidth>
+                <DialogTitle sx={{ fontWeight: 700 }}>
+                    {isId ? 'Aktifkan Hapus File Otomatis?' : 'Enable Auto-Delete Local Files?'}
+                </DialogTitle>
+                <DialogContent>
+                    <Alert severity="warning">{t('sheets.autoDeleteDesc')}</Alert>
+                </DialogContent>
+                <DialogActions sx={{ px: 3, pb: 2 }}>
+                    <Button color="inherit" onClick={() => setConfirmDeleteOpen(false)}>
+                        {t('common.cancel')}
+                    </Button>
+                    <Button
+                        variant="contained"
+                        color="warning"
+                        onClick={() => {
+                            onChangeSheets({ autoDeleteAfterDriveSync: true });
+                            setConfirmDeleteOpen(false);
+                        }}
+                    >
+                        {isId ? 'Ya, Aktifkan' : 'Yes, Enable'}
+                    </Button>
+                </DialogActions>
+            </Dialog>
         </Box>
     );
 }

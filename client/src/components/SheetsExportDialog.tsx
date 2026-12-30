@@ -217,9 +217,9 @@ export function SheetsExportDialog({
                                 </Button>
                             }
                         >
-                            Google Sheets Apps Script Web App URL is not set yet. Open{' '}
-                            <strong>Settings → Google Sheets Export</strong> to copy the ready-made script
-                            and paste your Web App URL.
+                            Google Sheets Web App URL is not set yet. Open{' '}
+                            <strong>Settings → System</strong> (or <strong>Settings</strong> in Simple Mode)
+                            to copy the ready-made script and paste your Web App URL.
                         </Alert>
                     ) : (
                         <>

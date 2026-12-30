@@ -183,7 +183,7 @@ export function FloatingNoticeDock({
 
     const floatingBoxSx = (theme: { zIndex: { snackbar: number } }, extra?: object) => ({
         position: 'fixed',
-        zIndex: theme.zIndex.snackbar,
+        zIndex: theme.zIndex.snackbar + 1,
         ...(position
             ? { top: position.y, left: position.x }
             : { top: DEFAULT_TOP, right: DEFAULT_RIGHT }),

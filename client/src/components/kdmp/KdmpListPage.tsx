@@ -47,6 +47,7 @@ import {
 } from '../../api';
 import { useI18n } from '../../i18n/I18nContext';
 import { MONO_FONT } from '../../theme';
+import { formatLocalDateTimeMinute } from '../../utils/formatters';
 import type {
     KdmpListCounts,
     KdmpQueryFilters,
@@ -94,13 +95,6 @@ const SORT_KEY_MAP: Record<string, KdmpSortKey> = {
     reason: 'reason',
     lastValidatedAt: 'updated',
 };
-
-function formatShortTimestamp(iso: string | null): string {
-    if (!iso) return '—';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return '—';
-    return d.toISOString().slice(0, 16).replace('T', ' ');
-}
 
 export const KdmpListPage = memo(function KdmpListPage({
     sheetsConfigured,
@@ -542,10 +536,10 @@ export const KdmpListPage = memo(function KdmpListPage({
                                     sx={{ height: 22, fontWeight: 700, fontFamily: MONO_FONT }}
                                 />
                                 {s.drivePhotoCount > 0 && (
-                                    <Chip size="small" label={`D:${s.drivePhotoCount}`} variant="outlined" sx={{ height: 20, fontSize: '0.62rem' }} />
+                                    <Chip size="small" label={`Drive ${s.drivePhotoCount}`} variant="outlined" sx={{ height: 20, fontSize: '0.62rem' }} />
                                 )}
                                 {s.waPhotoCount > 0 && (
-                                    <Chip size="small" label={`W:${s.waPhotoCount}`} variant="outlined" sx={{ height: 20, fontSize: '0.62rem' }} />
+                                    <Chip size="small" label={`WA ${s.waPhotoCount}`} variant="outlined" sx={{ height: 20, fontSize: '0.62rem' }} />
                                 )}
                             </Stack>
                         </Tooltip>
@@ -660,7 +654,7 @@ export const KdmpListPage = memo(function KdmpListPage({
                 minSize: 120,
                 size: DEFAULT_COLUMN_SIZING.lastValidatedAt,
                 cell: ({ row }) => {
-                    const ts = formatShortTimestamp(row.original.lastValidatedAt);
+                    const ts = formatLocalDateTimeMinute(row.original.lastValidatedAt);
                     return (
                         <Tooltip title={row.original.lastValidatedAt || ts} arrow placement="top" enterDelay={400}>
                             <Typography variant="caption" color="text.secondary" sx={{ fontFamily: MONO_FONT, fontSize: '0.72rem' }} noWrap>
@@ -981,6 +975,7 @@ export const KdmpListPage = memo(function KdmpListPage({
                 onSyncWa={() => void handleSyncWa()}
                 onOpenColumns={setColMenuAnchor}
                 onExportSheets={() => void handleExportSheets()}
+                onNotify={onNotify}
             />
 
             {error && <Alert severity="error">{error}</Alert>}

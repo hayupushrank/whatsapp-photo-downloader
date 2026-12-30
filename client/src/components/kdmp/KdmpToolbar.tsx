@@ -36,6 +36,7 @@ interface KdmpToolbarProps {
     onSyncWa: () => void;
     onOpenColumns: (anchor: HTMLElement) => void;
     onExportSheets: (doneOnly: boolean) => void;
+    onNotify?: (message: string, severity?: 'success' | 'error' | 'info') => void;
 }
 
 export function KdmpToolbar({
@@ -54,6 +55,7 @@ export function KdmpToolbar({
     onSyncWa,
     onOpenColumns,
     onExportSheets,
+    onNotify,
 }: KdmpToolbarProps) {
     const { t } = useI18n();
 
@@ -104,7 +106,7 @@ export function KdmpToolbar({
                         </Tooltip>
                     )}
                     {hasPendingResort && (
-                        <Tooltip title={t('kdmp.header.asc')}>
+                        <Tooltip title={t('kdmp.resortTooltip')}>
                             <Button
                                 size="small"
                                 variant="outlined"
@@ -112,7 +114,7 @@ export function KdmpToolbar({
                                 onClick={onRefreshResort}
                                 sx={{ whiteSpace: 'nowrap', flexShrink: 0, borderRadius: 1.5 }}
                             >
-                                {t('common.refresh')}
+                                {t('kdmp.resortBtn')}
                             </Button>
                         </Tooltip>
                     )}
@@ -161,6 +163,7 @@ export function KdmpToolbar({
                         filteredCount={filteredCount}
                         exportingSheets={exporting}
                         onExportSheets={onExportSheets}
+                        onNotify={onNotify}
                     />
                 </Stack>
             </Stack>

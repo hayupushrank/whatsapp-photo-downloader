@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+    Alert,
     alpha,
     Box,
     Button,
@@ -16,6 +17,7 @@ import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined';
 import GridOnOutlinedIcon from '@mui/icons-material/GridOnOutlined';
 import PictureAsPdfOutlinedIcon from '@mui/icons-material/PictureAsPdfOutlined';
+import RefreshIcon from '@mui/icons-material/Refresh';
 import TableRowsOutlinedIcon from '@mui/icons-material/TableRowsOutlined';
 import TableViewOutlinedIcon from '@mui/icons-material/TableViewOutlined';
 import { buildKdmpExportUrl, exportKdmpToSheets, fetchKdmpList } from '../api';
@@ -47,19 +49,29 @@ export default function ReportPage({
     onOpenSettings,
     onNotify,
 }: ReportPageProps) {
-    const { t } = useI18n();
+    const { t, lang } = useI18n();
+    const isId = lang === 'id';
     const [counts, setCounts] = useState<KdmpListCounts>(EMPTY_COUNTS);
+    const [loadError, setLoadError] = useState<string | null>(null);
     const [doneOnly, setDoneOnly] = useState(true);
     const [exportingSheets, setExportingSheets] = useState(false);
+    const [downloadingFormat, setDownloadingFormat] = useState<'xlsx' | 'csv' | 'pdf' | null>(null);
 
     const loadCounts = useCallback(async () => {
+        setLoadError(null);
         try {
             const res = await fetchKdmpList({ limit: 1, offset: 0 });
             if (res.counts) setCounts(res.counts);
-        } catch {
-            // Non-fatal
+        } catch (err: unknown) {
+            setLoadError(
+                err instanceof Error
+                    ? err.message
+                    : isId
+                      ? 'Gagal memuat ringkasan data KDMP.'
+                      : 'Failed to load KDMP summary counts.'
+            );
         }
-    }, []);
+    }, [isId]);
 
     useEffect(() => {
         void loadCounts();
@@ -67,14 +79,44 @@ export default function ReportPage({
 
     const exportCount = doneOnly ? counts.Done : counts.all;
 
-    const handleDownload = (format: 'xlsx' | 'csv' | 'pdf') => {
-        const url = buildKdmpExportUrl(format, doneOnly ? { status: 'Done' } : {});
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `kdmp-verification${doneOnly ? '-done' : ''}.${format}`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
+    const handleDownload = async (format: 'xlsx' | 'csv' | 'pdf') => {
+        setDownloadingFormat(format);
+        try {
+            const url = buildKdmpExportUrl(format, doneOnly ? { status: 'Done' } : {});
+            const res = await fetch(url);
+            if (!res.ok) {
+                throw new Error(
+                    isId
+                        ? `Gagal mengunduh laporan ${format.toUpperCase()} (HTTP ${res.status}).`
+                        : `Failed to download ${format.toUpperCase()} report (HTTP ${res.status}).`
+                );
+            }
+            const blob = await res.blob();
+            const blobUrl = URL.createObjectURL(blob);
+            const filename = `kdmp-verification${doneOnly ? '-done' : ''}.${format}`;
+            const a = document.createElement('a');
+            a.href = blobUrl;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+            onNotify(
+                isId ? `Laporan ${filename} berhasil diunduh.` : `Downloaded ${filename}.`,
+                'success'
+            );
+        } catch (err: unknown) {
+            onNotify(
+                err instanceof Error
+                    ? err.message
+                    : isId
+                      ? `Ekspor ${format.toUpperCase()} gagal.`
+                      : `${format.toUpperCase()} export failed.`,
+                'error'
+            );
+        } finally {
+            setDownloadingFormat(null);
+        }
     };
 
     const handleExportSheets = async () => {
@@ -97,6 +139,8 @@ export default function ReportPage({
         }
     };
 
+    const busy = exportingSheets || downloadingFormat !== null;
+
     return (
         <Box sx={{ width: '100%', display: 'flex', justifyContent: 'center' }}>
             <Box sx={{ width: '100%', maxWidth: 880, py: { xs: 1, md: 2 } }}>
@@ -109,6 +153,24 @@ export default function ReportPage({
                             {t('report.subtitle')}
                         </Typography>
                     </Box>
+
+                    {loadError && (
+                        <Alert
+                            severity="error"
+                            action={
+                                <Button
+                                    color="inherit"
+                                    size="small"
+                                    startIcon={<RefreshIcon fontSize="small" />}
+                                    onClick={() => void loadCounts()}
+                                >
+                                    {isId ? 'Coba Lagi' : 'Retry'}
+                                </Button>
+                            }
+                        >
+                            {loadError}
+                        </Alert>
+                    )}
 
                     {/* Live Summary Strip */}
                     <Stack direction="row" spacing={1.5} flexWrap="wrap" useFlexGap>
@@ -176,7 +238,7 @@ export default function ReportPage({
                                     variant="contained"
                                     color="success"
                                     size="large"
-                                    disabled={exportingSheets || exportCount === 0}
+                                    disabled={busy || exportCount === 0}
                                     startIcon={
                                         exportingSheets ? (
                                             <CircularProgress size={16} color="inherit" />
@@ -192,9 +254,15 @@ export default function ReportPage({
                                 <Button
                                     variant="outlined"
                                     size="large"
-                                    disabled={exportCount === 0}
-                                    startIcon={<GridOnOutlinedIcon />}
-                                    onClick={() => handleDownload('xlsx')}
+                                    disabled={busy || exportCount === 0}
+                                    startIcon={
+                                        downloadingFormat === 'xlsx' ? (
+                                            <CircularProgress size={16} color="inherit" />
+                                        ) : (
+                                            <GridOnOutlinedIcon />
+                                        )
+                                    }
+                                    onClick={() => void handleDownload('xlsx')}
                                     sx={{ borderRadius: 2, flex: '1 1 150px' }}
                                 >
                                     Excel (.xlsx)
@@ -202,9 +270,15 @@ export default function ReportPage({
                                 <Button
                                     variant="outlined"
                                     size="large"
-                                    disabled={exportCount === 0}
-                                    startIcon={<DescriptionOutlinedIcon />}
-                                    onClick={() => handleDownload('csv')}
+                                    disabled={busy || exportCount === 0}
+                                    startIcon={
+                                        downloadingFormat === 'csv' ? (
+                                            <CircularProgress size={16} color="inherit" />
+                                        ) : (
+                                            <DescriptionOutlinedIcon />
+                                        )
+                                    }
+                                    onClick={() => void handleDownload('csv')}
                                     sx={{ borderRadius: 2, flex: '1 1 130px' }}
                                 >
                                     CSV
@@ -213,9 +287,15 @@ export default function ReportPage({
                                     variant="outlined"
                                     color="error"
                                     size="large"
-                                    disabled={exportCount === 0}
-                                    startIcon={<PictureAsPdfOutlinedIcon />}
-                                    onClick={() => handleDownload('pdf')}
+                                    disabled={busy || exportCount === 0}
+                                    startIcon={
+                                        downloadingFormat === 'pdf' ? (
+                                            <CircularProgress size={16} color="inherit" />
+                                        ) : (
+                                            <PictureAsPdfOutlinedIcon />
+                                        )
+                                    }
+                                    onClick={() => void handleDownload('pdf')}
                                     sx={{ borderRadius: 2, flex: '1 1 150px' }}
                                 >
                                     {t('report.pdfReport')}

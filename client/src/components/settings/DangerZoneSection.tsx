@@ -101,16 +101,15 @@ export function DangerZoneSection({ onNotify, onResetComplete }: DangerZoneSecti
                     <Stack direction="row" spacing={1} alignItems="center">
                         <WarningAmberIcon color="error" fontSize="small" />
                         <Typography variant="subtitle2" color="error.main" fontWeight={700}>
-                            Danger Zone — Factory Reset (Testing)
+                            Reset App Data
                         </Typography>
                     </Stack>
                     <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.45 }}>
-                        Wipes all downloaded photos &amp; configured Drive/validated/rejected folder contents,
-                        resets SQLite data &amp; settings to factory defaults, clears WhatsApp Web cookies/profile
-                        (requiring a fresh QR login), and deletes activity logs.{' '}
+                        Removes all downloaded photos inside your configured output folders, resets app
+                        history &amp; settings to defaults, signs out WhatsApp Web (requiring a fresh QR
+                        scan), and clears activity logs.{' '}
                         <strong>
-                            Your trained SOP CLIP model knowledge base (<code>sop_training_samples</code> &amp;
-                            local model cache) is strictly preserved.
+                            Your trained photo recognition samples are safely preserved.
                         </strong>
                     </Typography>
                     <Box>
@@ -121,7 +120,7 @@ export function DangerZoneSection({ onNotify, onResetComplete }: DangerZoneSecti
                             startIcon={<RestartAltIcon />}
                             onClick={handleOpen}
                         >
-                            Factory Reset App…
+                            Reset App Data…
                         </Button>
                     </Box>
                 </Stack>
@@ -130,14 +129,14 @@ export function DangerZoneSection({ onNotify, onResetComplete }: DangerZoneSecti
             <Dialog open={open} onClose={handleClose} maxWidth="sm" fullWidth>
                 <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1, color: 'error.main' }}>
                     <DeleteForeverOutlinedIcon />
-                    Confirm Factory Reset
+                    Confirm App Data Reset
                 </DialogTitle>
                 <DialogContent dividers>
                     <Stack spacing={2}>
                         <Alert severity="error">
-                            This action permanently deletes downloaded photos, resets all settings &amp; SQLite
-                            history, and signs out WhatsApp Web. Running watcher/validation tasks will be stopped
-                            automatically.
+                            This permanently removes downloaded photos in your output folders, resets all
+                            settings &amp; history, and signs out WhatsApp Web. Any active download or
+                            validation task will be stopped automatically.
                         </Alert>
 
                         {loadingPreview ? (

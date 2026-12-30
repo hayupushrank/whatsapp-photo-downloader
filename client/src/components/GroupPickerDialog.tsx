@@ -30,6 +30,7 @@ import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import SearchIcon from '@mui/icons-material/Search';
 import { confirmSelectedGroups, fetchWhatsAppGroups } from '../api';
+import { useI18n } from '../i18n/I18nContext';
 import { DateRangePresetBar, isDateRangeInvalid } from './DateRangePresetBar';
 import type { DiscoveredChatsState, GroupConfig, WatcherState, WhatsAppCategory } from '../types';
 
@@ -64,6 +65,7 @@ export function GroupPickerDialog({
     onClose,
     onNotify,
 }: GroupPickerDialogProps) {
+    const { t } = useI18n();
     const [categories, setCategories] = useState<WhatsAppCategory[]>([]);
     const [selectedCategory, setSelectedCategory] = useState<string>('Groups');
     const [groups, setGroups] = useState<string[]>([]);
@@ -210,8 +212,8 @@ export function GroupPickerDialog({
                     <GroupsIcon color="primary" />
                     <span>
                         {isFirstTimeSelection
-                            ? 'Select WhatsApp Groups to Monitor'
-                            : 'Pick Groups / Lists from WhatsApp'}
+                            ? t('groups.titleSelect')
+                            : t('groups.titlePick')}
                     </span>
                 </Stack>
                 <IconButton size="small" onClick={onClose} disabled={submitting}>
@@ -223,8 +225,7 @@ export function GroupPickerDialog({
                 <Stack spacing={2}>
                     {isWaitingForQr && (
                         <Alert severity="warning">
-                            <strong>QR Login Required:</strong> Scan the QR code in the Chromium WhatsApp Web
-                            window. Your groups will appear automatically right after login.
+                            {t('groups.qrAlert')}
                         </Alert>
                     )}
 
@@ -246,9 +247,9 @@ export function GroupPickerDialog({
                     <Box>
                         <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 0.75 }}>
                             <Typography variant="caption" color="text.secondary" fontWeight={700}>
-                                WHATSAPP CATEGORY / LIST FILTER
+                                {t('groups.categoryLabel')}
                             </Typography>
-                            <Tooltip title={`Re-scan "${selectedCategory}" tab from WhatsApp Web`}>
+                            <Tooltip title={t('groups.rescanTooltip')}>
                                 <span>
                                     <IconButton
                                         size="small"

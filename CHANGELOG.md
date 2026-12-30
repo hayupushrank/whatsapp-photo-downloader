@@ -10,6 +10,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.2.0-beta.9] - 2026-12-30
+
+### Fixed
+- **First-Time Spotlight Tour (`SpotlightTour.tsx`)**: Updated tour targets to match the real sidebar (`nav-batches`, `nav-validation`, `nav-report`, `nav-settings`), included `nav-batches` in Simple Mode, and fixed stale keyboard shortcut `useEffect` deps.
+- **Simple Home Deep-Link Routing (`App.tsx`, `ValidationWorkspace.tsx`)**: Clicking Home Step 2 (Browse), Step 3 (Exceptions), and Step 4 (KDMP List) now opens the exact intended sub-view and filter state via `intentNonce`.
+- **Local Indonesia Timestamps (`formatters.ts`, `ScanPreviewDialog.tsx`, `KdmpListPage.tsx`)**: Added `formatLocalDateTimeMinute()` so timestamps display in the user's local timezone (WIB/WITA/WIT) instead of raw UTC (`+7/+8h` offset bug).
+- **`Perlu Cek Saja` Filter Honesty (`ValidationWorkspace.tsx`)**: Removed the misleading fallback that displayed all photos when a site had 0 exceptions; shows a clear "All clear / zero exceptions" state instead.
+- **Validation Workspace Undo Snackbar**: Added 5-second **Undo** snackbar after single-photo approve/reject (`A`/`R` hotkeys or buttons).
+- **Silent `Copy Code.gs` & Export Error Handling (`SimpleSettingsView.tsx`, `ReportPage.tsx`, `KdmpExportMenu.tsx`)**: Added spinner/copied/error feedback for `Copy Code.gs`, Retry alert when `ReportPage` fails to load counts (never shows fake `0` rows), and blob `fetch()` download feedback/error handling for `.xlsx`, `.csv`, and `.pdf`.
+- **Once-Per-Start Scan Confirmation (`4599dd6`)**: Regular history scans now show `Konfirmasi Foto yang Akan Diunduh` only once after Start (from stopped/`Idle`), auto-downloading remaining groups/rescans until Stopped.
+
+### Changed
+- **Safer & Calmer UX**:
+  - Added confirmation dialog before enabling `autoDeleteAfterDriveSync` in both Simple & Advanced Settings.
+  - Collapsed the setup steps inside first-launch `CloudSetupDialog` by default to reduce intimidation.
+  - Kept `Pick Groups` and `Open Output Folder` visible in Simple Mode's TopBar menu, and set clean overlay `zIndex` layering (`FloatingNoticeDock` = `snackbar + 1`).
+  - Fixed `Re-sort` tooltip in `KdmpToolbar.tsx`, replaced cryptic `D:`/`W:` badges with clear `Drive N`/`WA N`, fixed `SheetsExportDialog` Settings tab hint (`Settings → System`), and added `#advanced-mode-card` smooth scroll target.
+- **Plain-Language EN/ID Polish**: Localized `QrCodeCard` and `GroupPickerDialog` header/QR/filter strings (fixing contradictory QR copy), calmed `DangerZoneSection` wording, and removed raw dev jargon (`node server.js`, `SQLite`) from user-facing banners & settings descriptions.
+
+---
+
 ## [0.2.0-beta.8] - 2026-12-30
 
 ### Added

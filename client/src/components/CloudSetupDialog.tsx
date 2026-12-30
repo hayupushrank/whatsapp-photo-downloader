@@ -80,6 +80,7 @@ export function CloudSetupDialog({
     const [browsing, setBrowsing] = useState(false);
     const [folderBrowserOpen, setFolderBrowserOpen] = useState(false);
     const [copiedScript, setCopiedScript] = useState(false);
+    const [showSteps, setShowSteps] = useState(false);
     const [testFeedback, setTestFeedback] = useState<{
         severity: 'success' | 'error' | 'info';
         message: string;
@@ -468,11 +469,11 @@ export function CloudSetupDialog({
                             )}
                         </Stack>
 
-                        {/* Context-Aware Setup Guide */}
+                        {/* Context-Aware Setup Guide (collapsed by default to keep first launch calm) */}
                         <Paper
                             variant="outlined"
                             sx={(theme) => ({
-                                p: 1.75,
+                                p: 1.5,
                                 borderRadius: 2,
                                 bgcolor:
                                     theme.palette.mode === 'dark'
@@ -485,68 +486,79 @@ export function CloudSetupDialog({
                                 justifyContent="space-between"
                                 alignItems={{ sm: 'center' }}
                                 spacing={1}
-                                sx={{ mb: 1.25 }}
                             >
                                 <Typography variant="subtitle2" fontWeight={700}>
                                     {syncMode === 'local_app'
                                         ? t('cloud.guide.localTitle')
                                         : t('cloud.guide.scriptTitle')}
                                 </Typography>
-                                {syncMode === 'apps_script' && (
+                                <Stack direction="row" spacing={1} alignItems="center">
+                                    {syncMode === 'apps_script' && (
+                                        <Button
+                                            size="small"
+                                            variant={copiedScript ? 'contained' : 'outlined'}
+                                            color={copiedScript ? 'success' : 'primary'}
+                                            startIcon={
+                                                copying ? (
+                                                    <CircularProgress size={13} color="inherit" />
+                                                ) : copiedScript ? (
+                                                    <CheckCircleOutlineIcon fontSize="small" />
+                                                ) : (
+                                                    <ContentCopyIcon fontSize="small" />
+                                                )
+                                            }
+                                            disabled={copying}
+                                            onClick={() => void handleCopyScript()}
+                                            sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+                                        >
+                                            {copiedScript ? t('cloud.copiedScript') : t('cloud.copyScript')}
+                                        </Button>
+                                    )}
                                     <Button
                                         size="small"
-                                        variant={copiedScript ? 'contained' : 'outlined'}
-                                        color={copiedScript ? 'success' : 'primary'}
-                                        startIcon={
-                                            copying ? (
-                                                <CircularProgress size={13} color="inherit" />
-                                            ) : copiedScript ? (
-                                                <CheckCircleOutlineIcon fontSize="small" />
-                                            ) : (
-                                                <ContentCopyIcon fontSize="small" />
-                                            )
-                                        }
-                                        disabled={copying}
-                                        onClick={() => void handleCopyScript()}
-                                        sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+                                        color="inherit"
+                                        onClick={() => setShowSteps((v) => !v)}
+                                        sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}
                                     >
-                                        {copiedScript ? t('cloud.copiedScript') : t('cloud.copyScript')}
+                                        {showSteps ? t('common.close') : t('cloud.helpBtn')}
                                     </Button>
-                                )}
+                                </Stack>
                             </Stack>
 
-                            <Stack spacing={0.85}>
-                                {steps.map((text, idx) => (
-                                    <Stack key={idx} direction="row" spacing={1} alignItems="flex-start">
-                                        <Box
-                                            sx={(theme) => ({
-                                                width: 20,
-                                                height: 20,
-                                                borderRadius: '50%',
-                                                bgcolor: alpha(theme.palette.primary.main, 0.14),
-                                                color: 'primary.main',
-                                                fontFamily: MONO_FONT,
-                                                fontSize: '0.7rem',
-                                                fontWeight: 700,
-                                                display: 'flex',
-                                                alignItems: 'center',
-                                                justifyContent: 'center',
-                                                flexShrink: 0,
-                                                mt: 0.15,
-                                            })}
-                                        >
-                                            {idx + 1}
-                                        </Box>
-                                        <Typography
-                                            variant="body2"
-                                            color="text.secondary"
-                                            sx={{ fontSize: '0.84rem', lineHeight: 1.45 }}
-                                        >
-                                            {text}
-                                        </Typography>
-                                    </Stack>
-                                ))}
-                            </Stack>
+                            {showSteps && (
+                                <Stack spacing={0.85} sx={{ mt: 1.25 }}>
+                                    {steps.map((text, idx) => (
+                                        <Stack key={idx} direction="row" spacing={1} alignItems="flex-start">
+                                            <Box
+                                                sx={(theme) => ({
+                                                    width: 20,
+                                                    height: 20,
+                                                    borderRadius: '50%',
+                                                    bgcolor: alpha(theme.palette.primary.main, 0.14),
+                                                    color: 'primary.main',
+                                                    fontFamily: MONO_FONT,
+                                                    fontSize: '0.7rem',
+                                                    fontWeight: 700,
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'center',
+                                                    flexShrink: 0,
+                                                    mt: 0.15,
+                                                })}
+                                            >
+                                                {idx + 1}
+                                            </Box>
+                                            <Typography
+                                                variant="body2"
+                                                color="text.secondary"
+                                                sx={{ fontSize: '0.84rem', lineHeight: 1.45 }}
+                                            >
+                                                {text}
+                                            </Typography>
+                                        </Stack>
+                                    ))}
+                                </Stack>
+                            )}
                         </Paper>
                     </Stack>
                 </DialogContent>

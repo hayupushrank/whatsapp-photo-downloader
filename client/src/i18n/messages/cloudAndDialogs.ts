@@ -50,7 +50,7 @@ export const CLOUD_AND_DIALOGS_EN = {
     'dock.dragHint': 'Drag to move',
     'dock.dragResetHint': 'Drag to move • Double-click to reset position',
     'dock.updateAvailable': 'Update available: v{version}',
-    'dock.updateSafe': 'Your photos, SQLite database & login session stay safe during update.',
+    'dock.updateSafe': 'Your photos, app history & login session stay safe during update.',
     'dock.later': 'Later',
     'dock.downloading': 'Downloading…',
     'dock.updateNow': 'Update Now',
@@ -146,7 +146,7 @@ export const CLOUD_AND_DIALOGS_EN = {
     'sheets.resyncDrive': 'Re-sync Drive URLs',
     'sheets.exportBtn': 'Export to Google Sheets',
     'sheets.autoDeleteLabel': 'Auto-delete local files after successful Drive sync',
-    'sheets.autoDeleteDesc': 'Deletes local raw, validated, and collage files only after a Google Drive URL is confirmed. Failed or pending files stay untouched. SQLite records remain so WhatsApp never re-downloads them.',
+    'sheets.autoDeleteDesc': 'Deletes local raw, validated, and collage files only after a Google Drive link is confirmed. Failed or pending files stay untouched. App history remains saved so WhatsApp never re-downloads them.',
 
     // Folder Browser Dialog
     'folder.title': 'Browse Folder',
@@ -241,7 +241,7 @@ export const CLOUD_AND_DIALOGS_ID: Record<keyof typeof CLOUD_AND_DIALOGS_EN, str
     'dock.dragHint': 'Seret untuk memindahkan',
     'dock.dragResetHint': 'Seret untuk memindahkan • Klik ganda untuk reset posisi',
     'dock.updateAvailable': 'Pembaruan tersedia: v{version}',
-    'dock.updateSafe': 'Foto, database SQLite & sesi login Anda tetap aman selama pembaruan.',
+    'dock.updateSafe': 'Foto, riwayat aplikasi & sesi login Anda tetap aman selama pembaruan.',
     'dock.later': 'Nanti',
     'dock.downloading': 'Mengunduh…',
     'dock.updateNow': 'Perbarui Sekarang',
@@ -337,7 +337,7 @@ export const CLOUD_AND_DIALOGS_ID: Record<keyof typeof CLOUD_AND_DIALOGS_EN, str
     'sheets.resyncDrive': 'Sinkron Ulang URL Drive',
     'sheets.exportBtn': 'Ekspor ke Google Sheets',
     'sheets.autoDeleteLabel': 'Hapus file lokal otomatis setelah sinkron Drive berhasil',
-    'sheets.autoDeleteDesc': 'Hanya menghapus file mentah, tervalidasi & kolase lokal setelah URL Google Drive terkonfirmasi. File yang gagal/menunggu tetap aman. Riwayat SQLite tetap disimpan agar WhatsApp tidak mengunduh ulang.',
+    'sheets.autoDeleteDesc': 'Hanya menghapus file mentah, tervalidasi & kolase lokal setelah tautan Google Drive terkonfirmasi. File yang gagal/menunggu tetap aman. Riwayat aplikasi tetap disimpan agar WhatsApp tidak mengunduh ulang.',
 
     // Folder Browser Dialog
     'folder.title': 'Pilih Folder',

@@ -27,6 +27,7 @@ interface KdmpExportMenuProps {
     filteredCount: number;
     exportingSheets: boolean;
     onExportSheets: (doneOnly: boolean) => void;
+    onNotify?: (message: string, severity?: 'success' | 'error' | 'info') => void;
 }
 
 export function KdmpExportMenu({
@@ -34,24 +35,58 @@ export function KdmpExportMenu({
     filteredCount,
     exportingSheets,
     onExportSheets,
+    onNotify,
 }: KdmpExportMenuProps) {
     const { lang } = useI18n();
     const isId = lang === 'id';
     const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
     const [doneOnly, setDoneOnly] = useState(false);
+    const [downloading, setDownloading] = useState<'csv' | 'xlsx' | 'pdf' | null>(null);
 
     const effectiveFilters: KdmpQueryFilters = doneOnly ? { ...filters, status: 'Done' } : filters;
 
-    const handleDownload = (format: 'csv' | 'xlsx' | 'pdf') => {
+    const handleDownload = async (format: 'csv' | 'xlsx' | 'pdf') => {
         setAnchorEl(null);
-        const url = buildKdmpExportUrl(format, effectiveFilters);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `kdmp-verification${doneOnly ? '-done' : ''}.${format}`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
+        setDownloading(format);
+        try {
+            const url = buildKdmpExportUrl(format, effectiveFilters);
+            const res = await fetch(url);
+            if (!res.ok) {
+                throw new Error(
+                    isId
+                        ? `Gagal mengunduh ${format.toUpperCase()} (HTTP ${res.status}).`
+                        : `Failed to download ${format.toUpperCase()} (HTTP ${res.status}).`
+                );
+            }
+            const blob = await res.blob();
+            const blobUrl = URL.createObjectURL(blob);
+            const filename = `kdmp-verification${doneOnly ? '-done' : ''}.${format}`;
+            const a = document.createElement('a');
+            a.href = blobUrl;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+            onNotify?.(
+                isId ? `Berhasil mengunduh ${filename}.` : `Downloaded ${filename}.`,
+                'success'
+            );
+        } catch (err: unknown) {
+            onNotify?.(
+                err instanceof Error
+                    ? err.message
+                    : isId
+                      ? `Ekspor ${format.toUpperCase()} gagal.`
+                      : `${format.toUpperCase()} export failed.`,
+                'error'
+            );
+        } finally {
+            setDownloading(null);
+        }
     };
+
+    const busy = exportingSheets || downloading !== null;
 
     return (
         <>
@@ -59,9 +94,9 @@ export function KdmpExportMenu({
                 size="small"
                 variant="contained"
                 color="success"
-                disabled={exportingSheets}
+                disabled={busy}
                 startIcon={
-                    exportingSheets ? (
+                    busy ? (
                         <CircularProgress size={14} color="inherit" />
                     ) : (
                         <DownloadOutlinedIcon fontSize="small" />
@@ -127,7 +162,7 @@ export function KdmpExportMenu({
                     />
                 </MenuItem>
                 <Divider />
-                <MenuItem onClick={() => handleDownload('xlsx')}>
+                <MenuItem onClick={() => void handleDownload('xlsx')}>
                     <ListItemIcon>
                         <GridOnOutlinedIcon fontSize="small" color="primary" />
                     </ListItemIcon>
@@ -138,7 +173,7 @@ export function KdmpExportMenu({
                         secondaryTypographyProps={{ fontSize: '0.7rem' }}
                     />
                 </MenuItem>
-                <MenuItem onClick={() => handleDownload('csv')}>
+                <MenuItem onClick={() => void handleDownload('csv')}>
                     <ListItemIcon>
                         <DescriptionOutlinedIcon fontSize="small" color="action" />
                     </ListItemIcon>
@@ -149,7 +184,7 @@ export function KdmpExportMenu({
                         secondaryTypographyProps={{ fontSize: '0.7rem' }}
                     />
                 </MenuItem>
-                <MenuItem onClick={() => handleDownload('pdf')}>
+                <MenuItem onClick={() => void handleDownload('pdf')}>
                     <ListItemIcon>
                         <PictureAsPdfOutlinedIcon fontSize="small" color="error" />
                     </ListItemIcon>

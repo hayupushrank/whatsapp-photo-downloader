@@ -347,6 +347,7 @@ export function SettingsPage({
                     saving={saving}
                     browsingTarget={browsingTarget}
                     onOpenCloudSetup={onOpenCloudSetup}
+                    onNotify={onNotify}
                     updateInfo={updateInfo}
                     installingUpdate={installingUpdate}
                     onInstallUpdate={onInstallUpdate}

@@ -17,6 +17,7 @@ import {
     MenuItem,
     Paper,
     Select,
+    Snackbar,
     Stack,
     TextField,
     ToggleButton,
@@ -72,6 +73,7 @@ interface ValidationWorkspaceProps {
     onNotify: (message: string, severity?: 'success' | 'error' | 'info') => void;
     initialView?: 'workspace' | 'table';
     initialExceptionsOnly?: boolean;
+    intentNonce?: number;
 }
 
 const VIEW_MODE_STORAGE_KEY = 'wa-drive-batcher-validation-view-mode';
@@ -91,12 +93,14 @@ export default function ValidationWorkspace({
     onNotify,
     initialView = 'table',
     initialExceptionsOnly = false,
+    intentNonce = 0,
 }: ValidationWorkspaceProps) {
     const { lang, sopLabel } = useI18n();
     const isId = lang === 'id';
     const quickReasons = isId ? QUICK_REASONS_ID : QUICK_REASONS_EN;
 
     const [viewMode, setViewMode] = useState<'workspace' | 'table'>(() => {
+        if (intentNonce > 0) return initialView;
         try {
             const saved = window.localStorage.getItem(VIEW_MODE_STORAGE_KEY);
             if (saved === 'workspace' || saved === 'table') return saved;
@@ -105,6 +109,20 @@ export default function ValidationWorkspace({
         }
         return initialView;
     });
+
+    const [undoState, setUndoState] = useState<{
+        nikKdmp: string;
+        photoId: number;
+        filename: string;
+        prevAction: 'approve' | 'reject';
+        actionLabel: string;
+    } | null>(null);
+
+    useEffect(() => {
+        if (intentNonce <= 0) return;
+        setViewMode(initialView);
+        setExceptionsOnly(initialExceptionsOnly);
+    }, [intentNonce, initialView, initialExceptionsOnly]);
 
     const handleChangeViewMode = (next: 'workspace' | 'table') => {
         setViewMode(next);
@@ -226,10 +244,9 @@ export default function ValidationWorkspace({
 
     const visiblePhotos = useMemo(() => {
         if (!exceptionsOnly) return photos;
-        const flagged = photos.filter(
+        return photos.filter(
             (p) => p.validationStatus === 'needs_review' || p.validationStatus === 'pending' || p.validationStatus === 'error'
         );
-        return flagged.length > 0 ? flagged : photos;
     }, [photos, exceptionsOnly]);
 
     const activePhoto = visiblePhotos[photoIndex] || null;
@@ -312,9 +329,28 @@ export default function ValidationWorkspace({
                 onNotify(res.message, res.failedCount > 0 ? 'info' : 'success');
             }
 
-            // Smooth auto-advance to next photo after single decision
-            if (ids.length === 1 && photoIndex < visiblePhotos.length - 1) {
-                setPhotoIndex((i) => Math.min(visiblePhotos.length - 1, i + 1));
+            // Smooth auto-advance to next photo after single decision & enable Undo snackbar
+            if (ids.length === 1) {
+                const decidedPhoto = photos.find((p) => p.id === ids[0]);
+                if (decidedPhoto) {
+                    setUndoState({
+                        nikKdmp: activeSite.nikKdmp,
+                        photoId: decidedPhoto.id,
+                        filename: decidedPhoto.filename,
+                        prevAction: action === 'approve' ? 'reject' : 'approve',
+                        actionLabel:
+                            action === 'approve'
+                                ? isId
+                                    ? 'Disetujui'
+                                    : 'Approved'
+                                : isId
+                                  ? 'Ditolak'
+                                  : 'Rejected',
+                    });
+                }
+                if (photoIndex < visiblePhotos.length - 1) {
+                    setPhotoIndex((i) => Math.min(visiblePhotos.length - 1, i + 1));
+                }
             }
             void loadSites(false);
         } catch (err: unknown) {
@@ -324,7 +360,32 @@ export default function ValidationWorkspace({
         } finally {
             setDeciding(false);
         }
-    }, [activeSite, deciding, photos, draftCategory, draftVillage, draftDistrict, draftReason, photoIndex, visiblePhotos.length, loadSites, onNotify]);
+    }, [activeSite, deciding, photos, draftCategory, draftVillage, draftDistrict, draftReason, photoIndex, visiblePhotos.length, isId, loadSites, onNotify]);
+
+    const handleUndoDecision = useCallback(async () => {
+        if (!undoState) return;
+        const snap = undoState;
+        setUndoState(null);
+        try {
+            const res = await decideKdmpPhotos(snap.nikKdmp, {
+                photoIds: [snap.photoId],
+                action: snap.prevAction,
+                reviewNote: '',
+            });
+            if (activeSite?.nikKdmp === snap.nikKdmp) {
+                setActiveSite(res.site);
+                setPhotos(res.photos);
+                setDraftSiteStatus(res.site.status === 'Waiting' ? 'Done' : res.site.status);
+            }
+            onNotify(
+                isId ? `${snap.filename} dikembalikan.` : `Undid decision for ${snap.filename}.`,
+                'info'
+            );
+            void loadSites(false);
+        } catch (err: unknown) {
+            onNotify(err instanceof Error ? err.message : 'Undo failed.', 'error');
+        }
+    }, [undoState, activeSite?.nikKdmp, isId, loadSites, onNotify]);
 
     const handleSaveSite = async () => {
         if (!activeSite || savingSite) return;
@@ -614,9 +675,13 @@ export default function ValidationWorkspace({
                             ) : !activePhoto ? (
                                 <Typography variant="body2" sx={{ color: '#94a3b8', px: 2, textAlign: 'center' }}>
                                     {activeSite
-                                        ? isId
-                                            ? 'Belum ada foto untuk KDMP ini.'
-                                            : 'No photos linked to this KDMP yet.'
+                                        ? exceptionsOnly && photos.length > 0
+                                            ? isId
+                                                ? 'Semua foto di KDMP ini sudah bersih — tidak ada pengecualian!'
+                                                : 'All photos in this KDMP are clear — zero exceptions!'
+                                            : isId
+                                              ? 'Belum ada foto untuk KDMP ini.'
+                                              : 'No photos linked to this KDMP yet.'
                                         : isId
                                           ? 'Pilih salah satu KDMP di panel kiri.'
                                           : 'Select a KDMP site from the left panel.'}
@@ -1078,6 +1143,27 @@ export default function ValidationWorkspace({
                 allSamples={allSopSamples}
                 categoryId={draftCategory && draftCategory !== 'non_sop' ? draftCategory : null}
                 onClose={() => setSampleLightboxOpen(false)}
+            />
+
+            <Snackbar
+                open={Boolean(undoState)}
+                autoHideDuration={5000}
+                onClose={() => setUndoState(null)}
+                anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+                message={
+                    undoState
+                        ? `${undoState.actionLabel}: ${undoState.filename}`
+                        : ''
+                }
+                action={
+                    <Button
+                        color="warning"
+                        size="small"
+                        onClick={() => void handleUndoDecision()}
+                    >
+                        {isId ? 'Urungkan' : 'Undo'}
+                    </Button>
+                }
             />
         </Box>
     );

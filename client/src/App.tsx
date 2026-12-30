@@ -121,6 +121,11 @@ export function App() {
     const [activeSection, setActiveSection] = useState<NavSection>(getInitialActiveSection);
     const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(getInitialSidebarCollapsed);
     const [mobileNavOpen, setMobileNavOpen] = useState(false);
+    const [validationIntent, setValidationIntent] = useState<{
+        view: 'workspace' | 'table';
+        exceptionsOnly: boolean;
+        nonce: number;
+    }>({ view: 'table', exceptionsOnly: false, nonce: 0 });
     const [tourOpen, setTourOpen] = useState(false);
     const [cloudSetupOpen, setCloudSetupOpen] = useState(false);
     const [cloudSetupChecked, setCloudSetupChecked] = useState(false);
@@ -859,12 +864,40 @@ export function App() {
                                                 onOpenGroupPicker={() => setGroupPickerOpen(true)}
                                                 onOpenCaptionDownload={() => setCaptionDialogOpen(true)}
                                                 onValidatePending={() => handleValidatePhotos()}
-                                                onGoToInspect={() => setActiveSection('validation')}
-                                                onGoToValidateExceptions={() => setActiveSection('validation')}
-                                                onGoToKdmp={() => setActiveSection('validation')}
+                                                onGoToInspect={() => {
+                                                    setValidationIntent((prev) => ({
+                                                        view: 'workspace',
+                                                        exceptionsOnly: false,
+                                                        nonce: prev.nonce + 1,
+                                                    }));
+                                                    setActiveSection('validation');
+                                                }}
+                                                onGoToValidateExceptions={() => {
+                                                    setValidationIntent((prev) => ({
+                                                        view: 'workspace',
+                                                        exceptionsOnly: true,
+                                                        nonce: prev.nonce + 1,
+                                                    }));
+                                                    setActiveSection('validation');
+                                                }}
+                                                onGoToKdmp={() => {
+                                                    setValidationIntent((prev) => ({
+                                                        view: 'table',
+                                                        exceptionsOnly: false,
+                                                        nonce: prev.nonce + 1,
+                                                    }));
+                                                    setActiveSection('validation');
+                                                }}
                                                 onOpenValidatedFolder={() => handleOpenValidatedFolder()}
                                                 onGoToReport={() => setActiveSection('report')}
-                                                onOpenSettings={() => handleOpenSettings('groups')}
+                                                onOpenSettings={() => {
+                                                    handleOpenSettings('groups');
+                                                    window.setTimeout(() => {
+                                                        document
+                                                            .getElementById('advanced-mode-card')
+                                                            ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                                    }, 180);
+                                                }}
                                                 onNotify={showToast}
                                             />
                                         ) : (
@@ -911,6 +944,9 @@ export function App() {
                                                 kdmpRevision={kdmpRevision}
                                                 pendingValidationCount={pendingValidationCount}
                                                 validating={Boolean(snapshot?.runtime.validation?.running)}
+                                                initialView={validationIntent.view}
+                                                initialExceptionsOnly={validationIntent.exceptionsOnly}
+                                                intentNonce={validationIntent.nonce}
                                                 onValidatePending={() => handleValidatePhotos()}
                                                 onOpenSettings={handleOpenKdmpSettings}
                                                 onNotify={showToast}

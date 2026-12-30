@@ -89,6 +89,8 @@ export const VALIDATION_AND_KDMP_EN = {
     'kdmp.header.asc': 'Asc',
     'kdmp.header.desc': 'Desc',
     'kdmp.header.filterPlaceholder': 'Filter {title}…',
+    'kdmp.resortBtn': 'Re-sort',
+    'kdmp.resortTooltip': 'Refresh table order for active sort & filters',
 
     // Local Photo Tester & Extra Inspector
     'localTester.title': 'Test Local Photo (Dry-Run Inspector)',
@@ -221,6 +223,8 @@ export const VALIDATION_AND_KDMP_ID: Record<keyof typeof VALIDATION_AND_KDMP_EN,
     'kdmp.header.asc': 'A → Z',
     'kdmp.header.desc': 'Z → A',
     'kdmp.header.filterPlaceholder': 'Filter {title}…',
+    'kdmp.resortBtn': 'Urutkan',
+    'kdmp.resortTooltip': 'Perbarui urutan tabel sesuai filter aktif',
 
     // Local Photo Tester & Extra Inspector
     'localTester.title': 'Uji Foto Lokal (Dry-Run)',

@@ -95,8 +95,8 @@ export const EN_MESSAGES = {
     'nav.collapseSidebar': 'Collapse sidebar',
 
     // Compact Live Banner & App Alerts
-    'banner.staleTitle': 'Backend Server Needs Restart:',
-    'banner.staleBody': 'The running node server.js process is older than this UI build. Restart the app so all API endpoints work properly.',
+    'banner.staleTitle': 'App Needs Restart:',
+    'banner.staleBody': 'The running app version is older than this screen. Close and reopen the app so everything works smoothly.',
     'banner.viewDashboard': 'View Overview',
     'banner.pickGroupsNow': 'Pick Groups',
     'banner.qrReady': 'WhatsApp QR ready — scan to sign in',
@@ -499,8 +499,8 @@ export const ID_MESSAGES: Record<TranslationKey, string> = {
     'nav.collapseSidebar': 'Ciutkan menu samping',
 
     // Compact Live Banner & App Alerts
-    'banner.staleTitle': 'Server Backend Perlu Dimulai Ulang:',
-    'banner.staleBody': 'Proses node server.js yang berjalan lebih lama dari versi tampilan ini. Restart aplikasi agar seluruh fitur API berjalan normal.',
+    'banner.staleTitle': 'Aplikasi Perlu Dimulai Ulang:',
+    'banner.staleBody': 'Versi aplikasi yang sedang berjalan lebih lama dari tampilan ini. Tutup lalu buka ulang aplikasi agar semua fitur berjalan normal.',
     'banner.viewDashboard': 'Lihat Ringkasan',
     'banner.pickGroupsNow': 'Pilih Grup',
     'banner.qrReady': 'QR WhatsApp siap — silakan scan untuk login',

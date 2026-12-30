@@ -585,18 +585,16 @@ export function TopAppBar({
                             </Button>
                         )}
 
-                        {!isSimple && (
-                            <Tooltip title={t('topbar.moreActions')}>
-                                <IconButton
-                                    size="small"
-                                    aria-label={t('topbar.moreActions')}
-                                    onClick={(e) => setMenuAnchor(e.currentTarget)}
-                                    sx={{ borderRadius: 1.5 }}
-                                >
-                                    <MoreVertIcon fontSize="small" />
-                                </IconButton>
-                            </Tooltip>
-                        )}
+                        <Tooltip title={t('topbar.moreActions')}>
+                            <IconButton
+                                size="small"
+                                aria-label={t('topbar.moreActions')}
+                                onClick={(e) => setMenuAnchor(e.currentTarget)}
+                                sx={{ borderRadius: 1.5 }}
+                            >
+                                <MoreVertIcon fontSize="small" />
+                            </IconButton>
+                        </Tooltip>
                     </Stack>
 
                     <Menu
@@ -618,18 +616,20 @@ export function TopAppBar({
                             </ListItemIcon>
                             <ListItemText>{t('topbar.pickGroups')}</ListItemText>
                         </MenuItem>
-                        <MenuItem
-                            disabled={!canRescan}
-                            onClick={() => {
-                                setMenuAnchor(null);
-                                onRescan();
-                            }}
-                        >
-                            <ListItemIcon>
-                                <RefreshIcon fontSize="small" />
-                            </ListItemIcon>
-                            <ListItemText>{t('topbar.rescanHistory')}</ListItemText>
-                        </MenuItem>
+                        {!isSimple && (
+                            <MenuItem
+                                disabled={!canRescan}
+                                onClick={() => {
+                                    setMenuAnchor(null);
+                                    onRescan();
+                                }}
+                            >
+                                <ListItemIcon>
+                                    <RefreshIcon fontSize="small" />
+                                </ListItemIcon>
+                                <ListItemText>{t('topbar.rescanHistory')}</ListItemText>
+                            </MenuItem>
+                        )}
                         <MenuItem
                             onClick={() => {
                                 setMenuAnchor(null);
