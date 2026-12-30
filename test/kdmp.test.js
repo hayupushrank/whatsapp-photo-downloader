@@ -1068,12 +1068,62 @@ test('kdmp sync & startup recalc never overwrite manually validated Done status 
             )
             .run(now, now);
 
-        // Simulate app restart startup backfill + auto-status recalc
+        // First sync indexes 001_a.jpg (brand-new photo -> logs Pending reopen once)
+        syncWhatsAppBatchPhotosToKdmp(storage.db, storage.getBatches(), syncDir);
+        storage.db
+            .prepare("UPDATE kdmp_sites SET status = 'Done', reason = '', collage_local_path = 'fake.jpg', last_validated_at = ? WHERE nik_kdmp = 'kdkmp_ahuawali_puriala'")
+            .run(now);
+        // Re-sync existing photo only -> MUST stay Done, keep collage, and add 0 new logs
         syncWhatsAppBatchPhotosToKdmp(storage.db, storage.getBatches(), syncDir);
         recalculateAllKdmpStatuses(storage.db, { onlyIfEmptyReason: true });
 
-        const after = getKdmpDetail(storage.db, 'kdkmp_ahuawali_puriala');
-        assert.equal(after.site.status, 'Done');
+        const afterSame = getKdmpDetail(storage.db, 'kdkmp_ahuawali_puriala');
+        assert.equal(afterSame.site.status, 'Done');
+        assert.equal(afterSame.site.collageLocalPath, 'fake.jpg');
+        assert.equal(afterSame.validationLogs.length, 1);
+
+        // Now add 1 brand-new WhatsApp photo -> automatically reopens Done -> Pending & logs history
+        const fp2 = path.join(batchDir, '002_new.jpg');
+        await fsp.writeFile(fp2, Buffer.from('fake-jpg-2'));
+        await storage.recordSavedPhoto({
+            batch,
+            sha256: 'sha-manual-lock-2',
+            filename: '002_new.jpg',
+            filePath: fp2,
+            sender: '+62811',
+            timestamp: now,
+            groupName: 'Grup Test',
+            messageId: 'msg-manual-lock-2',
+            caption: 'KDKMP_AHUAWALI_PURIALA',
+        });
+        syncWhatsAppBatchPhotosToKdmp(storage.db, storage.getBatches(), syncDir);
+
+        const afterWaNew = getKdmpDetail(storage.db, 'kdkmp_ahuawali_puriala');
+        assert.equal(afterWaNew.site.status, 'Pending');
+        assert.equal(afterWaNew.site.reason, 'New photo(s) added (+1)');
+        assert.equal(afterWaNew.site.collageLocalPath, '');
+        assert.equal(afterWaNew.validationLogs.length, 2);
+        assert.equal(afterWaNew.validationLogs[0].status, 'Pending');
+        assert.equal(afterWaNew.validationLogs[0].reason, 'New photo(s) added (+1)');
+
+        // Mark Done again, then add 1 brand-new Drive photo -> also reopens Done -> Pending & logs history
+        storage.db
+            .prepare("UPDATE kdmp_sites SET status = 'Done', reason = 'Approved', last_validated_at = ? WHERE nik_kdmp = 'kdkmp_ahuawali_puriala'")
+            .run(now);
+        upsertDriveFolderPhotos(storage.db, [
+            {
+                folderId: 'drv-manual-lock',
+                folderName: 'kdkmp_ahuawali_puriala',
+                folderUrl: 'https://drive.google.com/drive/folders/drv-manual-lock',
+                photos: [{ fileId: 'drv-new-1', name: 'drive_extra.jpg' }],
+            },
+        ]);
+
+        const afterDriveNew = getKdmpDetail(storage.db, 'kdkmp_ahuawali_puriala');
+        assert.equal(afterDriveNew.site.status, 'Pending');
+        assert.equal(afterDriveNew.site.reason, 'Approved'); // preserves existing user note
+        assert.equal(afterDriveNew.validationLogs[0].status, 'Pending');
+        assert.equal(afterDriveNew.validationLogs[0].reason, 'New photo(s) added (+1)');
     } finally {
         storage.close();
         await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});

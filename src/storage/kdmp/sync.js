@@ -5,6 +5,42 @@ const { extractKdmpIdentity, buildSiteIndex, addSiteToIndex, matchKdmpByText } =
 const { recalcSiteCountsInDb } = require('./mutations');
 const { applyAutoStatusToSite } = require('./status');
 
+function reopenSiteOnNewPhotos(db, nik, newCount, now) {
+    if (!db || !nik || newCount <= 0) return false;
+    const site = db
+        .prepare(
+            'SELECT nik_kdmp, nama_kdmp, photo_count, status, reason, collage_drive_url FROM kdmp_sites WHERE nik_kdmp = ?'
+        )
+        .get(nik);
+    if (!site || site.status !== 'Done') return false;
+
+    const reopenReason = `New photo(s) added (+${newCount})`;
+    const nextReason = String(site.reason || '').trim() || reopenReason;
+    db.prepare(
+        `UPDATE kdmp_sites
+         SET status = 'Pending',
+             reason = ?,
+             collage_local_path = '',
+             collage_updated_at = NULL,
+             updated_at = ?
+         WHERE nik_kdmp = ?`
+    ).run(nextReason, now, nik);
+
+    db.prepare(
+        `INSERT INTO kdmp_validation_logs (
+            nik_kdmp, nama_kdmp, photo_count, status, reason, collage_drive_url, validated_at
+        ) VALUES (?, ?, ?, 'Pending', ?, ?, ?)`
+    ).run(
+        nik,
+        site.nama_kdmp || nik,
+        Number(site.photo_count) || 0,
+        reopenReason,
+        site.collage_drive_url || '',
+        now
+    );
+    return true;
+}
+
 /**
  * Upgrade an existing `kdkmp_<desa>` primary key to `kdkmp_<desa>_<kecamatan>` cleanly
  * inside a SQLite savepoint, preserving status, reason, photos, collage metadata & logs.
@@ -157,6 +193,9 @@ function syncWhatsAppBatchPhotosToKdmp(db, batches, defaultDriveRoot, { autoCrea
             kecamatan = COALESCE(NULLIF(kdmp_sites.kecamatan, ''), excluded.kecamatan),
             updated_at = excluded.updated_at`
     );
+    const existsPhotoStmt = db.prepare(
+        "SELECT 1 FROM kdmp_photos WHERE nik_kdmp = ? AND source = 'whatsapp' AND source_key = ?"
+    );
     const insertPhoto = db.prepare(
         `INSERT INTO kdmp_photos (
             nik_kdmp, source, source_key, filename, local_path, drive_file_id, drive_url, mime_type, sort_order, created_at
@@ -168,6 +207,7 @@ function syncWhatsAppBatchPhotosToKdmp(db, batches, defaultDriveRoot, { autoCrea
     );
 
     const touchedNiks = new Set();
+    const newPhotoCounts = new Map();
     let matchedBatches = 0;
     let createdSites = 0;
     let indexedPhotos = 0;
@@ -241,6 +281,7 @@ function syncWhatsAppBatchPhotosToKdmp(db, batches, defaultDriveRoot, { autoCrea
             if (p.validationStatus === 'rejected') return;
             const localPath = p.validatedFilePath || p.filePath || path.join(root, batch.folderName, p.filename);
             const sourceKey = `${batch.batchId}::${p.filename}`;
+            const isNewPhoto = !existsPhotoStmt.get(nik, sourceKey);
             insertPhoto.run(
                 nik,
                 sourceKey,
@@ -252,6 +293,9 @@ function syncWhatsAppBatchPhotosToKdmp(db, batches, defaultDriveRoot, { autoCrea
                 p.timestamp || now
             );
             touchedNiks.add(nik);
+            if (isNewPhoto) {
+                newPhotoCounts.set(nik, (newPhotoCounts.get(nik) || 0) + 1);
+            }
             indexedPhotos += 1;
         });
 
@@ -270,17 +314,21 @@ function syncWhatsAppBatchPhotosToKdmp(db, batches, defaultDriveRoot, { autoCrea
         }
     }
 
-    if (indexedPhotos > 0) {
+    if (newPhotoCounts.size > 0) {
         const invalidateCollage = db.prepare(
             "UPDATE kdmp_sites SET collage_local_path = '', collage_updated_at = NULL WHERE nik_kdmp = ?"
         );
-        for (const nik of touchedNiks) {
+        for (const nik of newPhotoCounts.keys()) {
             invalidateCollage.run(nik);
         }
     }
     for (const nik of touchedNiks) {
         recalcSiteCountsInDb(db, nik);
-        if (autoStatus) applyAutoStatusToSite(db, nik, { respectManualValidation: true });
+        const addedCount = newPhotoCounts.get(nik) || 0;
+        const reopened = autoStatus ? reopenSiteOnNewPhotos(db, nik, addedCount, now) : false;
+        if (autoStatus && !reopened) {
+            applyAutoStatusToSite(db, nik, { respectManualValidation: true });
+        }
     }
 
     return { matchedBatches, createdSites, unmatchedBatches, indexedPhotos, touchedCount: touchedNiks.size };
@@ -488,6 +536,9 @@ function linkBatchToKdmp(db, batch, nikKdmp, defaultDriveRoot) {
     if (!exists) throw new Error(`KDMP "${norm}" not found in master list.`);
 
     const now = new Date().toISOString();
+    const existsPhotoStmt = db.prepare(
+        "SELECT 1 FROM kdmp_photos WHERE nik_kdmp = ? AND source = 'whatsapp' AND source_key = ?"
+    );
     const insertPhoto = db.prepare(
         `INSERT INTO kdmp_photos (
             nik_kdmp, source, source_key, filename, local_path, drive_file_id, drive_url, mime_type, sort_order, created_at
@@ -500,12 +551,15 @@ function linkBatchToKdmp(db, batch, nikKdmp, defaultDriveRoot) {
     const photos = Array.isArray(batch.photos) ? batch.photos : [];
     const root = batch.outputRoot || defaultDriveRoot;
     let count = 0;
+    let addedCount = 0;
     photos.forEach((p, idx) => {
         if (p.validationStatus === 'rejected') return;
         const localPath = p.validatedFilePath || p.filePath || path.join(root, batch.folderName, p.filename);
+        const sourceKey = `${batch.batchId}::${p.filename}`;
+        const isNewPhoto = !existsPhotoStmt.get(norm, sourceKey);
         insertPhoto.run(
             norm,
-            `${batch.batchId}::${p.filename}`,
+            sourceKey,
             p.validatedFilename || p.filename,
             localPath,
             p.driveFileId || '',
@@ -513,12 +567,16 @@ function linkBatchToKdmp(db, batch, nikKdmp, defaultDriveRoot) {
             idx,
             p.timestamp || now
         );
+        if (isNewPhoto) addedCount += 1;
         count += 1;
     });
 
     recalcSiteCountsInDb(db, norm);
-    applyAutoStatusToSite(db, norm, { respectManualValidation: true });
-    return { nikKdmp: norm, linkedPhotos: count };
+    const reopened = reopenSiteOnNewPhotos(db, norm, addedCount, now);
+    if (!reopened) {
+        applyAutoStatusToSite(db, norm, { respectManualValidation: true });
+    }
+    return { nikKdmp: norm, linkedPhotos: count, newPhotos: addedCount };
 }
 
 function upsertDriveFolderPhotos(db, folders) {
@@ -543,6 +601,9 @@ function upsertDriveFolderPhotos(db, folders) {
             drive_folder_url = COALESCE(NULLIF(excluded.drive_folder_url, ''), kdmp_sites.drive_folder_url),
             updated_at = excluded.updated_at`
     );
+    const existsPhotoStmt = db.prepare(
+        "SELECT 1 FROM kdmp_photos WHERE nik_kdmp = ? AND source = 'drive' AND source_key = ?"
+    );
     const insertPhoto = db.prepare(
         `INSERT INTO kdmp_photos (
             nik_kdmp, source, source_key, filename, local_path, drive_file_id, drive_url, mime_type, sort_order, created_at
@@ -554,6 +615,7 @@ function upsertDriveFolderPhotos(db, folders) {
     );
 
     const touchedNiks = new Set();
+    const newPhotoCounts = new Map();
     let matchedFolders = 0;
     let createdSites = 0;
     let indexedPhotos = 0;
@@ -593,6 +655,7 @@ function upsertDriveFolderPhotos(db, folders) {
             photos.forEach((p, idx) => {
                 const fileId = String(p.fileId || '').trim();
                 if (!fileId) return;
+                const isNewPhoto = !existsPhotoStmt.get(nik, fileId);
                 insertPhoto.run(
                     nik,
                     fileId,
@@ -603,20 +666,27 @@ function upsertDriveFolderPhotos(db, folders) {
                     idx,
                     now
                 );
+                if (isNewPhoto) {
+                    newPhotoCounts.set(nik, (newPhotoCounts.get(nik) || 0) + 1);
+                }
                 indexedPhotos += 1;
             });
         }
-        if (indexedPhotos > 0) {
+        if (newPhotoCounts.size > 0) {
             const invalidateCollage = db.prepare(
                 "UPDATE kdmp_sites SET collage_local_path = '', collage_updated_at = NULL WHERE nik_kdmp = ?"
             );
-            for (const nik of touchedNiks) {
+            for (const nik of newPhotoCounts.keys()) {
                 invalidateCollage.run(nik);
             }
         }
         for (const nik of touchedNiks) {
             recalcSiteCountsInDb(db, nik);
-            applyAutoStatusToSite(db, nik, { respectManualValidation: true });
+            const addedCount = newPhotoCounts.get(nik) || 0;
+            const reopened = reopenSiteOnNewPhotos(db, nik, addedCount, now);
+            if (!reopened) {
+                applyAutoStatusToSite(db, nik, { respectManualValidation: true });
+            }
         }
         db.exec('COMMIT');
     } catch (err) {
